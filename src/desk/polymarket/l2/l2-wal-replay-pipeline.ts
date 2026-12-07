@@ -34,6 +34,7 @@ export interface Stage3WalkForwardReport {
   readonly rewardHaircut50NetPnlPusd: number;
   readonly bootstrapCiLowerPusd: number;
   readonly deflatedSharpe: number;
+  readonly deflatedSharpeProb: number;
 }
 
 export interface ConnectedReplayPipelineSummary {
@@ -134,7 +135,8 @@ export function evaluateReplayedStepsPipeline(
       stress15xCostCancelNetPnlPusd: sum(stress15x.pnls),
       rewardHaircut50NetPnlPusd: sum(haircut50.pnls),
       bootstrapCiLowerPusd: Number(boot.lower.toFixed(6)),
-      deflatedSharpe: dsr.observedSharpe,
+      deflatedSharpe: Number((dsr.observedSharpe - dsr.expectedMaxSharpe).toFixed(4)),
+      deflatedSharpeProb: dsr.deflatedSharpeProb,
     },
   };
 }

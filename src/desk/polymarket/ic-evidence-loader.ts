@@ -110,7 +110,11 @@ export function loadICEvidenceForScorecard(options: ICEvidenceLoaderOptions = {}
     options.replaySummary !== undefined &&
     options.replaySummary.provenance === 'EMPIRICAL_VERIFIED' &&
     options.replaySummary.continuity.corruptFrames === 0 &&
-    l2.manifestOk;
+    l2.present &&
+    l2.manifestChecked &&
+    l2.manifestOk &&
+    l2.recordedL2Days > 0 &&
+    errors.length === 0;
 
   const samples: ICEmpiricalSamples = {
     recordedL2Days: isSyntheticReplay ? 0 : l2.recordedL2Days,
