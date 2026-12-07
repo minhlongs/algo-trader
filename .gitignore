@@ -32,6 +32,7 @@ tests/e2e/*
 !tests/e2e/amm
 !tests/e2e/alpha-lab
 !tests/e2e/poly-beta-first-user.spec.ts
+!tests/e2e/poly-local-synthetic-mvp.spec.ts
 scripts/*.bak-*
 scripts/*.bak
 .claude/tmp/
