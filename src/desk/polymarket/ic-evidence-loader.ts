@@ -15,6 +15,7 @@ import { resolve } from 'node:path';
 import type { ICScorecardInput, ICEmpiricalSamples } from './ic-kpi-scorecard';
 import { inspectL2ArchiveCoverage } from './l2/l2-archive-coverage';
 import type { L2CoveragePolicy } from './l2/l2-coverage-policy';
+import type { ConnectedReplayPipelineSummary } from './l2/l2-wal-replay-pipeline';
 import { createNodeJsonlAppendStore } from './market-blind/node-market-blind-ledger-adapter';
 import {
   evaluateProspectiveOosReport,
@@ -33,6 +34,7 @@ export interface ICEvidenceLoaderOptions {
   readonly settlementVerifierRegistry?: TrustedSettlementVerifierRegistry;
   readonly manifestFilename?: string;
   readonly l2CoveragePolicy?: L2CoveragePolicy;
+  readonly replaySummary?: ConnectedReplayPipelineSummary;
   readonly mode?: 'sim' | 'pilot';
   readonly strategyClass?: 'mm' | 'event';
   readonly generatedAtIso?: string;
@@ -103,10 +105,22 @@ export function loadICEvidenceForScorecard(options: ICEvidenceLoaderOptions = {}
   }, errors);
   const mb = inspectMarketBlindLedger(options, errors);
 
+  const isSyntheticReplay = options.replaySummary?.provenance === 'SYNTHETIC_ONLY';
+  const empiricalReplayEligible =
+    options.replaySummary !== undefined &&
+    options.replaySummary.provenance === 'EMPIRICAL_VERIFIED' &&
+    options.replaySummary.continuity.corruptFrames === 0 &&
+    options.replaySummary.continuity.bookMismatches === 0 &&
+    l2.present &&
+    l2.manifestChecked &&
+    l2.manifestOk &&
+    l2.recordedL2Days > 0 &&
+    errors.length === 0;
+
   const samples: ICEmpiricalSamples = {
-    recordedL2Days: l2.recordedL2Days,
-    qualifyingMakerFills: 0,
-    resolvedOosForecasts: mb.resolvedCount,
+    recordedL2Days: isSyntheticReplay ? 0 : l2.recordedL2Days,
+    qualifyingMakerFills: empiricalReplayEligible ? options.replaySummary!.qualifyingMakerFills : 0,
+    resolvedOosForecasts: isSyntheticReplay ? 0 : mb.resolvedCount,
   };
 
   const scorecardInput: ICScorecardInput = {
@@ -114,7 +128,13 @@ export function loadICEvidenceForScorecard(options: ICEvidenceLoaderOptions = {}
     mode: options.mode ?? 'sim',
     strategyClass: options.strategyClass ?? 'mm',
     samples,
-    ...(mb.report && mb.chainOk && mb.report.bssOos !== null && mb.report.ece !== null
+    ...(empiricalReplayEligible && options.replaySummary
+      ? {
+          netPnlBootstrapCiLowerPusd: options.replaySummary.walkForward.bootstrapCiLowerPusd,
+          deflatedSharpe: options.replaySummary.walkForward.deflatedSharpe,
+        }
+      : {}),
+    ...(!isSyntheticReplay && mb.report && mb.chainOk && mb.report.bssOos !== null && mb.report.ece !== null
       ? {
           bssOos: mb.report.bssOos,
           ece: mb.report.ece,
