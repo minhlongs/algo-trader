@@ -51,9 +51,25 @@ export interface ConnectedReplayPipelineSummary {
 export interface ConnectedReplayPipelineOptions {
   readonly provenance?: ReplayEvidenceProvenance;
   readonly seed?: number;
-  readonly baseSpreadBps?: number;
-  readonly makerRebateBps?: number;
   readonly walOptions?: PolyBookWalBridgeOptions;
+}
+
+function bestBidPrice(levels: readonly { price: string }[]): number {
+  let best = Number.NEGATIVE_INFINITY;
+  for (const lvl of levels) {
+    const p = Number(lvl.price);
+    if (Number.isFinite(p) && p > best) best = p;
+  }
+  return Number.isFinite(best) ? best : Number.NaN;
+}
+
+function bestAskPrice(levels: readonly { price: string }[]): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (const lvl of levels) {
+    const p = Number(lvl.price);
+    if (Number.isFinite(p) && p < best) best = p;
+  }
+  return Number.isFinite(best) ? best : Number.NaN;
 }
 
 function simulateStepPnls(
@@ -69,8 +85,8 @@ function simulateStepPnls(
   let negRiskRebalances = 0;
 
   for (const step of steps) {
-    const bestBid = step.bids[0] ? Number(step.bids[0].price) : Number.NaN;
-    const bestAsk = step.asks[0] ? Number(step.asks[0].price) : Number.NaN;
+    const bestBid = bestBidPrice(step.bids);
+    const bestAsk = bestAskPrice(step.asks);
     if (!Number.isFinite(bestBid) || !Number.isFinite(bestAsk) || bestAsk <= bestBid) continue;
 
     const mid = (bestBid + bestAsk) / 2;
@@ -99,12 +115,13 @@ export function evaluateReplayedStepsPipeline(
   const provenance: ReplayEvidenceProvenance = options.provenance ?? 'SYNTHETIC_ONLY';
   const seed = options.seed ?? 42;
 
-  // Chronological 60% train / 20% calibration / 20% test split (no look-ahead)
-  const n = steps.length;
+  // Enforce chronological order before 60% train / 20% calibration / 20% test split (zero look-ahead)
+  const ordered = [...steps].sort((a, b) => a.t - b.t);
+  const n = ordered.length;
   const trainEnd = Math.floor(n * 0.6);
   const calEnd = Math.floor(n * 0.8);
-  const testSteps = steps.slice(calEnd);
-  const evalSteps = testSteps.length > 0 ? testSteps : steps;
+  const testSteps = ordered.slice(calEnd);
+  const evalSteps = testSteps.length > 0 ? testSteps : ordered;
 
   const base = simulateStepPnls(evalSteps, 1.0, 1.0, 1.0, seed);
   const plus20 = simulateStepPnls(evalSteps, 1.2, 1.0, 1.0, seed);
@@ -116,7 +133,10 @@ export function evaluateReplayedStepsPipeline(
   const boot = stationaryBlockBootstrapCI(base.pnls, { iterations: 200, avgBlockLength: 3, seed });
   const dsr = computeDeflatedSharpeRatio({ returns: base.pnls, nTrials: 5 });
 
-  const empiricalEligible = provenance === 'EMPIRICAL_VERIFIED' && continuity.corruptFrames === 0;
+  const empiricalEligible =
+    provenance === 'EMPIRICAL_VERIFIED' &&
+    continuity.corruptFrames === 0 &&
+    continuity.bookMismatches === 0;
 
   return {
     provenance,

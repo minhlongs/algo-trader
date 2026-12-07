@@ -110,6 +110,7 @@ export function loadICEvidenceForScorecard(options: ICEvidenceLoaderOptions = {}
     options.replaySummary !== undefined &&
     options.replaySummary.provenance === 'EMPIRICAL_VERIFIED' &&
     options.replaySummary.continuity.corruptFrames === 0 &&
+    options.replaySummary.continuity.bookMismatches === 0 &&
     l2.present &&
     l2.manifestChecked &&
     l2.manifestOk &&

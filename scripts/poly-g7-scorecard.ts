@@ -80,8 +80,10 @@ async function main(): Promise<void> {
   const l2Dir = parseFlagValue(argv, '--l2-dir') ?? resolve(process.cwd(), 'data/polymarket/l2-wal');
   const walDir = parseFlagValue(argv, '--wal-dir');
   const provenanceRaw = parseTextFlag(argv, '--provenance');
+  const walInsideL2Archive =
+    walDir !== null && (walDir === l2Dir || walDir.startsWith(`${l2Dir}/`));
   const provenance: ReplayEvidenceProvenance =
-    provenanceRaw === 'EMPIRICAL_VERIFIED' ? 'EMPIRICAL_VERIFIED' : 'SYNTHETIC_ONLY';
+    provenanceRaw === 'EMPIRICAL_VERIFIED' && walInsideL2Archive ? 'EMPIRICAL_VERIFIED' : 'SYNTHETIC_ONLY';
   const mbLedger =
     parseFlagValue(argv, '--market-blind-ledger') ?? resolve(process.cwd(), 'data/polymarket/market-blind-prospective.jsonl');
   const mbCheckpoint = parseFlagValue(argv, '--market-blind-checkpoint');

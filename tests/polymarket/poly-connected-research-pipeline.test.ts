@@ -100,4 +100,29 @@ describe('CONNECTED_RESEARCH_PIPELINE — Offline WAL Replay -> Simulator -> Sco
     });
     expect(summary.qualifyingMakerFills).toBe(0);
   });
+
+  it('uses lowest ask (best ask) on descending-sorted asks ladder rather than worst ask', () => {
+    const rows: RecordedL2Row[] = [
+      {
+        t: 1_760_000_000_000,
+        source: L2_SOURCE_POLY_BOOK_WAL,
+        assetId: 'syn-asset-01',
+        eventType: 'book',
+        bids: [
+          { price: '0.5000', size: '100' },
+          { price: '0.4900', size: '100' },
+        ],
+        asks: [
+          { price: '0.9900', size: '100' },
+          { price: '0.5200', size: '100' },
+        ],
+        sequence: 1,
+        ingestOrdinal: 1,
+      },
+    ];
+    const steps = replayRows(rows);
+    const summary = evaluateReplayedStepsPipeline(steps, CLEAN_CONTINUITY, { provenance: 'SYNTHETIC_ONLY', seed: 1 });
+    // Spread is 0.02 (0.52 - 0.50), NOT 0.49 (0.99 - 0.50), so single-fill PnL must be < 0.02
+    expect(summary.walkForward.baseNetPnlPusd).toBeLessThan(0.02);
+  });
 });
