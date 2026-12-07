@@ -92,7 +92,7 @@
       "id": "STAGE_3_DAY_31_45",
       "window": "Day 31-45",
       "name": "Anchored Walk-Forward & Adversarial Stress",
-      "engineeringStatus": "PARTIAL",
+      "engineeringStatus": "TESTED",
       "operationalPermissionStatus": "BLOCKED_BY_PERMISSION",
       "empiricalStatus": "NOT_STARTED",
       "blockingGates": ["STAGE_2_DAY_15_30", "30_DAY_L2_DATA"],
