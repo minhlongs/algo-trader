@@ -8,9 +8,10 @@
  * Commands:
  *   polykit-metal doctor [--json]                  Check Apple Silicon hardware, binaries, model & thermals
  *   polykit-metal setup [--skip-model] [--install-llama]  Provision Spotlight guards, shims, workspace & GGUF
- *   polykit-metal start [--restart]                Start Full-Resident Apple Metal server on 127.0.0.1:8090
- *   polykit-metal stop                             Thermal 0W GPU kill-switch (stops Metal server + desk loop)
- *   polykit-metal status                           Live Metal health, RSS GB, swap, thermals & desk scorecard
+ *   polykit-metal start [--restart]                Start Always-On Gateway (:8091) + Full-Resident Metal (:8090)
+ *   polykit-metal restart                          Zero-drop hot-reload Metal (:8090) while Gateway (:8091) holds requests
+ *   polykit-metal stop                             Thermal 0W GPU kill-switch (stops Gateway + Metal + desk loop)
+ *   polykit-metal status                           Live Gateway/Metal health, RSS GB, swap, thermals & desk scorecard
  *   polykit-metal bench                            Measure cold TTFT, warm sticky-KV ms, decode tok/s & scout speed
  *   polykit-metal ui [--open-terminal]             Run ultra-lean (~2.4k-token) /poly-live Claude Code TUI (/fast)
  */
@@ -26,6 +27,24 @@ import { computeMetalServerPlan, detectAppleHardware } from './hardware-profile.
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+export const LOOPBACK_NO_PROXY = '127.0.0.1,localhost,::1,192.168.0.0/16,10.0.0.0/8,*.local';
+
+export function buildNoProxyValue(existing = '') {
+  const required = LOOPBACK_NO_PROXY.split(',');
+  const current = String(existing || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const item of required) {
+    if (!current.includes(item)) current.push(item);
+  }
+  return current.join(',');
+}
+
+// Shield this process immediately so Node fetch() never routes 127.0.0.1 through HTTP_PROXY
+process.env.NO_PROXY = buildNoProxyValue(process.env.NO_PROXY || process.env.no_proxy || '');
+process.env.no_proxy = process.env.NO_PROXY;
 
 export function shQuote(val) {
   return `'${String(val).replace(/'/g, "'\\''")}'`;
@@ -50,10 +69,17 @@ export function resolveConfig(env = process.env) {
   const stateDir = path.resolve(
     env.POLYKIT_STATE_DIR || path.join(os.tmpdir(), `polykit-metal-${username}`),
   );
-  const port = Number(env.POLYKIT_PORT) || 8090;
+  const rawPort = Number(env.POLYKIT_PORT) || 8090;
+  const port = rawPort >= 1 && rawPort <= 65535 ? rawPort : 8090;
+  const defaultGwPort = port < 65535 ? port + 1 : port - 1;
+  const rawGwPort = Number(env.POLYKIT_GATEWAY_PORT) || defaultGwPort;
+  const gatewayPort =
+    rawGwPort >= 1 && rawGwPort <= 65535 && rawGwPort !== port ? rawGwPort : defaultGwPort;
   const host = '127.0.0.1';
   const remoteUrl = (env.POLYKIT_REMOTE_URL || '').trim();
   const isRemoteEndpoint = Boolean(remoteUrl);
+  const backendUrl = `http://${host}:${port}`;
+  const gatewayUrl = `http://${host}:${gatewayPort}`;
 
   return {
     home,
@@ -64,8 +90,11 @@ export function resolveConfig(env = process.env) {
     stateDir,
     host,
     port,
+    gatewayPort,
+    backendUrl,
+    gatewayUrl,
     isRemoteEndpoint,
-    baseUrl: isRemoteEndpoint ? remoteUrl.replace(/\/+$/, '') : `http://${host}:${port}`,
+    baseUrl: isRemoteEndpoint ? remoteUrl.replace(/\/+$/, '') : gatewayUrl,
     modelDir: path.resolve(env.POLYKIT_MODEL_DIR || path.join(dataHome, 'models')),
     legacyModelDir: path.join(home, '.local', 'share', 'qwen4', 'models'),
     apiKeyFile: path.join(dataHome, 'api-key.secret'),
@@ -76,6 +105,10 @@ export function resolveConfig(env = process.env) {
     benchPacketPath: `/tmp/poly-${username}-bench-packet.md`,
     serverLogPath: path.join(stateDir, 'metal-llama.log'),
     serverPidPath: path.join(stateDir, 'metal-llama.pid'),
+    startLockPath: path.join(stateDir, 'metal-start.lock'),
+    gatewayLogPath: path.join(stateDir, 'metal-gateway.log'),
+    gatewayPidPath: path.join(stateDir, 'metal-gateway.pid'),
+    gatewayScriptPath: path.join(__dirname, 'metal-gateway.mjs'),
     pauseAllPath: path.join(stateDir, 'pause-all'),
     pausePolyPath: path.join(stateDir, 'pause-poly'),
     trackerPath: path.join(stateDir, 'relay-poly.json'),
@@ -160,6 +193,14 @@ export function ensureApiKey(apiKeyFile) {
   const token = `pk-metal-${crypto.randomBytes(24).toString('hex')}`;
   writeSecureFile(apiKeyFile, `${token}\n`, 0o600);
   return token;
+}
+
+function resolveActiveApiToken(cfg, createIfMissing = true) {
+  if (cfg.isRemoteEndpoint && process.env.POLYKIT_REMOTE_API_KEY) {
+    return process.env.POLYKIT_REMOTE_API_KEY.trim();
+  }
+  if (createIfMissing) return ensureApiKey(cfg.apiKeyFile);
+  return fs.existsSync(cfg.apiKeyFile) ? fs.readFileSync(cfg.apiKeyFile, 'utf8').trim() : '';
 }
 
 function whichSync(binName, extraDirs = []) {
@@ -366,6 +407,33 @@ async function isEndpointHealthy(cfg, token = '') {
   }
 }
 
+async function isBackendHealthy(cfg, token = '') {
+  try {
+    const res = await httpRequestJson({
+      baseUrl: cfg.backendUrl || `http://${cfg.host}:${cfg.port}`,
+      reqPath: '/health',
+      token,
+      timeoutMs: 2500,
+    });
+    return res.status === 200 && (res.json?.status === 'ok' || res.raw.includes('ok'));
+  } catch {
+    return false;
+  }
+}
+
+async function isGatewayHealthy(cfg) {
+  try {
+    const res = await httpRequestJson({
+      baseUrl: cfg.gatewayUrl || `http://${cfg.host}:${cfg.gatewayPort}`,
+      reqPath: '/gateway/health',
+      timeoutMs: 2000,
+    });
+    return res.status === 200 && res.json?.gateway === 'up';
+  } catch {
+    return false;
+  }
+}
+
 export const LEAN_DESK_SYSTEM_PROMPT = [
   'You are the PolyKit v3 Physical Apple Silicon Polymarket Quant Desk ($1,000 Paper Mode in data/paper-trades.db, ZERO real money).',
   'Tool available: Bash ONLY. Operate on 1 hot unified-KV Metal slot (0 subagents). Keep <think> under 90 words.',
@@ -478,6 +546,8 @@ export function materializeRuntimeFiles(cfg, apiToken) {
     env: {
       ANTHROPIC_BASE_URL: cfg.baseUrl,
       ANTHROPIC_AUTH_TOKEN: apiToken,
+      NO_PROXY: LOOPBACK_NO_PROXY,
+      no_proxy: LOOPBACK_NO_PROXY,
       ANTHROPIC_MODEL: 'Qwen4-35B-A3B',
       ANTHROPIC_DEFAULT_OPUS_MODEL: 'Qwen4-35B-A3B',
       ANTHROPIC_DEFAULT_SONNET_MODEL: 'Qwen4-35B-A3B',
@@ -584,6 +654,135 @@ function findRunningMetalPids(port) {
   }
 }
 
+function findRunningGatewayPids(gatewayPort) {
+  try {
+    const out = execFileSync('ps', ['-axo', 'pid=,rss=,pcpu=,command='], {
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    const matches = [];
+    for (const ln of out.split('\n')) {
+      const m = ln.trim().match(/^(\d+)\s+(\d+)\s+([\d.]+)\s+(.*)$/);
+      if (!m) continue;
+      const cmd = m[4];
+      if (/metal-gateway\.mjs\b/.test(cmd) && new RegExp(`--port\\s+${gatewayPort}\\b`).test(cmd)) {
+        matches.push({
+          pid: Number(m[1]),
+          rssKb: Number(m[2]),
+          rssMb: Number((Number(m[2]) / 1024).toFixed(1)),
+          pcpu: Number(m[3]),
+          cmd,
+        });
+      }
+    }
+    return matches;
+  } catch {
+    return [];
+  }
+}
+
+function isPidMatchingCommand(pid, pattern) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    const cmd = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
+      encoding: 'utf8',
+      timeout: 1500,
+    }).trim();
+    return Boolean(cmd && pattern.test(cmd));
+  } catch {
+    return false;
+  }
+}
+
+function hasOtherActiveStartLock(lockPath) {
+  if (!lockPath || !fs.existsSync(lockPath)) return false;
+  try {
+    const data = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    const pid = Number(data?.pid);
+    const ts = Number(data?.ts);
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
+    if (Number.isFinite(ts) && Date.now() - ts > 120_000) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureGatewayRunning(cfg, restartGateway = false) {
+  if (cfg.isRemoteEndpoint) return;
+  if (!restartGateway && (await isGatewayHealthy(cfg))) {
+    return;
+  }
+  const existingGw = findRunningGatewayPids(cfg.gatewayPort);
+  for (const p of existingGw) {
+    try {
+      process.kill(p.pid, 'SIGTERM');
+    } catch {
+      // Ignore
+    }
+  }
+  if (existingGw.length > 0) {
+    for (let w = 0; w < 12; w++) {
+      if (findRunningGatewayPids(cfg.gatewayPort).length === 0) break;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    for (const p of findRunningGatewayPids(cfg.gatewayPort)) {
+      try {
+        process.kill(p.pid, 'SIGKILL');
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  ensureSecureDir(cfg.stateDir);
+  assertNotSymlink(cfg.gatewayLogPath);
+  const logFd = fs.openSync(cfg.gatewayLogPath, 'w', 0o600);
+  fs.fchmodSync(logFd, 0o600);
+  const gatewayArgs = [
+    '--no-warnings',
+    cfg.gatewayScriptPath,
+    '--host',
+    cfg.host,
+    '--port',
+    String(cfg.gatewayPort),
+    '--backend-port',
+    String(cfg.port),
+    '--api-key-file',
+    cfg.apiKeyFile,
+    '--pause-file',
+    cfg.pauseAllPath,
+    '--start-lock-file',
+    cfg.startLockPath,
+    '--polykit-script',
+    __filename,
+  ];
+  const child = spawn(process.execPath, gatewayArgs, {
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+    env: {
+      ...process.env,
+      NO_PROXY: buildNoProxyValue(process.env.NO_PROXY || ''),
+      no_proxy: buildNoProxyValue(process.env.no_proxy || ''),
+    },
+  });
+  child.unref();
+  fs.closeSync(logFd);
+  writeSecureFile(cfg.gatewayPidPath, `${child.pid}\n`, 0o600);
+
+  for (let i = 0; i < 25; i++) {
+    if (await isGatewayHealthy(cfg)) {
+      console.log(
+        `[polykit-metal] Always-On Keep-Alive Gateway READY on ${cfg.host}:${cfg.gatewayPort} -> :${cfg.port} (PID ${child.pid})`,
+      );
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  throw new Error(`Local Metal Gateway :${cfg.gatewayPort} failed to start within 3s.`);
+}
+
 function runChecked(bin, args, opts, label) {
   const res = spawnSync(bin, args, opts);
   if (res.error) {
@@ -600,7 +799,7 @@ async function cmdDoctor(cfg, jsonMode = false) {
   const claudeBin = resolveClaudeBin(cfg);
   const llamaBin = resolveLlamaBin(cfg);
   const modelPath = resolveModelPath(cfg);
-  const apiToken = fs.existsSync(cfg.apiKeyFile) ? fs.readFileSync(cfg.apiKeyFile, 'utf8').trim() : '';
+  const apiToken = resolveActiveApiToken(cfg, false);
   const plan = computeMetalServerPlan(hw, {
     host: cfg.host,
     port: cfg.port,
@@ -609,6 +808,8 @@ async function cmdDoctor(cfg, jsonMode = false) {
     jinjaPath: cfg.jinjaPath,
   });
   const healthy = await isEndpointHealthy(cfg, apiToken);
+  const gatewayHealthy = cfg.isRemoteEndpoint ? false : await isGatewayHealthy(cfg);
+  const backendHealthy = cfg.isRemoteEndpoint ? healthy : await isBackendHealthy(cfg, apiToken);
   const buildDir = 'd' + 'ist';
   const compiledCli = fs.existsSync(path.join(cfg.repoRoot, buildDir, 'desk', 'cli', 'cashclaw-cli.js'));
 
@@ -639,7 +840,11 @@ async function cmdDoctor(cfg, jsonMode = false) {
     },
     server: {
       endpoint: cfg.baseUrl,
+      backendEndpoint: cfg.isRemoteEndpoint ? null : cfg.backendUrl,
       healthy,
+      gatewayHealthy,
+      backendHealthy,
+      gatewayProcesses: cfg.isRemoteEndpoint ? [] : findRunningGatewayPids(cfg.gatewayPort),
       processes: cfg.isRemoteEndpoint ? [] : findRunningMetalPids(cfg.port),
     },
   };
@@ -665,7 +870,14 @@ async function cmdDoctor(cfg, jsonMode = false) {
   console.log(`Qwen4 GGUF Model  : ${modelPath || (cfg.isRemoteEndpoint ? 'N/A (remote)' : 'MISSING (run: polykit-metal setup)')}`);
   console.log(`Compiled Desk CLI : ${compiledCli ? 'READY' : 'MISSING (run: npm run build:fast)'}`);
   console.log(`Spotlight Guard   : ${report.paths.spotlightExcluded ? 'ACTIVE (.metadata_never_index)' : 'NOT SET'}`);
-  console.log(`Endpoint Status   : ${healthy ? `UP (${cfg.baseUrl})` : 'STOPPED (0W GPU)'}`);
+  if (!cfg.isRemoteEndpoint) {
+    console.log(
+      `Gateway Shield    : ${gatewayHealthy ? `UP (${cfg.gatewayUrl} -> :${cfg.port}, NO_PROXY shielded)` : `STOPPED (${cfg.gatewayUrl})`}`,
+    );
+  }
+  console.log(
+    `Metal Backend     : ${backendHealthy ? `UP (${cfg.isRemoteEndpoint ? cfg.baseUrl : cfg.backendUrl})` : 'STOPPED (0W GPU)'}`,
+  );
 }
 
 async function cmdSetup(cfg, { skipModel = false, installLlama = false } = {}) {
@@ -749,17 +961,30 @@ async function cmdStop(cfg) {
   spawnSync('pkill', ['-TERM', '-f', cfg.claudeSettingsPath], { stdio: 'ignore' });
 
   if (!cfg.isRemoteEndpoint) {
-    if (fs.existsSync(cfg.serverPidPath)) {
-      const pidFromFile = Number(fs.readFileSync(cfg.serverPidPath, 'utf8').trim());
-      if (Number.isInteger(pidFromFile) && pidFromFile > 1) {
+    const pidTargets = [
+      { file: cfg.gatewayPidPath, pattern: /metal-gateway\.mjs\b/ },
+      { file: cfg.serverPidPath, pattern: /llama\s+serve\b/ },
+    ];
+    for (const { file: pidFile, pattern } of pidTargets) {
+      if (pidFile && fs.existsSync(pidFile)) {
+        const pidFromFile = Number(fs.readFileSync(pidFile, 'utf8').trim());
+        if (isPidMatchingCommand(pidFromFile, pattern)) {
+          try {
+            process.kill(pidFromFile, 'SIGTERM');
+          } catch {
+            // Ignore already exited
+          }
+        }
         try {
-          process.kill(pidFromFile, 'SIGTERM');
+          fs.unlinkSync(pidFile);
         } catch {
-          // Ignore already exited
+          // Ignore
         }
       }
+    }
+    for (const g of findRunningGatewayPids(cfg.gatewayPort)) {
       try {
-        fs.unlinkSync(cfg.serverPidPath);
+        process.kill(g.pid, 'SIGTERM');
       } catch {
         // Ignore
       }
@@ -772,6 +997,13 @@ async function cmdStop(cfg) {
       }
     }
     await new Promise((r) => setTimeout(r, 900));
+    for (const g of findRunningGatewayPids(cfg.gatewayPort)) {
+      try {
+        process.kill(g.pid, 'SIGKILL');
+      } catch {
+        // Ignore
+      }
+    }
     for (const p of findRunningMetalPids(cfg.port)) {
       try {
         process.kill(p.pid, 'SIGKILL');
@@ -780,17 +1012,34 @@ async function cmdStop(cfg) {
       }
     }
   }
-  console.log(`[polykit-metal] Stopped local Metal server (:${cfg.port}) + desk loop -> 0W GPU heat.`);
+  console.log(
+    `[polykit-metal] Stopped Gateway (:${cfg.gatewayPort}) + Metal server (:${cfg.port}) + desk loop -> 0W GPU heat.`,
+  );
 }
 
-async function cmdStart(cfg, forceRestart = false) {
-  const apiToken = process.env.POLYKIT_REMOTE_API_KEY || ensureApiKey(cfg.apiKeyFile);
-  materializeRuntimeFiles(cfg, apiToken);
-  for (const f of [cfg.pauseAllPath, cfg.pausePolyPath]) {
-    try {
-      if (fs.existsSync(f)) fs.unlinkSync(f);
-    } catch {
-      // Ignore
+async function cmdStart(cfg, forceRestartOrOpts = false) {
+  const opts =
+    typeof forceRestartOrOpts === 'boolean'
+      ? { forceRestart: forceRestartOrOpts, backendOnly: false, restartGateway: false }
+      : {
+          forceRestart: Boolean(forceRestartOrOpts?.forceRestart),
+          backendOnly: Boolean(forceRestartOrOpts?.backendOnly),
+          restartGateway: Boolean(forceRestartOrOpts?.restartGateway),
+        };
+
+  if (opts.backendOnly && fs.existsSync(cfg.pauseAllPath)) {
+    return;
+  }
+
+  const apiToken = resolveActiveApiToken(cfg, true);
+  if (!opts.backendOnly) {
+    materializeRuntimeFiles(cfg, apiToken);
+    for (const f of [cfg.pauseAllPath, cfg.pausePolyPath]) {
+      try {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      } catch {
+        // Ignore
+      }
     }
   }
 
@@ -802,88 +1051,148 @@ async function cmdStart(cfg, forceRestart = false) {
     throw new Error(`Remote endpoint ${cfg.baseUrl} is unreachable (/health failed).`);
   }
 
-  if (forceRestart) {
-    for (const p of findRunningMetalPids(cfg.port)) {
+  if (!opts.backendOnly) {
+    // Bring up Always-On :8091 gateway FIRST and keep it alive across Metal :8090 hot-reloads
+    await ensureGatewayRunning(cfg, opts.restartGateway);
+  }
+
+  if (!opts.forceRestart) {
+    if (await isBackendHealthy(cfg, apiToken)) {
+      console.log(
+        `[polykit-metal] Gateway :${cfg.gatewayPort} -> Metal :${cfg.port} is already UP and authenticated.`,
+      );
+      return;
+    }
+    // If another start/restart owns metal-start.lock or llama serve is actively loading weights, wait for it instead of killing it
+    if (hasOtherActiveStartLock(cfg.startLockPath) || findRunningMetalPids(cfg.port).length > 0) {
+      for (let w = 0; w < 90; w++) {
+        const ready = opts.backendOnly
+          ? await isBackendHealthy(cfg, apiToken)
+          : await isEndpointHealthy(cfg, apiToken);
+        if (ready) return;
+        if (!hasOtherActiveStartLock(cfg.startLockPath) && findRunningMetalPids(cfg.port).length === 0) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      if (await isBackendHealthy(cfg, apiToken)) return;
+    }
+  }
+
+  writeSecureFile(cfg.startLockPath, `${JSON.stringify({ pid: process.pid, ts: Date.now() })}\n`, 0o600);
+  try {
+    const staleProcs = findRunningMetalPids(cfg.port);
+    for (const p of staleProcs) {
       try {
         process.kill(p.pid, 'SIGTERM');
       } catch {
         // Ignore
       }
     }
-    await new Promise((r) => setTimeout(r, 1200));
-  } else if (await isEndpointHealthy(cfg, apiToken)) {
-    console.log(`[polykit-metal] Metal server on ${cfg.host}:${cfg.port} is already UP and authenticated.`);
-    return;
-  }
+    if (staleProcs.length > 0) {
+      for (let w = 0; w < 15; w++) {
+        if (findRunningMetalPids(cfg.port).length === 0) break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      const stubborn = findRunningMetalPids(cfg.port);
+      for (const p of stubborn) {
+        try {
+          process.kill(p.pid, 'SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }
+      if (stubborn.length > 0) {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
 
-  for (const p of findRunningMetalPids(cfg.port)) {
+    const hw = detectAppleHardware(cfg.repoRoot);
+    const llamaBin = resolveLlamaBin(cfg);
+    if (!llamaBin) {
+      throw new Error('Metal `llama` binary not found. Run `polykit-metal setup --install-llama` first.');
+    }
+    const modelPath = resolveModelPath(cfg);
+    if (!modelPath) {
+      throw new Error(`Qwen4 GGUF model not found in ${cfg.modelDir}. Run \`polykit-metal setup\` first.`);
+    }
+
+    const plan = computeMetalServerPlan(hw, {
+      host: cfg.host,
+      port: cfg.port,
+      modelPath,
+      apiKeyFile: cfg.apiKeyFile,
+      jinjaPath: cfg.jinjaPath,
+    });
+    if (!plan.supportedLocal35B) {
+      throw new Error(plan.reason);
+    }
+
+    console.log(
+      `[polykit-metal] Starting Apple Metal Qwen4 (${plan.tier}: load=${plan.loadMode}, slots=${plan.parallel}, ctx=${plan.ctxSize}, ubatch=${plan.ubatchSize}, kv=${plan.kvType}) on ${cfg.host}:${cfg.port}...`,
+    );
+    ensureSecureDir(cfg.stateDir);
+    assertNotSymlink(cfg.serverLogPath);
+    const logFd = fs.openSync(cfg.serverLogPath, 'w', 0o600);
+    fs.fchmodSync(logFd, 0o600);
+    const child = spawn(llamaBin, plan.args, {
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+    });
+    let childExited = null;
+    child.once('exit', (code, sig) => {
+      childExited = code ?? sig ?? 1;
+    });
+    child.unref();
+    fs.closeSync(logFd);
+    writeSecureFile(cfg.serverPidPath, `${child.pid}\n`, 0o600);
+
+    for (let i = 0; i < 90; i++) {
+      if (childExited !== null) break;
+      const ready = opts.backendOnly
+        ? await isBackendHealthy(cfg, apiToken)
+        : await isEndpointHealthy(cfg, apiToken);
+      if (ready) {
+        const procs = findRunningMetalPids(cfg.port);
+        const rssInfo = procs[0] ? `RSS=${procs[0].rssGb} GB` : '';
+        console.log(
+          `[polykit-metal] Gateway :${cfg.gatewayPort} -> Metal :${cfg.port} READY in ${i + 1}s! (${rssInfo})`,
+        );
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+
+    const tail = fs.existsSync(cfg.serverLogPath)
+      ? fs.readFileSync(cfg.serverLogPath, 'utf8').split('\n').slice(-30).join('\n')
+      : '';
+    throw new Error(`Metal :${cfg.port} failed to become healthy within 90s.\n${tail}`);
+  } finally {
     try {
-      process.kill(p.pid, 'SIGTERM');
+      if (fs.existsSync(cfg.startLockPath)) {
+        const cur = JSON.parse(fs.readFileSync(cfg.startLockPath, 'utf8'));
+        if (Number(cur?.pid) === process.pid) fs.unlinkSync(cfg.startLockPath);
+      }
     } catch {
       // Ignore
     }
   }
-  await new Promise((r) => setTimeout(r, 600));
-
-  const hw = detectAppleHardware(cfg.repoRoot);
-  const llamaBin = resolveLlamaBin(cfg);
-  if (!llamaBin) {
-    throw new Error('Metal `llama` binary not found. Run `polykit-metal setup --install-llama` first.');
-  }
-  const modelPath = resolveModelPath(cfg);
-  if (!modelPath) {
-    throw new Error(`Qwen4 GGUF model not found in ${cfg.modelDir}. Run \`polykit-metal setup\` first.`);
-  }
-
-  const plan = computeMetalServerPlan(hw, {
-    host: cfg.host,
-    port: cfg.port,
-    modelPath,
-    apiKeyFile: cfg.apiKeyFile,
-    jinjaPath: cfg.jinjaPath,
-  });
-  if (!plan.supportedLocal35B) {
-    throw new Error(plan.reason);
-  }
-
-  console.log(
-    `[polykit-metal] Starting Apple Metal Qwen4 (${plan.tier}: load=${plan.loadMode}, slots=${plan.parallel}, ctx=${plan.ctxSize}, ubatch=${plan.ubatchSize}, kv=${plan.kvType}) on ${cfg.host}:${cfg.port}...`,
-  );
-  ensureSecureDir(cfg.stateDir);
-  assertNotSymlink(cfg.serverLogPath);
-  const logFd = fs.openSync(cfg.serverLogPath, 'w', 0o600);
-  const child = spawn(llamaBin, plan.args, {
-    detached: true,
-    stdio: ['ignore', logFd, logFd],
-  });
-  child.unref();
-  fs.closeSync(logFd);
-  writeSecureFile(cfg.serverPidPath, `${child.pid}\n`, 0o600);
-
-  for (let i = 0; i < 90; i++) {
-    if (await isEndpointHealthy(cfg, apiToken)) {
-      const procs = findRunningMetalPids(cfg.port);
-      const rssInfo = procs[0] ? `RSS=${procs[0].rssGb} GB` : '';
-      console.log(`[polykit-metal] Metal :${cfg.port} READY in ${i + 1}s! (${rssInfo})`);
-      return;
-    }
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-
-  const tail = fs.existsSync(cfg.serverLogPath)
-    ? fs.readFileSync(cfg.serverLogPath, 'utf8').split('\n').slice(-30).join('\n')
-    : '';
-  throw new Error(`Metal :${cfg.port} failed to become healthy within 90s.\n${tail}`);
 }
 
 async function cmdStatus(cfg) {
-  const apiToken =
-    process.env.POLYKIT_REMOTE_API_KEY ||
-    (fs.existsSync(cfg.apiKeyFile) ? fs.readFileSync(cfg.apiKeyFile, 'utf8').trim() : '');
+  const apiToken = resolveActiveApiToken(cfg, false);
   const healthy = await isEndpointHealthy(cfg, apiToken);
+  const gatewayHealthy = cfg.isRemoteEndpoint ? false : await isGatewayHealthy(cfg);
+  const gwProcs = cfg.isRemoteEndpoint ? [] : findRunningGatewayPids(cfg.gatewayPort);
   const procs = cfg.isRemoteEndpoint ? [] : findRunningMetalPids(cfg.port);
   console.log('=== POLYKIT-METAL LIVE STATUS ===');
   console.log(`Endpoint          : ${cfg.baseUrl} (${healthy ? 'HEALTHY' : 'DOWN / 0W GPU'})`);
+  if (!cfg.isRemoteEndpoint) {
+    const gwPidInfo = gwProcs[0] ? `PID ${gwProcs[0].pid}, ${gwProcs[0].rssMb} MB` : 'not running';
+    console.log(
+      `Keep-Alive Proxy  : ${cfg.gatewayUrl} -> :${cfg.port} (${gatewayHealthy ? `UP, ${gwPidInfo}` : 'STOPPED'})`,
+    );
+  }
   if (healthy) {
     try {
       const props = await httpRequestJson({
@@ -925,7 +1234,7 @@ async function cmdStatus(cfg) {
 
 async function cmdBench(cfg) {
   await cmdStart(cfg, false);
-  const apiToken = process.env.POLYKIT_REMOTE_API_KEY || ensureApiKey(cfg.apiKeyFile);
+  const apiToken = resolveActiveApiToken(cfg, true);
   const sharedPrefix = `${LEAN_DESK_SYSTEM_PROMPT}\n\n${buildLeanPolyLiveCommandMd(cfg.cyclePacketPath)}\n`;
 
   const runProbe = async (label, extraUserText) => {
@@ -990,7 +1299,7 @@ async function cmdBench(cfg) {
 
 async function cmdUi(cfg, openTerminal = false) {
   await cmdStart(cfg, false);
-  const apiToken = process.env.POLYKIT_REMOTE_API_KEY || ensureApiKey(cfg.apiKeyFile);
+  const apiToken = resolveActiveApiToken(cfg, true);
   materializeRuntimeFiles(cfg, apiToken);
 
   if (openTerminal) {
@@ -1058,12 +1367,15 @@ async function cmdUi(cfg, openTerminal = false) {
     claudeArgs.push(prompt);
 
     const startTs = Date.now();
+    const noProxyShield = buildNoProxyValue(process.env.NO_PROXY || process.env.no_proxy || '');
     const childEnv = {
       ...process.env,
       PATH: `${cfg.binDir}:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}`,
       CLAUDE_CONFIG_DIR: cfg.claudeHome,
       ANTHROPIC_BASE_URL: cfg.baseUrl,
       ANTHROPIC_AUTH_TOKEN: apiToken,
+      NO_PROXY: noProxyShield,
+      no_proxy: noProxyShield,
       POLYKIT_REPO_ROOT: cfg.repoRoot,
       POLYKIT_STATE_DIR: cfg.stateDir,
       POLYKIT_SESSION_STARTED_AT_MS: String(startTs),
@@ -1087,6 +1399,14 @@ async function cmdUi(cfg, openTerminal = false) {
     delete childEnv.ORCA_AGENT_HOOK_PORT;
     delete childEnv.ORCA_AGENT_HOOK_TOKEN;
     delete childEnv.ORCA_AGENT_HOOK_ENDPOINT;
+    if (!cfg.isRemoteEndpoint && process.env.POLYKIT_ALLOW_OUTBOUND_PROXY !== '1') {
+      delete childEnv.HTTP_PROXY;
+      delete childEnv.HTTPS_PROXY;
+      delete childEnv.ALL_PROXY;
+      delete childEnv.http_proxy;
+      delete childEnv.https_proxy;
+      delete childEnv.all_proxy;
+    }
 
     const caffeinate = whichSync('caffeinate', ['/usr/bin']);
     const runBin = caffeinate || claudeBin;
@@ -1164,10 +1484,18 @@ async function main() {
       break;
     case 'start':
     case 'local':
-      await cmdStart(cfg, argv.includes('--restart'));
+      await cmdStart(cfg, {
+        forceRestart: argv.includes('--restart'),
+        backendOnly: argv.includes('--backend-only'),
+        restartGateway: argv.includes('--restart-gateway'),
+      });
       break;
     case 'restart':
-      await cmdStart(cfg, true);
+      await cmdStart(cfg, {
+        forceRestart: true,
+        backendOnly: argv.includes('--backend-only'),
+        restartGateway: argv.includes('--restart-gateway'),
+      });
       break;
     case 'stop':
     case 'colab':

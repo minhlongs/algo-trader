@@ -56,7 +56,8 @@ cat <<EOF
 ====================================================================
   PolyKit Metal Installed Successfully!
   Add ~/.local/bin to PATH if not already present, then run:
-    polykit-metal start                 # Boot Full-Resident Metal (:8090)
+    polykit-metal start                 # Boot Always-On Gateway (:8091) + Metal (:8090)
+    polykit-metal restart               # Zero-drop hot-reload Metal (:8090)
     polykit-metal bench                 # Verify cold/warm TTFT & decode tok/s
     polykit-metal ui --open-terminal    # Launch autonomous /poly-live TUI (/fast)
     polykit-metal stop                  # Instant 0W GPU thermal kill-switch

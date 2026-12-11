@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
@@ -173,8 +175,168 @@ describe('polykit-metal portable Apple Silicon package', () => {
     const settings = JSON.parse(fs.readFileSync(cfg.claudeSettingsPath, 'utf8'));
     expect(settings.fastMode).toBe(true);
     expect(settings.env.ANTHROPIC_AUTH_TOKEN).toBe(tok);
+    expect(settings.env.NO_PROXY).toContain('127.0.0.1');
+    expect(settings.env.no_proxy).toContain('localhost');
     expect(settings.env.CLAUDE_CODE_MAX_THINKING_TOKENS).toBe('512');
     expect(settings.env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it('holds and retries in-flight /v1/messages SSE across backend ECONNREFUSED & HTTP 503 reloads via metal-gateway.mjs', async () => {
+    const { createMetalGatewayServer } = await import(
+      '../../../../scripts/polykit-metal/metal-gateway.mjs'
+    );
+    const { resolveConfig } = await import(
+      '../../../../scripts/polykit-metal/polykit-metal.mjs'
+    );
+
+    const resolved = resolveConfig({ POLYKIT_PORT: '18090' });
+    expect(resolved.port).toBe(18090);
+    expect(resolved.gatewayPort).toBe(18091);
+    expect(resolved.baseUrl).toBe('http://127.0.0.1:18091');
+
+    expect(() =>
+      createMetalGatewayServer({ listenHost: '0.0.0.0', backendPort: 18090 }),
+    ).toThrow(/loopback/);
+
+    // Pick a free ephemeral backend port that starts CLOSED (guaranteed ECONNREFUSED)
+    const getFreePort = () =>
+      new Promise<number>((resolve, reject) => {
+        const s = net.createServer();
+        s.listen(0, '127.0.0.1', () => {
+          const addr = s.address() as net.AddressInfo;
+          s.close((err) => (err ? reject(err) : resolve(addr.port)));
+        });
+      });
+
+    const backendPort = await getFreePort();
+    const tokenFile = path.join(tmpDir, 'gw-api-key.secret');
+    const secret = 'pk-metal-unit-test-secret-token-123456';
+    fs.writeFileSync(tokenFile, `${secret}\n`, { mode: 0o600 });
+
+    const gw = createMetalGatewayServer({
+      listenHost: '127.0.0.1',
+      backendHost: '127.0.0.1',
+      backendPort,
+      apiKeyFile: tokenFile,
+      holdTimeoutMs: 5000,
+      retryIntervalMs: 80,
+    });
+
+    const gwPort = await new Promise<number>((resolve) => {
+      gw.server.listen(0, '127.0.0.1', () => {
+        resolve((gw.server.address() as net.AddressInfo).port);
+      });
+    });
+
+    let backendServer: http.Server | null = null;
+    try {
+      // 1. Gateway health is UP (200) while combined /health reports 503 while backend is down
+      const gwHealth = await fetch(`http://127.0.0.1:${gwPort}/gateway/health`);
+      expect(gwHealth.status).toBe(200);
+      expect(await gwHealth.json()).toEqual({ status: 'ok', gateway: 'up', backend: 'down' });
+
+      const preHealth = await fetch(`http://127.0.0.1:${gwPort}/health`);
+      expect(preHealth.status).toBe(503);
+
+      // 2. Unauthenticated /v1/messages is rejected with 401
+      const unauth = await fetch(`http://127.0.0.1:${gwPort}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'Qwen4-35B-A3B', messages: [] }),
+      });
+      expect(unauth.status).toBe(401);
+
+      // 2b. Fail-CLOSED 401 if apiKeyFile is temporarily missing/empty
+      fs.unlinkSync(tokenFile);
+      const missingKeyRes = await fetch(`http://127.0.0.1:${gwPort}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+        body: JSON.stringify({ model: 'Qwen4-35B-A3B', messages: [] }),
+      });
+      expect(missingKeyRes.status).toBe(401);
+      fs.writeFileSync(tokenFile, `${secret}\n`, { mode: 0o600 });
+
+      // 3. Fire authenticated chunked SSE /v1/messages BEFORE backend starts (hits ECONNREFUSED first, then 12x HTTP 503 "Loading model" to verify zero MaxListenersExceededWarning, then 200 SSE!)
+      const warnings: string[] = [];
+      const onWarn = (w: Error) => warnings.push(`${w.name}: ${w.message}`);
+      process.on('warning', onWarn);
+
+      let backendHits = 0;
+      let sawIllegalDualFraming = false;
+      setTimeout(() => {
+        backendServer = http.createServer((req, res) => {
+          if (req.headers['transfer-encoding'] && req.headers['content-length']) {
+            sawIllegalDualFraming = true;
+          }
+          if (req.url === '/health') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ status: 'ok' }));
+            return;
+          }
+          backendHits += 1;
+          if (backendHits <= 12) {
+            res.writeHead(503, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Loading model' } }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write('event: message_start\ndata: {"type":"message_start","usage":{"cache_read_input_tokens":1383}}\n\n');
+          res.end('event: message_stop\ndata: {"type":"message_stop"}\n\n');
+        });
+        backendServer.listen(backendPort, '127.0.0.1');
+      }, 150);
+
+      // Send via chunked HTTP/1.1 client request (no Content-Length) to prove gateway strips Transfer-Encoding before setting Content-Length
+      const liveRes = await new Promise<{ status: number; attempts: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port: gwPort,
+            path: '/v1/messages',
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Transfer-Encoding': 'chunked',
+              Authorization: `Bearer ${secret}`,
+            },
+          },
+          (res) => {
+            let buf = '';
+            res.setEncoding('utf8');
+            res.on('data', (d) => {
+              buf += d;
+            });
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode || 0,
+                attempts: Number(res.headers['x-polykit-gateway-attempts'] || '0'),
+                body: buf,
+              }),
+            );
+          },
+        );
+        req.on('error', reject);
+        req.write('{"model":"Qwen4-35B-A3B","stream":true,');
+        req.end('"messages":[{"role":"user","content":"ping"}]}');
+      });
+      process.off('warning', onWarn);
+
+      expect(sawIllegalDualFraming).toBe(false);
+      expect(warnings.filter((w) => w.includes('MaxListenersExceededWarning'))).toEqual([]);
+      expect(liveRes.status).toBe(200);
+      expect(liveRes.attempts).toBeGreaterThanOrEqual(14); // >=1 ECONNREFUSED + 12 HTTP_503 + 1 HTTP_200
+      expect(liveRes.body).toContain('cache_read_input_tokens":1383');
+      expect(liveRes.body).toContain('message_stop');
+
+      const postHealth = await fetch(`http://127.0.0.1:${gwPort}/health`);
+      expect(postHealth.status).toBe(200);
+    } finally {
+      await gw.closeAll();
+      if (backendServer) {
+        backendServer.closeAllConnections?.();
+        await new Promise<void>((r) => backendServer!.close(() => r()));
+      }
+    }
   });
 
   it('verifies Claude binary ancestor matching, 4-cycle rotation, and cross-session timestamp isolation in poly-metal-relay.cjs', () => {

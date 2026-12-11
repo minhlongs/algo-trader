@@ -10,7 +10,8 @@ Run the autonomous PolyKit v3 Polymarket Quant Desk **100% locally on physical A
 | **3x Subagent Cold Prefills (`+54,000` tokens)** | `+130s` whenever a candidate triggers War-Room | **1-Slot In-Context War-Room** (`[LAWYER] -> [DEVIL] -> [EXECUTOR]`) + `512`-token thinking cap keeps prefix KV cache hot (`< 1s` prefill) |
 | **`mmap` + `--lazy-mode` Page Eviction** | macOS evicts weights to `3.5 GB` RSS -> `140 tok/s` SSD page-fault stalls | Auto-tiers `>= 60 GB` Macs to **`--load-mode none` (`~20.5 GB` resident RAM)** + `ubatch=2048` + `q8_0` KV + `--no-reasoning-preserve` |
 | **macOS Spotlight (`mds_stores`)** | `27%` background CPU & SSD contention | Auto-places `.metadata_never_index` across repo, model cache, and runtime workspace |
-| **Custom API Key / `/login` Rejection** | Claude Code rejects `ANTHROPIC_API_KEY` or prompts `/login` | Generates `0600` cryptographic token (`api-key.secret`), binds `127.0.0.1:8090` with `--api-key-file`, and injects Bearer `ANTHROPIC_AUTH_TOKEN` |
+| **Transient `ECONNREFUSED` / Shell Proxy Hijack** | Direct `:8090` drops during model reloads or `HTTP_PROXY` hijacks loopback | **Always-On Keep-Alive Gateway (`metal-gateway.mjs`, `127.0.0.1:8091 -> :8090`)** holds/retries up to `45s`, auto-wakes `:8090`, and enforces `NO_PROXY` loopback shield |
+| **Custom API Key / `/login` Rejection** | Claude Code rejects `ANTHROPIC_API_KEY` or prompts `/login` | Generates `0600` cryptographic token (`api-key.secret`), authenticates `:8091 -> :8090`, and injects Bearer `ANTHROPIC_AUTH_TOKEN` |
 
 ## Hardware Tiers (Auto-Detected)
 
@@ -29,12 +30,13 @@ cd algo-trader
 ## Day-2 Operator Commands (`~/.local/bin/polykit-metal`)
 
 ```bash
-polykit-metal doctor                 # Hardware, binary, model & Spotlight preflight
-polykit-metal start                  # Start 1-slot Full-Resident Apple Metal (:8090)
+polykit-metal doctor                 # Hardware, binary, model, Gateway & Spotlight preflight
+polykit-metal start                  # Start Always-On Gateway (:8091) + Full-Resident Metal (:8090)
+polykit-metal restart                # Zero-drop hot-reload Metal (:8090) while Gateway (:8091) holds requests
 polykit-metal bench                  # Run Cold + Warm Sticky-KV + scout-packet benchmark
 polykit-metal ui --open-terminal     # Open macOS Terminal tab with /fast ON automatically
-polykit-metal status                 # Live health, RSS GB, swap, thermals & scorecard
-polykit-metal stop                   # Instant 0W GPU thermal kill-switch
+polykit-metal status                 # Live Gateway/Metal health, RSS GB, swap, thermals & scorecard
+polykit-metal stop                   # Instant 0W GPU thermal kill-switch (stops :8091 + :8090 + UI)
 ```
 
 ## Security & Risk Guardrails
