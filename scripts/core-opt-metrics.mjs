@@ -676,6 +676,70 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
     }
   }
 
+  // ALPHA-04: Wire Non-Candle Cross-Venue Price-Transfer + Maker Auto-Cancel into scout-packet & ambush sweep
+  const crossVenueExists = fs.existsSync(
+    path.join(cwd, 'src/desk/paper-recorder/poly-cross-venue-transfer-engine.ts'),
+  );
+  if (crossVenueExists) {
+    const ambushSrc = readTextSafe(path.join(cwd, 'src/desk/paper-recorder/poly-binh-phap-ambush.ts'));
+    const ambushTestSrc = readTextSafe(
+      path.join(cwd, 'src/desk/paper-recorder/__tests__/poly-binh-phap-ambush.test.ts'),
+    );
+    const crossVenueWired =
+      /evaluateCrossVenueTransfer/.test(cliCmdSrc) &&
+      /evaluateMakerQuoteMaintenance/.test(ambushSrc) &&
+      (/evaluateCrossVenueTransfer|evaluateMakerQuoteMaintenance|cross-venue-price-transfer/i.test(e2eTestSrc) ||
+        /evaluateMakerQuoteMaintenance|CANCEL_ADVERSE/.test(ambushTestSrc));
+    if (crossVenueWired) {
+      mitigatedIds.push('ALPHA-04');
+    } else {
+      findings.push({
+        id: 'ALPHA-04',
+        weight: 25,
+        title: 'Wire Non-Candle Cross-Venue Price-Transfer & Maker Auto-Cancel into Runtime',
+        evidence:
+          'poly-cross-venue-transfer-engine.ts + fail-closed resolution-equivalence gate + 8th arm `cross-venue-price-transfer` are ready, but `scout-packet` (`paper-recorder-commands.ts`) and `sweepAndFillMakerAmbushes` (`poly-binh-phap-ambush.ts`) do not yet wire live cross-venue scoring and resting-quote auto-cancel.',
+        diagnosisHint:
+          'Wire `evaluateCrossVenueTransfer` into `scout-packet` (feeding verified Kalshi/CEX L2 quotes, zero candles) and call `evaluateMakerQuoteMaintenance` inside `sweepAndFillMakerAmbushes` to auto-cancel adverse resting Maker bids; verify with deterministic replay tests and `node --import tsx scripts/alpha-rd-benchmark.mjs`.',
+        targetFiles: [
+          'src/desk/cli/paper-recorder-commands.ts',
+          'src/desk/paper-recorder/poly-binh-phap-ambush.ts',
+          'src/desk/paper-recorder/poly-intel-kalshi.ts',
+        ],
+        testFile: 'src/desk/paper-recorder/__tests__/poly-cross-venue-transfer.test.ts',
+      });
+    }
+  }
+
+  // ALPHA-05: Add Real-Time Deribit / CEX Implied-Probability Reference Adapter for Cross-Venue Transfer
+  const impliedAdapterPath = path.join(cwd, 'src/desk/paper-recorder/poly-cross-venue-implied-adapter.ts');
+  const impliedAdapterSrc = readTextSafe(impliedAdapterPath);
+  const crossVenueTestSrc = readTextSafe(
+    path.join(cwd, 'src/desk/paper-recorder/__tests__/poly-cross-venue-transfer.test.ts'),
+  );
+  const impliedAdapterWired =
+    /export\s+(?:async\s+)?function\s+\w*(?:Implied|Deribit|Cex|VenueL2Quote)\w*/i.test(impliedAdapterSrc) &&
+    /poly-cross-venue-implied-adapter|deribit_implied|cex_barrier_implied/i.test(impliedAdapterSrc) &&
+    /poly-cross-venue-implied-adapter/.test(crossVenueTestSrc);
+  if (crossVenueExists && !impliedAdapterWired) {
+    findings.push({
+      id: 'ALPHA-05',
+      weight: 20,
+      title: 'Build Non-Candle Deribit/CEX Implied-Probability Reference Adapter for Cross-Venue Engine',
+      evidence:
+        'Cross-venue foundation supports `deribit_implied` and `cex_barrier_implied` VenueL2Quote feeds, but `poly-cross-venue-implied-adapter.ts` is not yet implemented with exported normalization functions and unit tests.',
+      diagnosisHint:
+        'Create `src/desk/paper-recorder/poly-cross-venue-implied-adapter.ts` (<200 LOC, zero candles/OHLCV) exporting implied-probability -> `VenueL2Quote` normalizers with strict freshness timestamps and unit tests in `poly-cross-venue-transfer.test.ts`, then verify `alpha-rd-benchmark.mjs` stays PASS.',
+      targetFiles: [
+        'src/desk/paper-recorder/poly-cross-venue-implied-adapter.ts',
+        'src/desk/paper-recorder/poly-cross-venue-transfer-engine.ts',
+      ],
+      testFile: 'src/desk/paper-recorder/__tests__/poly-cross-venue-transfer.test.ts',
+    });
+  } else if (impliedAdapterWired) {
+    mitigatedIds.push('ALPHA-05');
+  }
+
   const alphaScore = findings.reduce((acc, f) => acc + f.weight, 0);
   return { alphaScore, findings, mitigatedIds };
 }

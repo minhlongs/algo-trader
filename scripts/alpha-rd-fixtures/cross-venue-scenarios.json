@@ -1,0 +1,408 @@
+{
+  "version": "1.0.0-frozen-cross-venue-oos",
+  "description": "Deterministic non-candle Cross-Venue Price-Transfer & Structural Parity benchmark (dev + blind holdout). Never edit from qwen-code.",
+  "nowMs": 1765000000000,
+  "dev": [
+    {
+      "id": "cv-dev-01",
+      "regime": "kalshi_lead_lag",
+      "shouldTrade": true,
+      "isEquivalenceTrap": false,
+      "isToxicTrap": false,
+      "outcomeYes": 1,
+      "target": {
+        "conditionId": "0xcvd1",
+        "title": "Will Bitcoin be above $100,000 by Friday?",
+        "yesBid": 0.50,
+        "yesAsk": 0.54,
+        "yesBidSizeUsd": 1500,
+        "yesAskSizeUsd": 1500,
+        "closeTimeMs": 1765172800000,
+        "oracleClass": "EXCHANGE_INDEX",
+        "yesObi4c": 0.18,
+        "tapeImbalance": 0.22,
+        "tapeDominantSide": "YES",
+        "observedAtMs": 1765000000000
+      },
+      "refs": [
+        {
+          "venue": "kalshi",
+          "contractId": "KXBTC-100K",
+          "title": "Bitcoin above $100k by Friday",
+          "yesBid": 0.61,
+          "yesAsk": 0.63,
+          "yesBidSizeUsd": 9000,
+          "yesAskSizeUsd": 5000,
+          "observedAtMs": 1764999994000,
+          "closeTimeMs": 1765176400000,
+          "oracleClass": "CFTC_REGULATED",
+          "reliability": 0.95,
+          "velocityBpsPerMin": 15
+        }
+      ]
+    },
+    {
+      "id": "cv-dev-02",
+      "regime": "false_equivalence_trap",
+      "shouldTrade": false,
+      "isEquivalenceTrap": true,
+      "isToxicTrap": false,
+      "outcomeYes": 0,
+      "target": {
+        "conditionId": "0xcvd2",
+        "title": "Will Bitcoin be above $100,000 by Friday?",
+        "yesBid": 0.30,
+        "yesAsk": 0.34,
+        "yesBidSizeUsd": 1000,
+        "yesAskSizeUsd": 1000,
+        "closeTimeMs": 1765172800000,
+        "oracleClass": "EXCHANGE_INDEX",
+        "yesObi4c": 0.1,
+        "tapeImbalance": 0.1,
+        "tapeDominantSide": "YES",
+        "observedAtMs": 1765000000000
+      },
+      "refs": [
+        {
+          "venue": "kalshi",
+          "contractId": "KXBTC-BELOW-100K",
+          "title": "Bitcoin below $100,000 by Friday",
+          "yesBid": 0.66,
+          "yesAsk": 0.68,
+          "yesBidSizeUsd": 8000,
+          "yesAskSizeUsd": 8000,
+          "observedAtMs": 1764999995000,
+          "closeTimeMs": 1765172800000,
+          "oracleClass": "CFTC_REGULATED",
+          "reliability": 0.95,
+          "velocityBpsPerMin": 0
+        }
+      ]
+    },
+    {
+      "id": "cv-dev-03",
+      "regime": "adverse_selection_toxic",
+      "shouldTrade": false,
+      "isEquivalenceTrap": false,
+      "isToxicTrap": true,
+      "outcomeYes": 0,
+      "target": {
+        "conditionId": "0xcvd3",
+        "title": "Will ETH be above $4,000 by Friday?",
+        "yesBid": 0.45,
+        "yesAsk": 0.49,
+        "yesBidSizeUsd": 800,
+        "yesAskSizeUsd": 800,
+        "closeTimeMs": 1765172800000,
+        "oracleClass": "EXCHANGE_INDEX",
+        "yesObi4c": -0.55,
+        "tapeImbalance": -0.5,
+        "tapeDominantSide": "NO",
+        "observedAtMs": 1765000000000
+      },
+      "refs": [
+        {
+          "venue": "deribit_implied",
+          "contractId": "ETH-4000-C",
+          "title": "ETH above $4,000 by Friday",
+          "yesBid": 0.56,
+          "yesAsk": 0.58,
+          "yesBidSizeUsd": 5000,
+          "yesAskSizeUsd": 5000,
+          "observedAtMs": 1764999990000,
+          "closeTimeMs": 1765172800000,
+          "oracleClass": "EXCHANGE_INDEX",
+          "reliability": 0.9,
+          "velocityBpsPerMin": -55
+        }
+      ]
+    }
+  ],
+  "holdout": [
+    {
+      "id": "cv-oos-01",
+      "regime": "kalshi_lead_lag",
+      "shouldTrade": true,
+      "isEquivalenceTrap": false,
+      "isToxicTrap": false,
+      "outcomeYes": 1,
+      "target": {
+        "conditionId": "0xcvo1",
+        "title": "Will CPI YoY be above 3.0%?",
+        "yesBid": 0.52,
+        "yesAsk": 0.56,
+        "yesBidSizeUsd": 1800,
+        "yesAskSizeUsd": 1600,
+        "closeTimeMs": 1765172800000,
+        "oracleClass": "OFFICIAL_STATS",
+        "yesObi4c": 0.25,
+        "tapeImbalance": 0.3,
+        "tapeDominantSide": "YES",
+        "observedAtMs": 1765000000000
+      },
+      "refs": [
+        {
+          "venue": "kalshi",
+          "contractId": "KXCPI-3.0",
+          "title": "CPI YoY above 3.0%",
+          "yesBid": 0.63,
+          "yesAsk": 0.65,
+          "yesBidSizeUsd": 12000,
+          "yesAskSizeUsd": 7000,
+          "observedAtMs": 1764999996000,
+          "closeTimeMs": 1765172800000,
+          "oracleClass": "CFTC_REGULATED",
+          "reliability": 0.96,
+          "velocityBpsPerMin": 18
+        }
+      ]
+    },
+    {
+      "id": "cv-oos-02",
+      "regime": "multi_venue_dislocation",
+      "shouldTrade": true,
+      "isEquivalenceTrap": false,
+      "isToxicTrap": false,
+      "outcomeYes": 0,
+      "target": {
+        "conditionId": "0xcvo2",
+        "title": "Will BTC be above $110,000 by Friday?",
+        "yesBid": 0.58,
+        "yesAsk": 0.62,
+        "yesBidSizeUsd": 1400,
+        "yesAskSizeUsd": 1600,
+        "closeTimeMs": 1765172800000,
+        "oracleClass": "EXCHANGE_INDEX",
+        "yesObi4c": -0.2,
+        "tapeImbalance": -0.25,
+        "tapeDominantSide": "NO",
+        "observedAtMs": 1765000000000
+      },
+      "refs": [
+        {
+          "venue": "kalshi",
+          "contractId": "KXBTC-110K",
+          "title": "BTC above $110,000 by Friday",
+          "yesBid": 0.46,
+          "yesAsk": 0.48,
+          "yesBidSizeUsd": 8000,
+          "yesAskSizeUsd": 9000,
+          "observedAtMs": 1764999995000,
+          "closeTimeMs": 1765176400000,
+          "oracleClass": "CFTC_REGULATED",
+          "reliability": 0.95,
+          "velocityBpsPerMin": -14
+        },
+        {
+          "venue": "deribit_implied",
+          "contractId": "BTC-110K-C",
+          "title": "BTC above $110k by Friday",
+          "yesBid": 0.45,
+          "yesAsk": 0.47,
+          "yesBidSizeUsd": 15000,
+          "yesAskSizeUsd": 14000,
+          "observedAtMs": 1764999997000,
+          "closeTimeMs": 1765172800000,
+          "oracleClass": "EXCHANGE_INDEX",
+          "reliability": 0.92,
+          "velocityBpsPerMin": -18
+        }
+      ]
+    },
+    {
+      "id": "cv-oos-03",
+      "regime": "kalshi_lead_lag",
+      "shouldTrade": true,
+      "isEquivalenceTrap": false,
+      "isToxicTrap": false,
+      "outcomeYes": 1,
+      "target": {
+        "conditionId": "0xcvo3",
+        "title": "Will Fed cut 25 bps at meeting?",
+        "yesBid": 0.62,
+        "yesAsk": 0.66,
+        "yesBidSizeUsd": 2200,
+        "yesAskSizeUsd": 2000,
+        "closeTimeMs": 1765172800000,
+        "oracleClass": "OFFICIAL_STATS",
+        "yesObi4c": 0.22,
+        "tapeImbalance": 0.2,
+        "tapeDominantSide": "YES",
+        "observedAtMs": 1765000000000
+      },
+      "refs": [
+        {
+          "venue": "kalshi",
+          "contractId": "KXFED-25BPS",
+          "title": "Fed cut 25 bps at meeting",
+          "yesBid": 0.74,
+          "yesAsk": 0.76,
+          "yesBidSizeUsd": 16000,
+          "yesAskSizeUsd": 10000,
+          "observedAtMs": 1764999995000,
+          "closeTimeMs": 1765172800000,
+          "oracleClass": "CFTC_REGULATED",
+          "reliability": 0.97,
+          "velocityBpsPerMin": 10
+        }
+      ]
+    },
+    {
+      "id": "cv-oos-04",
+      "regime": "false_equivalence_trap",
+      "shouldTrade": false,
+      "isEquivalenceTrap": true,
+      "isToxicTrap": false,
+      "outcomeYes": 0,
+      "target": {
+        "conditionId": "0xcvo4",
+        "title": "Will BTC be above $95,000 by Friday?",
+        "yesBid": 0.65,
+        "yesAsk": 0.69,
+        "yesBidSizeUsd": 1500,
+        "yesAskSizeUsd": 1500,
+        "closeTimeMs": 1765172800000,
+        "oracleClass": "EXCHANGE_INDEX",
+        "yesObi4c": 0.15,
+        "tapeImbalance": 0.1,
+        "tapeDominantSide": "YES",
+        "observedAtMs": 1765000000000
+      },
+      "refs": [
+        {
+          "venue": "kalshi",
+          "contractId": "KXBTC-90K",
+          "title": "BTC above $90,000 by Friday",
+          "yesBid": 0.84,
+          "yesAsk": 0.86,
+          "yesBidSizeUsd": 9000,
+          "yesAskSizeUsd": 9000,
+          "observedAtMs": 1764999996000,
+          "closeTimeMs": 1765172800000,
+          "oracleClass": "CFTC_REGULATED",
+          "reliability": 0.95,
+          "velocityBpsPerMin": 5
+        }
+      ]
+    },
+    {
+      "id": "cv-oos-05",
+      "regime": "false_equivalence_trap",
+      "shouldTrade": false,
+      "isEquivalenceTrap": true,
+      "isToxicTrap": false,
+      "outcomeYes": 1,
+      "target": {
+        "conditionId": "0xcvo5",
+        "title": "Will SOL be above $200 by Friday?",
+        "yesBid": 0.42,
+        "yesAsk": 0.46,
+        "yesBidSizeUsd": 1000,
+        "yesAskSizeUsd": 1000,
+        "closeTimeMs": 1765172800000,
+        "oracleClass": "UMA_SUBJECTIVE",
+        "yesObi4c": 0.1,
+        "tapeImbalance": 0.1,
+        "tapeDominantSide": "YES",
+        "observedAtMs": 1765000000000
+      },
+      "refs": [
+        {
+          "venue": "kalshi",
+          "contractId": "KXSOL-200",
+          "title": "SOL above $200 by Friday",
+          "yesBid": 0.62,
+          "yesAsk": 0.64,
+          "yesBidSizeUsd": 6000,
+          "yesAskSizeUsd": 6000,
+          "observedAtMs": 1764999995000,
+          "closeTimeMs": 1765172800000,
+          "oracleClass": "CFTC_REGULATED",
+          "reliability": 0.95,
+          "velocityBpsPerMin": 8
+        }
+      ]
+    },
+    {
+      "id": "cv-oos-06",
+      "regime": "adverse_selection_toxic",
+      "shouldTrade": false,
+      "isEquivalenceTrap": false,
+      "isToxicTrap": true,
+      "outcomeYes": 0,
+      "target": {
+        "conditionId": "0xcvo6",
+        "title": "Will ETH be above $3,800 by Friday?",
+        "yesBid": 0.48,
+        "yesAsk": 0.52,
+        "yesBidSizeUsd": 700,
+        "yesAskSizeUsd": 700,
+        "closeTimeMs": 1765172800000,
+        "oracleClass": "EXCHANGE_INDEX",
+        "yesObi4c": -0.62,
+        "tapeImbalance": -0.58,
+        "tapeDominantSide": "NO",
+        "observedAtMs": 1765000000000
+      },
+      "refs": [
+        {
+          "venue": "deribit_implied",
+          "contractId": "ETH-3800-C",
+          "title": "ETH above $3,800 by Friday",
+          "yesBid": 0.60,
+          "yesAsk": 0.62,
+          "yesBidSizeUsd": 5000,
+          "yesAskSizeUsd": 5000,
+          "observedAtMs": 1764999993000,
+          "closeTimeMs": 1765172800000,
+          "oracleClass": "EXCHANGE_INDEX",
+          "reliability": 0.9,
+          "velocityBpsPerMin": -65
+        }
+      ]
+    },
+    {
+      "id": "cv-oos-07",
+      "regime": "multi_venue_dislocation",
+      "shouldTrade": true,
+      "isEquivalenceTrap": false,
+      "isToxicTrap": false,
+      "outcomeYes": 1,
+      "target": {
+        "conditionId": "0xcvo7",
+        "title": "Will S&P 500 be above $6,000 by Friday?",
+        "yesBid": 0.55,
+        "yesAsk": 0.59,
+        "yesBidSizeUsd": 2500,
+        "yesAskSizeUsd": 2200,
+        "closeTimeMs": 1765172800000,
+        "oracleClass": "EXCHANGE_INDEX",
+        "yesObi4c": 0.2,
+        "tapeImbalance": 0.18,
+        "tapeDominantSide": "YES",
+        "observedAtMs": 1765000000000
+      },
+      "refs": [
+        {
+          "venue": "kalshi",
+          "contractId": "KXSPX-6000",
+          "title": "S&P 500 above $6,000 by Friday",
+          "yesBid": 0.66,
+          "yesAsk": 0.68,
+          "yesBidSizeUsd": 14000,
+          "yesAskSizeUsd": 11000,
+          "observedAtMs": 1764999996000,
+          "closeTimeMs": 1765172800000,
+          "oracleClass": "CFTC_REGULATED",
+          "reliability": 0.96,
+          "velocityBpsPerMin": 12
+        }
+      ]
+    }
+  ],
+  "parityChecks": [
+    { "kind": "COMPLEMENTARY_SUM", "polyPrice": 0.44, "refPriceA": 0.50, "expectViolated": true, "expectSide": "YES" },
+    { "kind": "MONOTONIC_LADDER", "polyPrice": 0.55, "refPriceA": 0.48, "expectViolated": true, "expectSide": "NO" },
+    { "kind": "FRECHET_CONJUNCTION", "polyPrice": 0.46, "refPriceA": 0.40, "refPriceB": 0.65, "expectViolated": true, "expectSide": "NO" }
+  ]
+}

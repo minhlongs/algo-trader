@@ -64,6 +64,11 @@ export const DEFAULT_STRATEGY_ARMS: Array<{ name: string; ruleDirective: string 
     ruleDirective:
       'Top-leaderboard binary Yes/No consensus (>=$2.5k net, age<=72h) inside [-350, +250] bps alpha-decay window verified by L2 OBI/tape flow.',
   },
+  {
+    name: 'cross-venue-price-transfer',
+    ruleDirective:
+      'Non-candle L2 microprice transfer & structural parity from Kalshi/Deribit/CEX into Polymarket with fail-closed resolution equivalence, basis buffer, and 0%-fee Maker-first toxicity control.',
+  },
 ];
 
 export interface ExitAlert {

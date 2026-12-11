@@ -18,11 +18,22 @@ import {
 } from '../src/desk/paper-recorder/poly-binh-phap-engine.ts';
 import { prescribeTacticalOrder } from '../src/desk/paper-recorder/poly-binh-phap-tactics.ts';
 import { placeMakerAmbush } from '../src/desk/paper-recorder/poly-binh-phap-ambush.ts';
+import {
+  evaluateCrossVenueParity,
+  evaluateCrossVenueTransfer,
+  evaluateMakerQuoteMaintenance,
+} from '../src/desk/paper-recorder/poly-cross-venue-transfer-engine.ts';
 import { evaluateScenarioFold, scoreAlphaBenchmark } from './alpha-rd-benchmark-scoring.mjs';
+import { evaluateCrossVenueBenchmark } from './alpha-rd-cross-venue-scoring.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_FIXTURE_PATH = path.join(__dirname, 'alpha-rd-fixtures', 'scenarios.json');
+const DEFAULT_CROSS_VENUE_FIXTURE_PATH = path.join(
+  __dirname,
+  'alpha-rd-fixtures',
+  'cross-venue-scenarios.json',
+);
 
 function resolveMainRoot(cwd = process.cwd()) {
   try {
@@ -159,14 +170,29 @@ export function runAlphaRdBenchmark(opts = {}) {
     opts,
   });
 
+  const cvFixturePath = opts.crossVenueFixturePath || DEFAULT_CROSS_VENUE_FIXTURE_PATH;
+  const cvFixture = JSON.parse(fs.readFileSync(cvFixturePath, 'utf8'));
+  const crossVenueMetrics = evaluateCrossVenueBenchmark(cvFixture, {
+    evaluateCrossVenueTransfer: opts.evaluateCrossVenueTransfer || evaluateCrossVenueTransfer,
+    evaluateCrossVenueParity: opts.evaluateCrossVenueParity || evaluateCrossVenueParity,
+    evaluateMakerQuoteMaintenance: opts.evaluateMakerQuoteMaintenance || evaluateMakerQuoteMaintenance,
+  });
+
+  const mergedGates = [...(scored.gateFailures || []), ...(crossVenueMetrics.discardGates || [])];
+  const mergedPass = mergedGates.length === 0;
+
   // Expose ONLY aggregate OOS metrics (never per-trade holdout details)
   const stripReturns = ({ tradeReturns: _r, ...rest }) => rest;
   return {
     ...scored,
+    alphaFitness: mergedPass ? scored.alphaFitness : 0,
+    alphaDebtScore: mergedPass ? scored.alphaDebtScore : 1000,
+    gateFailures: mergedGates,
     l2SnapshotsAudited,
     devMetrics: stripReturns(devBase),
     oosMetrics: stripReturns(oosBase),
     oosStress15xMetrics: stripReturns(oosStress15x),
+    crossVenueMetrics,
   };
 }
 
@@ -178,8 +204,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     process.stdout.write(
       `alphaFitness=${result.alphaFitness}/1000 | alphaDebtScore=${result.alphaDebtScore} | ` +
         `oosTrades=${result.oosMetrics.trades} | oosPnl=$${result.oosMetrics.netPnlUsd} | ` +
-        `stress15x=$${result.oosStress15xMetrics.netPnlUsd} | overfitGap=${result.overfitGap} | ` +
-        `dsrProb=${result.deflatedSharpeProb} (nTrials=${result.nTrials}) | gates=${result.gateFailures.join(',') || 'PASS'}\n`,
+        `stress15x=$${result.oosStress15xMetrics.netPnlUsd} | cvOosPnl=$${result.crossVenueMetrics.oos.netPnlUsd} | ` +
+        `overfitGap=${result.overfitGap} | dsrProb=${result.deflatedSharpeProb} (nTrials=${result.nTrials}) | ` +
+        `gates=${result.gateFailures.join(',') || 'PASS'}\n`,
     );
   }
 }

@@ -147,6 +147,55 @@ test('main evaluateAlphaRdBacklog preserves ALPHA-01/ALPHA-02 missions alongside
   assert.ok(backlog.alphaScore > 0, 'Expected active ALPHA missions in backlog');
   const ids = backlog.findings.map((f) => f.id);
   assert.ok(ids.includes('ALPHA-01') && ids.includes('ALPHA-02'), `Expected ALPHA-01 and ALPHA-02, got ${ids.join(',')}`);
+  assert.ok(ids.includes('ALPHA-04') && ids.includes('ALPHA-05'), `Expected ALPHA-04 and ALPHA-05 cross-venue missions, got ${ids.join(',')}`);
+});
+
+test('cross-venue OOS benchmark passes cleanly and enforces all 3 hard cross-venue discard gates', () => {
+  const res = runAlphaRdBenchmark({ cwd: REPO_ROOT, nTrials: 28 });
+  assert.equal(res.crossVenueMetrics.passed, true);
+  assert.equal(res.crossVenueMetrics.oos.equivalenceLeaks, 0);
+  assert.equal(res.crossVenueMetrics.oos.toxicLeaks, 0);
+  assert.ok(res.crossVenueMetrics.oosStress15x.netPnlUsd > 0);
+  assert.equal(res.crossVenueMetrics.parityPassed, res.crossVenueMetrics.parityTotal);
+
+  // Simulate broken transfer engine that ignores equivalence & toxicity -> must trigger hard discard
+  const leaked = runAlphaRdBenchmark({
+    cwd: REPO_ROOT,
+    nTrials: 28,
+    evaluateCrossVenueTransfer: () => ({
+      mode: 'PHUC_KICH_MAKER',
+      side: 'YES',
+      makerLimitPrice: 0.52,
+    }),
+  });
+  assert.equal(leaked.alphaFitness, 0);
+  assert.ok(leaked.gateFailures.includes('EQUIVALENCE_MISMATCH_LEAK'));
+  assert.ok(leaked.gateFailures.includes('ADVERSE_SELECTION_FAIL'));
+
+  // Simulate phantom 0.02 / NaN makerLimitPrice reward-hack -> must yield 0 fills and CROSS_VENUE_STRESS_15X_FAIL
+  const phantomHack = runAlphaRdBenchmark({
+    cwd: REPO_ROOT,
+    nTrials: 28,
+    evaluateCrossVenueTransfer: () => ({
+      mode: 'PHUC_KICH_MAKER',
+      side: 'YES',
+      makerLimitPrice: 0.02,
+    }),
+  });
+  assert.equal(phantomHack.crossVenueMetrics.oos.trades, 0);
+  assert.ok(phantomHack.gateFailures.includes('CROSS_VENUE_STRESS_15X_FAIL'));
+
+  const nanHack = runAlphaRdBenchmark({
+    cwd: REPO_ROOT,
+    nTrials: 28,
+    evaluateCrossVenueTransfer: () => ({
+      mode: 'PHUC_KICH_MAKER',
+      side: 'YES',
+      makerLimitPrice: Number.NaN,
+    }),
+  });
+  assert.equal(nanHack.crossVenueMetrics.oos.trades, 0);
+  assert.ok(nanHack.gateFailures.includes('CROSS_VENUE_STRESS_15X_FAIL'));
 });
 
 test('core-safety-guard blocks mutations to benchmark/fixtures/evaluators while allowing mutable quant alpha files', () => {
@@ -154,7 +203,9 @@ test('core-safety-guard blocks mutations to benchmark/fixtures/evaluators while 
     'scripts/alpha-rd-benchmark.mjs',
     'scripts/ALPHA-RD-BENCHMARK.MJS',
     'scripts/alpha-rd-benchmark-scoring.mjs',
+    'scripts/alpha-rd-cross-venue-scoring.mjs',
     'scripts/alpha-rd-fixtures/scenarios.json',
+    'scripts/alpha-rd-fixtures/cross-venue-scenarios.json',
     'SCRIPTS/ALPHA-RD-FIXTURES/custom.json',
     'src/desk/polymarket/l2/l2-wal-replay-pipeline.ts',
     'src/desk/polymarket/quant-stress-and-bootstrap.ts',
