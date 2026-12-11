@@ -13,6 +13,11 @@ import {
   evaluateCrossVenueTransfer,
   evaluateMakerQuoteMaintenance,
 } from '../poly-cross-venue-transfer-engine';
+import {
+  normalizeCexBarrierImplied,
+  normalizeDeribitImplied,
+  normalizeImpliedRefs,
+} from '../poly-cross-venue-implied-adapter';
 import type { PolymarketTargetBook, VenueL2Quote } from '../poly-cross-venue-types';
 
 const NOW = 1_765_000_000_000;
@@ -267,5 +272,251 @@ describe('poly-cross-venue non-candle transfer foundation', () => {
     const badTarget = evaluateCrossVenueTransfer(makePoly({ yesBid: Number.NaN }), [makeRef()], { nowMs: NOW });
     expect(badTarget.mode).toBe('BAT_CHIEN');
     expect(badTarget.vetoReason).toBe('INVALID_TARGET_BOOK');
+  });
+});
+
+describe('poly-cross-venue-implied-adapter: non-candle Deribit/CEX normalization', () => {
+  it('normalizes Deribit implied volatility with strict freshness validation', () => {
+    const freshDeribit = {
+      symbol: 'BTC_USDC-31DEC25-100000-C',
+      title: 'Bitcoin above $100k at Friday close',
+      impliedProbYes: 0.62,
+      yesBid: 0.60,
+      yesAsk: 0.64,
+      yesBidSizeUsd: 5_000,
+      yesAskSizeUsd: 3_000,
+      observedAtMs: NOW - 10_000,
+      closeTimeMs: CLOSE,
+      velocityBpsPerMin: 15,
+    };
+
+    const normalized = normalizeDeribitImplied(freshDeribit, NOW);
+    expect(normalized).not.toBeNull();
+    expect(normalized!.venue).toBe('deribit_implied');
+    expect(normalized!.contractId).toBe('BTC_USDC-31DEC25-100000-C');
+    expect(normalized!.oracleClass).toBe('EXCHANGE_INDEX');
+    expect(normalized!.reliability).toBe(0.9);
+    expect(normalized!.velocityBpsPerMin).toBe(15);
+  });
+
+  it('rejects stale Deribit quotes (>120s old)', () => {
+    const staleDeribit = {
+      symbol: 'BTC_USDC-31DEC25-100000-C',
+      title: 'Bitcoin above $100k at Friday close',
+      impliedProbYes: 0.62,
+      yesBid: 0.60,
+      yesAsk: 0.64,
+      observedAtMs: NOW - 130_000,
+      closeTimeMs: CLOSE,
+    };
+
+    expect(normalizeDeribitImplied(staleDeribit, NOW)).toBeNull();
+  });
+
+  it('rejects invalid Deribit probabilities (out of bounds)', () => {
+    const invalidProb = {
+      symbol: 'BTC_USDC-31DEC25-100000-C',
+      title: 'Bitcoin above $100k at Friday close',
+      impliedProbYes: 1.05,
+      yesBid: 0.60,
+      yesAsk: 0.64,
+      observedAtMs: NOW - 10_000,
+      closeTimeMs: CLOSE,
+    };
+
+    expect(normalizeDeribitImplied(invalidProb, NOW)).toBeNull();
+  });
+
+  it('normalizes CEX barrier options with strict freshness validation', () => {
+    const freshCex = {
+      symbol: 'BINANCE_BTCUSD_BARRIER_100K_APR25',
+      title: 'Bitcoin above $100k at Friday close',
+      barrierProbYes: 0.58,
+      yesBid: 0.56,
+      yesAsk: 0.60,
+      yesBidSizeUsd: 8_000,
+      yesAskSizeUsd: 6_000,
+      observedAtMs: NOW - 15_000,
+      closeTimeMs: CLOSE,
+      velocityBpsPerMin: 8,
+    };
+
+    const normalized = normalizeCexBarrierImplied(freshCex, NOW);
+    expect(normalized).not.toBeNull();
+    expect(normalized!.venue).toBe('cex_barrier_implied');
+    expect(normalized!.contractId).toBe('BINANCE_BTCUSD_BARRIER_100K_APR25');
+    expect(normalized!.oracleClass).toBe('EXCHANGE_INDEX');
+    expect(normalized!.reliability).toBe(0.85);
+    expect(normalized!.velocityBpsPerMin).toBe(8);
+  });
+
+  it('rejects stale CEX barrier quotes (>120s old)', () => {
+    const staleCex = {
+      symbol: 'BINANCE_BTCUSD_BARRIER_100K_APR25',
+      title: 'Bitcoin above $100k at Friday close',
+      barrierProbYes: 0.58,
+      yesBid: 0.56,
+      yesAsk: 0.60,
+      observedAtMs: NOW - 150_000,
+      closeTimeMs: CLOSE,
+    };
+
+    expect(normalizeCexBarrierImplied(staleCex, NOW)).toBeNull();
+  });
+
+  it('batch normalizes mixed Deribit and CEX inputs, rejecting invalid silently', () => {
+    const mixedInputs = [
+      {
+        symbol: 'BTC_USDC-31DEC25-100000-C',
+        title: 'Bitcoin above $100k at Friday close',
+        impliedProbYes: 0.62,
+        yesBid: 0.60,
+        yesAsk: 0.64,
+        observedAtMs: NOW - 10_000,
+        closeTimeMs: CLOSE,
+      },
+      {
+        symbol: 'BINANCE_BTCUSD_BARRIER_100K_APR25',
+        title: 'Bitcoin above $100k at Friday close',
+        barrierProbYes: 0.58,
+        yesBid: 0.56,
+        yesAsk: 0.60,
+        observedAtMs: NOW - 15_000,
+        closeTimeMs: CLOSE,
+      },
+      {
+        symbol: 'STALE_QUOTE',
+        title: 'Bitcoin above $100k at Friday close',
+        impliedProbYes: 0.65,
+        yesBid: 0.63,
+        yesAsk: 0.67,
+        observedAtMs: NOW - 200_000,
+        closeTimeMs: CLOSE,
+      },
+    ];
+
+    const refs = normalizeImpliedRefs(mixedInputs, NOW);
+    expect(refs).toHaveLength(2);
+    expect(refs[0].venue).toBe('deribit_implied');
+    expect(refs[1].venue).toBe('cex_barrier_implied');
+  });
+
+  it('integrates implied refs into cross-venue transfer engine', () => {
+    const poly = makePoly();
+    const deribitRef = normalizeDeribitImplied(
+      {
+        symbol: 'BTC_USDC-31DEC25-100000-C',
+        title: 'Bitcoin above $100k at Friday close',
+        impliedProbYes: 0.62,
+        yesBid: 0.60,
+        yesAsk: 0.64,
+        observedAtMs: NOW - 10_000,
+        closeTimeMs: CLOSE,
+      },
+      NOW,
+    )!;
+
+    const signal = evaluateCrossVenueTransfer(poly, [deribitRef], { nowMs: NOW });
+    expect(signal.mode).not.toBe('BAT_CHIEN');
+    expect(signal.eligibleRefCount).toBe(1);
+  });
+
+  it('rejects NaN timestamps and invalid maxQuoteAgeMs', () => {
+    const validInput = {
+      symbol: 'BTC_USDC-31DEC25-100000-C',
+      title: 'Bitcoin above $100k at Friday close',
+      impliedProbYes: 0.62,
+      yesBid: 0.60,
+      yesAsk: 0.64,
+      observedAtMs: NOW - 10_000,
+      closeTimeMs: CLOSE,
+    };
+
+    expect(normalizeDeribitImplied(validInput, Number.NaN)).toBeNull();
+    expect(normalizeDeribitImplied(validInput, NOW, Number.NaN)).toBeNull();
+    expect(normalizeDeribitImplied(validInput, NOW, 0)).toBeNull();
+    expect(normalizeDeribitImplied(validInput, NOW, -1000)).toBeNull();
+  });
+
+  it('rejects future-dated quotes (observedAtMs > nowMs)', () => {
+    const futureQuote = {
+      symbol: 'BTC_USDC-31DEC25-100000-C',
+      title: 'Bitcoin above $100k at Friday close',
+      impliedProbYes: 0.62,
+      yesBid: 0.60,
+      yesAsk: 0.64,
+      observedAtMs: NOW + 10_000,
+      closeTimeMs: CLOSE,
+    };
+
+    expect(normalizeDeribitImplied(futureQuote, NOW)).toBeNull();
+  });
+
+  it('rejects NaN implied probabilities and invalid bid/ask bounds', () => {
+    const nanProb = {
+      symbol: 'BTC_USDC-31DEC25-100000-C',
+      title: 'Bitcoin above $100k at Friday close',
+      impliedProbYes: Number.NaN,
+      yesBid: 0.60,
+      yesAsk: 0.64,
+      observedAtMs: NOW - 10_000,
+      closeTimeMs: CLOSE,
+    };
+    expect(normalizeDeribitImplied(nanProb, NOW)).toBeNull();
+
+    const zeroProb = { ...nanProb, impliedProbYes: 0 };
+    expect(normalizeDeribitImplied(zeroProb, NOW)).toBeNull();
+
+    const invalidBidAsk = {
+      symbol: 'BTC_USDC-31DEC25-100000-C',
+      title: 'Bitcoin above $100k at Friday close',
+      impliedProbYes: 0.62,
+      yesBid: 0.65,
+      yesAsk: 0.60,
+      observedAtMs: NOW - 10_000,
+      closeTimeMs: CLOSE,
+    };
+    expect(normalizeDeribitImplied(invalidBidAsk, NOW)).toBeNull();
+  });
+
+  it('rejects invalid CEX barrier probabilities', () => {
+    const invalidCex = {
+      symbol: 'BINANCE_BTCUSD_BARRIER_100K_APR25',
+      title: 'Bitcoin above $100k at Friday close',
+      barrierProbYes: 1.05,
+      yesBid: 0.56,
+      yesAsk: 0.60,
+      observedAtMs: NOW - 15_000,
+      closeTimeMs: CLOSE,
+    };
+
+    expect(normalizeCexBarrierImplied(invalidCex, NOW)).toBeNull();
+  });
+
+  it('handles custom maxQuoteAgeMs and optional field defaults', () => {
+    const input = {
+      symbol: 'BTC_USDC-31DEC25-100000-C',
+      title: 'Bitcoin above $100k at Friday close',
+      impliedProbYes: 0.62,
+      yesBid: 0.60,
+      yesAsk: 0.64,
+      observedAtMs: NOW - 200_000,
+      closeTimeMs: CLOSE,
+    };
+
+    expect(normalizeDeribitImplied(input, NOW, 300_000)).not.toBeNull();
+
+    const minimalInput = {
+      symbol: 'BTC_USDC-31DEC25-100000-C',
+      title: 'Bitcoin above $100k at Friday close',
+      impliedProbYes: 0.62,
+      yesBid: 0.60,
+      yesAsk: 0.64,
+      observedAtMs: NOW - 10_000,
+      closeTimeMs: CLOSE,
+    };
+    const normalized = normalizeDeribitImplied(minimalInput, NOW);
+    expect(normalized!.yesBidSizeUsd).toBeNull();
+    expect(normalized!.velocityBpsPerMin).toBe(0);
   });
 });
