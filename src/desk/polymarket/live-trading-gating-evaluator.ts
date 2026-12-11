@@ -16,7 +16,6 @@ import {
   computeQuantitativeMetrics,
   evaluateOperationalGateChecks,
   evaluateQuantitativeGateChecks,
-  type QuantitativeMetrics,
 } from './live-trading-gating-checks';
 
 export {

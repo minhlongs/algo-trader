@@ -18,7 +18,7 @@ export class CtfEventListener {
   }
 
   public listen(onResolution: (questionId: string, nonce: string) => void): void {
-    this.contract.on('Resolution', (questionId: string, nonce: bigint, timestamp: bigint) => {
+    this.contract.on('Resolution', (questionId: string, nonce: bigint, _timestamp: bigint) => {
       logger.info('[CTFEventListener] Resolution detected', { questionId, nonce: nonce.toString() });
       onResolution(questionId, nonce.toString());
     });
