@@ -4,6 +4,7 @@ import {
   formatCompactQuantMentorLines,
   formatDetailedQuantMentorReport,
 } from '../poly-quant-mentor-explainer';
+import { renderBloombergQuantTerminal } from '../poly-quant-mentor-tui';
 
 describe('poly-quant-mentor-explainer', () => {
   const sampleScorecard = {
@@ -113,5 +114,60 @@ describe('poly-quant-mentor-explainer', () => {
     });
     expect(emptyReport).toContain('t1 YES@n/a');
     expect(emptyReport).toContain('AN_BINH:');
+  });
+
+  it('renders Bloomberg Quant Terminal TUI with aligned box borders, ANSI colors, CLV bars, and clean narrow wrapping', () => {
+    const ansiOut = renderBloombergQuantTerminal(
+      {
+        scorecard: sampleScorecard,
+        openTrades: sampleOpenTrades,
+        handoff: {
+          sessionSeq: 523,
+          lastMode: 'deep-tournament',
+          lastSummary: 'AN_BINH VETO TIMEZONE_CUTOFF on Elon tweets market',
+          firstSafeStep: 'Run poly-ledger watch --timeout 35 --top 2',
+          consecutiveZeroTradeTurns: 43,
+        },
+      },
+      { columns: 88, color: true, tickIndex: 0 },
+    );
+    expect(ansiOut).toContain('POLYKIT <GO>');
+    expect(ansiOut).toContain('\x1b[38;5;214m'); // Bloomberg Amber
+    expect(ansiOut).toContain('● LIVE');
+    expect(ansiOut).toContain('43 [SHADOW]');
+    expect(ansiOut).toContain('HARVEST');
+    expect(ansiOut).toContain('█');
+
+    const ansiStrip = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
+    for (const rawLine of ansiOut.trim().split('\n')) {
+      const clean = rawLine.replace(ansiStrip, '');
+      if (clean.startsWith('│') || clean.startsWith('┌') || clean.startsWith('├') || clean.startsWith('└')) {
+        expect(clean.length).toBe(88);
+      }
+    }
+
+    // NaN columns & NaN fields must fail closed cleanly with valid box borders
+    const nanTui = renderBloombergQuantTerminal(
+      {
+        scorecard: { ...sampleScorecard, dailyRealizedPnl: Number.NaN, closed: Number.NaN },
+        openTrades: [{ id: 'x1', side: 'YES', entry_price: Number.NaN, mtm_pnl: Number.NaN, clv_bps: Number.NaN }],
+        handoff: null,
+      },
+      { columns: Number.NaN, color: false },
+    );
+    expect(nanTui).toContain('[AN_BINH]');
+    expect(nanTui).toContain('┌' + '─'.repeat(82) + '┐');
+
+    // Narrow non-color mode: every box border line must fit <= 68 visible chars
+    const narrowPlain = renderBloombergQuantTerminal(
+      { scorecard: sampleScorecard, openTrades: [], handoff: null },
+      { columns: 68, color: false, tickIndex: 1 },
+    );
+    expect(narrowPlain).toContain('○ LIVE');
+    for (const line of narrowPlain.trim().split('\n')) {
+      if (line.startsWith('│') || line.startsWith('┌') || line.startsWith('├') || line.startsWith('└')) {
+        expect(line.length).toBeLessThanOrEqual(68);
+      }
+    }
   });
 });

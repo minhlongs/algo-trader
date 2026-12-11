@@ -70,6 +70,7 @@ import {
   formatCompactQuantMentorLines,
   formatDetailedQuantMentorReport,
 } from '../paper-recorder/poly-quant-mentor-explainer';
+import { renderBloombergQuantTerminal } from '../paper-recorder/poly-quant-mentor-tui';
 import {
   currentPostureForStore,
   listMakerAmbushes,
@@ -825,12 +826,13 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
 
   ledgerCmd
     .command('mentor')
-    .description('Display real-time Vietnamese Quant Mentor explanations across the 5 Quant Pillars (read-only)')
-    .option('--watch', 'Auto-refresh live Quant Mentor view in terminal')
-    .option('--interval <sec>', 'Refresh interval in seconds when using --watch (min 3)', '15')
+    .description('Display Bloomberg-style real-time Vietnamese Quant Mentor terminal (read-only)')
+    .option('--watch', 'Auto-refresh live Bloomberg Quant Mentor view in terminal')
+    .option('--interval <sec>', 'Refresh interval in seconds when using --watch (min 2)', '3')
     .option('--db <path>', 'Explicit path to live paper-trades.db (auto-detects main repo when run from a worktree)')
+    .option('--plain', 'Plain uncolored text output (disable Bloomberg ANSI TUI)')
     .option('--json', 'Machine-readable JSON output')
-    .action(async (opts: { watch?: boolean; interval?: string; db?: string; json?: boolean }) => {
+    .action(async (opts: { watch?: boolean; interval?: string; db?: string; plain?: boolean; json?: boolean }) => {
       const resolveLivePaths = (): { dbPath: string; handoffPath: string } => {
         if (opts.db) {
           const abs = path.resolve(opts.db);
@@ -856,6 +858,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         return { dbPath: cwdDb, handoffPath: cwdHandoff };
       };
 
+      let tickIndex = 0;
       const renderOnce = (): void => {
         const { dbPath, handoffPath } = resolveLivePaths();
         const store = new SqlitePaperStore(dbPath);
@@ -879,10 +882,18 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             );
             return;
           }
-          if (opts.watch) process.stdout.write('\x1Bc');
-          process.stdout.write(
-            formatDetailedQuantMentorReport({ scorecard: card, openTrades: openRows, handoff }),
-          );
+          if (opts.watch) process.stdout.write('\x1b[H\x1b[J');
+          const output = opts.plain
+            ? formatDetailedQuantMentorReport({ scorecard: card, openTrades: openRows, handoff })
+            : renderBloombergQuantTerminal(
+                { scorecard: card, openTrades: openRows, handoff },
+                {
+                  columns: process.stdout.columns || 88,
+                  color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR,
+                  tickIndex: tickIndex++,
+                },
+              );
+          process.stdout.write(output);
         } finally {
           store.close();
         }
@@ -891,7 +902,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
       renderOnce();
       if (!opts.watch || opts.json) return;
 
-      const sec = Math.max(3, Number.isFinite(Number(opts.interval)) ? Math.round(Number(opts.interval)) : 15);
+      const sec = Math.max(2, Number.isFinite(Number(opts.interval)) ? Math.round(Number(opts.interval)) : 3);
       await new Promise<void>((resolve) => {
         const timer = setInterval(renderOnce, sec * 1000);
         const stop = (): void => {
