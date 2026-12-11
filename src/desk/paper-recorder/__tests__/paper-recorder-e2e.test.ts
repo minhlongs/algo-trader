@@ -14,12 +14,22 @@
  *   winRate=1/3. Second pass: resolved=0 (idempotent).
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { SqlitePaperStore } from '../sqlite-paper-store';
 import { resolveOpenPaperTrades, type MarketResolutionFetcher } from '../resolution-tracker';
+import { scanWeatherOracleBestEffort } from '../../cli/paper-recorder-commands';
+import { runWeatherMetarAlphaScan, type WeatherOracleScanReport } from '../poly-weather-oracle';
+
+// ALPHA-01: scout-packet wires the Clean-Room METAR/Weather oracle through
+// scanWeatherOracleBestEffort(). Mock the oracle module so the wiring contract
+// (scan options, offline tolerance, timeout tolerance) is verified deterministically.
+vi.mock('../poly-weather-oracle', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../poly-weather-oracle')>();
+  return { ...actual, runWeatherMetarAlphaScan: vi.fn() };
+});
 
 const FIXTURE_PATH = path.join(__dirname, 'fixtures', 'clob-resolutions.json');
 
@@ -204,5 +214,40 @@ describe('paper recorder end-to-end (fixture-verified)', () => {
       // Rebuild the beforeEach handle so afterEach cleanup stays safe
       store = new SqlitePaperStore(path.join(tmpDir, 'paper-trades.db'));
     }
+  });
+});
+
+describe('ALPHA-01: scout-packet Clean-Room METAR/Weather oracle wiring (best-effort)', () => {
+  const mockedScan = vi.mocked(runWeatherMetarAlphaScan);
+
+  beforeEach(() => {
+    mockedScan.mockReset();
+  });
+
+  const emptyReport: WeatherOracleScanReport = {
+    timestamp: '2026-12-11T13:00:00.000Z',
+    eventsScanned: 3,
+    stationsMatched: 2,
+    signals: [],
+  };
+
+  it('invokes runWeatherMetarAlphaScan with the ALPHA-01 contract and passes the report through', async () => {
+    mockedScan.mockResolvedValueOnce(emptyReport);
+    await expect(scanWeatherOracleBestEffort()).resolves.toBe(emptyReport);
+    expect(mockedScan).toHaveBeenCalledWith({
+      minEdgeBps: 600,
+      minLiquidityUsd: 500,
+      maxSignals: 4,
+    });
+  });
+
+  it('returns null when the oracle rejects (offline Gamma/METAR upstream never fails the packet)', async () => {
+    mockedScan.mockRejectedValueOnce(new Error('ENOTFOUND: gamma-api.polymarket.com'));
+    await expect(scanWeatherOracleBestEffort()).resolves.toBeNull();
+  });
+
+  it('returns null when the scan exceeds the short timeout instead of blocking scout-packet', async () => {
+    mockedScan.mockImplementationOnce(() => new Promise<never>(() => {})); // never settles
+    await expect(scanWeatherOracleBestEffort(5)).resolves.toBeNull();
   });
 });

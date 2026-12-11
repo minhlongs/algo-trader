@@ -24,6 +24,10 @@ import {
   inspectMarketLive,
 } from '../paper-recorder/poly-desk-inspector';
 import { runWesternAlphaScan } from '../paper-recorder/poly-western-alpha';
+import {
+  runWeatherMetarAlphaScan,
+  type WeatherOracleScanReport,
+} from '../paper-recorder/poly-weather-oracle';
 import { alignedGapBps, fetchCrossVenueIntel, formatIntelLine } from '../paper-recorder/poly-intel';
 import { registerPolyDevilCommands } from './poly-devil-commands';
 import { registerPolyIntelCommands } from './poly-intel-commands';
@@ -77,6 +81,35 @@ function openStore(): SqlitePaperStore {
     return new SqlitePaperStore();
   } catch (err) {
     fail(`Failed to open paper ledger at ${getPaperDbPath()}: ${(err as Error).message}`);
+  }
+}
+
+// ─── ALPHA-01: Clean-Room METAR/Weather oracle (best-effort) ─────────────────
+// scout-packet runs this to surface daily-resolving weather edges (METAR floor +
+// ensemble CDF). It must NEVER fail the packet: offline Gamma/METAR/Open-Meteo
+// upstreams or slow responses resolve to null via a short timeout race.
+const WEATHER_ORACLE_SCAN_TIMEOUT_MS = 8_000;
+
+export async function scanWeatherOracleBestEffort(
+  timeoutMs: number = WEATHER_ORACLE_SCAN_TIMEOUT_MS,
+): Promise<WeatherOracleScanReport | null> {
+  const scan = runWeatherMetarAlphaScan({
+    minEdgeBps: 600,
+    minLiquidityUsd: 500,
+    maxSignals: 4,
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      scan,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -1273,9 +1306,10 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           quoteProbe: probeLiveAmbushQuote,
         });
         const restingAmbushes = listMakerAmbushes(store, { restingOnly: true });
-        const [alpha, radar] = await Promise.all([
+        const [alpha, radar, weather] = await Promise.all([
           runWesternAlphaScan(store, { deep: Boolean(opts.deep), topK }),
           runMarketRadar(store, { topK: Math.max(topK, 10), enableNews: false }),
+          scanWeatherOracleBestEffort(),
         ]);
 
         const openTrades = store.list({ status: 'open', mode: 'active', limit: 100 });
@@ -1420,9 +1454,23 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           '',
           '## Theme Caps',
           `BLOCKED(2/2)=[${radar.scorecard.saturatedThemes.join(', ') || 'none'}] | ${themeSummary || 'none'}`,
-          '',
-          `## Candidates (${inspected.length})`,
         );
+        packetLines.push('', '## Weather / METAR Oracle');
+        if (weather === null) {
+          packetLines.push('OFFLINE/TIMEOUT — clean-room METAR scan unavailable this tick (best-effort, non-fatal).');
+        } else if (weather.signals.length === 0) {
+          packetLines.push(
+            `no ≥600bps edge across ${weather.eventsScanned} daily-temp events (${weather.stationsMatched} METAR stations matched).`,
+          );
+        } else {
+          for (const sig of weather.signals) {
+            const obs = sig.obsMaxInUnit !== null ? sig.obsMaxInUnit.toFixed(1) : 'n/a';
+            packetLines.push(
+              `- ${sig.conditionId} ${sig.city}/${sig.icao} ${sig.targetDateIso} bucket="${sig.bucketLabel}" BUY ${sig.recommendedSide} yes=${sig.marketYesPrice.toFixed(2)} model=${sig.modelProbYes.toFixed(3)} edge=${sig.edgeBps}bps [${sig.edgeKind}] obsMax=${obs}${sig.unit} ens=${sig.ensembleMean.toFixed(1)}±${sig.ensembleSigma.toFixed(2)} liq=$${sig.liquidityUsd.toFixed(0)}`,
+            );
+          }
+        }
+        packetLines.push('', `## Candidates (${inspected.length})`);
 
         let actionableCount = 0;
         if (inspected.length === 0) {
@@ -1523,12 +1571,12 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         }
 
         if (opts.json) {
-          process.stdout.write(JSON.stringify({ out: resolvedOut, posture, swaps, filledAmbushes, tick, strategies, alpha, radar, inspected }, null, 2) + '\n');
+          process.stdout.write(JSON.stringify({ out: resolvedOut, posture, swaps, filledAmbushes, tick, strategies, alpha, radar, weather, inspected }, null, 2) + '\n');
           return;
         }
         if (resolvedOut) {
           process.stdout.write(
-            `Wrote packet -> ${resolvedOut} (${Buffer.byteLength(packetText, 'utf8')}B) | posture=${posture.mode} | open=${radar.openCount}/${radar.maxOpenPositions} | alerts=${tick.exitAlerts.length} | swaps=${swaps.length} | candidates=${actionableCount}\n`,
+            `Wrote packet -> ${resolvedOut} (${Buffer.byteLength(packetText, 'utf8')}B) | posture=${posture.mode} | open=${radar.openCount}/${radar.maxOpenPositions} | alerts=${tick.exitAlerts.length} | swaps=${swaps.length} | weather=${weather ? weather.signals.length : 'off'} | candidates=${actionableCount}\n`,
           );
           return;
         }
