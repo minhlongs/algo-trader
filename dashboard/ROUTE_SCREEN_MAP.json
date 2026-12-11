@@ -12,6 +12,34 @@
       "approved_artifact_id": "stitch_1136017227565801179_f02aa3be75334876b190cc17d450bd3a"
     },
     {
+      "contract_version": "2.0.0",
+      "canonical_route": "/manifesto",
+      "experience_type": "marketing",
+      "source_file": "dashboard/src/pages/manifesto.tsx",
+      "approved_artifact_id": "stitch_1136017227565801179_f8bf8dad898446f797069bd1e72aa9b1"
+    },
+    {
+      "contract_version": "2.0.0",
+      "canonical_route": "/methodology",
+      "experience_type": "marketing",
+      "source_file": "dashboard/src/pages/methodology.tsx",
+      "approved_artifact_id": "stitch_1136017227565801179_06c478cfedc641ea806b243b8e5f300a"
+    },
+    {
+      "contract_version": "2.0.0",
+      "canonical_route": "/pricing",
+      "experience_type": "marketing",
+      "source_file": "dashboard/src/pages/pricing-page.tsx",
+      "approved_artifact_id": "stitch_1136017227565801179_37a9f576fed8471db172e3390c32182c"
+    },
+    {
+      "contract_version": "2.0.0",
+      "canonical_route": "/docs",
+      "experience_type": "marketing",
+      "source_file": "dashboard/src/pages/docs-page.tsx",
+      "approved_artifact_id": "stitch_1136017227565801179_22a14a1e02634e53868e08371d7d4f1d"
+    },
+    {
       "contract_version": "2.1.0",
       "project_id": "polykit-v4",
       "design_dna_version": "v2.1.0",
