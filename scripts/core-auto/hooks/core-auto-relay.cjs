@@ -218,18 +218,17 @@ function verifyAgentKitChain(handoff, chain, prevTracker, staleHandoff, cycleBas
   const spawned = Array.isArray(chain?.agentsSpawned)
     ? chain.agentsSpawned.map((s) => String(s).toLowerCase())
     : [];
-  const completed =
-    Array.isArray(chain?.completedAgents) && chain.completedAgents.length > 0
-      ? chain.completedAgents.map((s) => String(s).toLowerCase())
-      : Number(chain?.subagentsCompleted || 0) >= spawned.length
-        ? spawned
-        : [];
+  const completed = Array.isArray(chain?.completedAgents)
+    ? chain.completedAgents.map((s) => String(s).toLowerCase())
+    : Number(chain?.subagentsCompleted || 0) >= spawned.length
+      ? spawned
+      : [];
   const skills = Array.isArray(chain?.skillsCalled)
     ? chain.skillsCalled.map((s) => String(s).toLowerCase())
     : [];
 
   const combinedTierText = `${handoff?.tierRan || ''} ${handoff?.fromWave || ''} ${handoff?.completedSummary || ''}`;
-  const isTier0 = /tier[\s_-]*0|\bpm-(?:0[1-9]|live)\b|post-?mortem/i.test(combinedTierText);
+  const isTier0 = /tier[\s_-]*0|\bpm-(?:0[1-9]|live)\b|\balpha-0[1-9]\b|post-?mortem/i.test(combinedTierText);
   const usedAkSkill = skills.some((sk) => ACCEPTED_AK_SKILLS.has(sk));
 
   if (isTier0 && !usedAkSkill) {
@@ -263,6 +262,55 @@ function verifyAgentKitChain(handoff, chain, prevTracker, staleHandoff, cycleBas
   }
 
   return { ok: true };
+}
+
+function checkShouldWake(worktreeCwd = process.cwd(), opts = {}) {
+  const mainRepoRoot = opts.mainRepoRoot || resolveMainRepoRoot();
+  const explicitIdle =
+    opts.handoff &&
+    opts.handoff.kept === false &&
+    String(opts.handoff.nextTier || '').trim().toUpperCase().startsWith('IDLE_SLEEP');
+  if (explicitIdle) {
+    return { shouldWake: false, reason: 'explicit-idle-sleep-handoff' };
+  }
+  if (process.env.QWEN_CODE_FORCE_WAKE === '1') {
+    return { shouldWake: true, reason: 'forced-by-env' };
+  }
+  const metricsScript = path.join(worktreeCwd, 'scripts', 'core-opt-metrics.mjs');
+  if (!fs.existsSync(metricsScript)) {
+    return { shouldWake: true, reason: 'metrics-script-not-found' };
+  }
+  const dbPath = process.env.PAPER_TRADES_DB || path.join(mainRepoRoot, 'data', 'paper-trades.db');
+  const polyHandoffPath =
+    process.env.POLY_HANDOFF_PATH || path.join(mainRepoRoot, 'data', 'poly-next-input.json');
+  try {
+    const raw = execFileSync(
+      process.execPath,
+      [
+        '--no-warnings',
+        metricsScript,
+        '--should-wake',
+        '--json',
+        '--db',
+        dbPath,
+        '--poly-handoff',
+        polyHandoffPath,
+      ],
+      {
+        cwd: worktreeCwd,
+        encoding: 'utf8',
+        timeout: 8000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    ).trim();
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.shouldWake === 'boolean') {
+      return parsed;
+    }
+  } catch {
+    return { shouldWake: false, reason: 'wake-probe-error-sleep' };
+  }
+  return { shouldWake: false, reason: 'idle-default' };
 }
 
 function resetChain(chainPath, sessionId) {
@@ -459,6 +507,29 @@ function main() {
     return;
   }
 
+  const wakeCwd = typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : process.cwd();
+  const wake = checkShouldWake(wakeCwd, { mainRepoRoot: paths.mainRepoRoot, handoff });
+  if (!wake.shouldWake) {
+    writeJson(paths.trackerPath, {
+      sessionId,
+      lastStopAtMs: completedAtMs,
+      lastRelayAtMs: completedAtMs,
+      fastFailCount: 0,
+      relayCount: nextRelayCount,
+      pausedReason: 'idle-no-alpha-hypotheses',
+      idleReason: wake.reason,
+    });
+    resetChain(paths.chainPath, 'idle');
+    scheduleInteractiveClaudeExit();
+    process.stdout.write(
+      `${JSON.stringify({
+        continue: true,
+        systemMessage: `[CORE-AUTO IDLE] ${wake.reason} — exiting cleanly so qwen-code sleeps and reserves 100% CPU/GPU for qwen-poly.`,
+      })}\n`,
+    );
+    return;
+  }
+
   writeJson(paths.trackerPath, {
     sessionId,
     lastStopAtMs: completedAtMs,
@@ -473,7 +544,7 @@ function main() {
   process.stdout.write(
     `${JSON.stringify({
       decision: 'block',
-      reason: `[CORE-AUTO AGENTKIT RELAY #${nextRelayCount}/${MAX_RELAYS_PER_SESSION}] Previous wave output loaded:\n${formatCompactCore(handoff)}\n\nNever stop or ask open questions. Run \`/core-auto\` step-by-step: \`node scripts/core-opt-metrics.mjs --wave-packet\` -> prioritize TIER 0 Trade Post-Mortem findings via \`Skill('ak-debug')\` + \`Skill('ak-fix')\` + historical trade replay Vitest test + MANDATORY isolated foreground \`code-reviewer\` -> commit & \`--ff-only\` merge to \`main\` + \`m1-gate pnpm run build:fast\` -> \`--handoff-write\`.${hwVerdict.note}`,
+      reason: `[CORE-AUTO AGENTKIT RELAY #${nextRelayCount}/${MAX_RELAYS_PER_SESSION}] Active PolyKit mission (${wake.nextMissionId || 'Alpha R&D'}). Previous wave output loaded:\n${formatCompactCore(handoff)}\n\nNever stop or ask open questions. Run \`/core-auto\` step-by-step: \`node scripts/core-opt-metrics.mjs --wave-packet\` -> prioritize TIER 0A Trade Post-Mortem / TIER 0B Alpha R&D (\`${wake.nextMissionId || 'PM/ALPHA'}\`) via \`Skill('ak-debug')\` + \`Skill('ak-fix')\`/\`Skill('ak-cook')\` + replay Vitest test + MANDATORY isolated foreground \`code-reviewer\` -> commit & \`--ff-only\` merge to \`main\` + \`m1-gate pnpm run build:fast\` -> \`--handoff-write\`. NEVER edit unrelated non-PolyKit files.${hwVerdict.note}`,
     })}\n`,
   );
 }
@@ -487,6 +558,7 @@ if (require.main === module) {
 } else {
   module.exports = {
     verifyAgentKitChain,
+    checkShouldWake,
     isClaudeProcessCommand,
     checkHardwareSafety,
     formatCompactCore,

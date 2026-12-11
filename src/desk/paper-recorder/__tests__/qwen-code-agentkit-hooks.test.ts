@@ -84,6 +84,41 @@ describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate',
       relay.verifyAgentKitChain(pmHandoff, { startedAtMs: t0, skillsCalled: ['ak-debug'], completedAgents: ['code-reviewer'] }, {}, false, t0).ok,
     ).toBe(true);
 
+    const alphaHandoff = { updatedAtMs: t0 + 20, kept: true, tierRan: 'Tier 0B', completedSummary: 'Wired ALPHA-01 Weather Oracle' };
+    expect(
+      relay.verifyAgentKitChain(alphaHandoff, { startedAtMs: t0, skillsCalled: [], completedAgents: ['code-reviewer'] }, {}, false, t0).ok,
+    ).toBe(false);
+    expect(
+      relay.verifyAgentKitChain(alphaHandoff, { startedAtMs: t0, skillsCalled: ['ak-cook'], completedAgents: ['code-reviewer'] }, {}, false, t0).ok,
+    ).toBe(true);
+
+    // Post-edit invalidation (completedAgents: [] while agentsSpawned still lists code-reviewer) MUST block relay
+    expect(
+      relay.verifyAgentKitChain(
+        alphaHandoff,
+        { startedAtMs: t0, skillsCalled: ['ak-cook'], agentsSpawned: ['code-reviewer'], completedAgents: [], subagentsCompleted: 1 },
+        {},
+        false,
+        t0,
+      ).ok,
+    ).toBe(false);
+
+    // Explicit IDLE_SLEEP handoff sleeps cleanly even without invoking subprocess
+    const idleWake = relay.checkShouldWake(REPO_ROOT, {
+      mainRepoRoot: REPO_ROOT,
+      handoff: { kept: false, nextTier: 'IDLE_SLEEP' },
+    });
+    expect(idleWake.shouldWake).toBe(false);
+    expect(idleWake.reason).toBe('explicit-idle-sleep-handoff');
+
+    // sleepInterruptible returns immediately when pausePath exists
+    const { sleepInterruptible } = await import('../../../../scripts/core-auto/qwen-code.mjs');
+    const pauseFile = path.join(tmpDir, 'pause-core');
+    fs.writeFileSync(pauseFile, 'paused');
+    const tSleep = Date.now();
+    await sleepInterruptible(60, pauseFile);
+    expect(Date.now() - tSleep).toBeLessThan(500);
+
     const dataHome = path.join(tmpDir, 'data');
     const cfg = {
       home: os.homedir(),

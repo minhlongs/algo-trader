@@ -112,4 +112,133 @@ describe('analyzeTradeLedgerPostMortem (Read-Only SQLite Tier-0 Engine)', () => 
     expect(rErr.dbReadError).toBe(true);
     expect(rErr.postmortemScore).toBeGreaterThanOrEqual(999);
   });
+
+  it('tracks ALPHA-01..03 backlog and flips evaluateWakeDecision cleanly between wake and IDLE_SLEEP', async () => {
+    const { evaluateAlphaRdBacklog, evaluateWakeDecision } = await import(
+      '../../../../scripts/core-opt-metrics.mjs'
+    );
+
+    const fakeRepo = path.join(tmpDir, 'alpha-repo');
+    fs.mkdirSync(path.join(fakeRepo, 'src/desk/paper-recorder/__tests__'), { recursive: true });
+    fs.mkdirSync(path.join(fakeRepo, 'src/desk/cli'), { recursive: true });
+    fs.writeFileSync(path.join(fakeRepo, 'src/desk/paper-recorder/poly-weather-oracle.ts'), 'export {};');
+    fs.writeFileSync(path.join(fakeRepo, 'src/desk/paper-recorder/poly-longshot-guard.ts'), 'export {};');
+    fs.writeFileSync(path.join(fakeRepo, 'src/desk/cli/paper-recorder-commands.ts'), '// unweighted');
+    fs.writeFileSync(path.join(fakeRepo, 'src/desk/paper-recorder/poly-realtime-streamer.ts'), '// unweighted');
+
+    const dbPath = path.join(tmpDir, 'clean.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE paper_trades_v3 (
+        id TEXT PRIMARY KEY, market_id TEXT, side TEXT, size_usd REAL, entry_price REAL,
+        exit_price REAL, pnl REAL, strategy TEXT, source TEXT, confidence REAL,
+        status TEXT, created_at INTEGER, closed_at INTEGER, est_prob REAL, thesis TEXT,
+        theme TEXT, mode TEXT, mtm_pnl REAL, clv_bps REAL, exit_reason TEXT
+      );
+    `);
+    db.close();
+    const handoffPath = path.join(tmpDir, 'poly-handoff.json');
+    fs.writeFileSync(handoffPath, JSON.stringify({ consecutiveZeroTradeTurns: 0 }));
+
+    // Before wiring ALPHA-01 & ALPHA-02 -> shouldWake=true on ALPHA-01
+    const w1 = await evaluateWakeDecision(fakeRepo, { dbPath, polyHandoffPath: handoffPath, checkEslint: false });
+    expect(w1.shouldWake).toBe(true);
+    expect(w1.nextMissionId).toBe('ALPHA-01');
+    expect(w1.alphaScore).toBe(50);
+
+    // Wiring ALPHA-01 without test must NOT clear ALPHA-01
+    fs.writeFileSync(
+      path.join(fakeRepo, 'src/desk/cli/paper-recorder-commands.ts'),
+      'import { runWeatherMetarAlphaScan } from "../paper-recorder/poly-weather-oracle"; runWeatherMetarAlphaScan();',
+    );
+    const wNoTest = await evaluateWakeDecision(fakeRepo, { dbPath, polyHandoffPath: handoffPath, checkEslint: false });
+    expect(wNoTest.nextMissionId).toBe('ALPHA-01');
+
+    // Add ALPHA-01 test + ALPHA-02 guard & test -> alphaScore=0 and shouldWake=false (IDLE_SLEEP)
+    fs.writeFileSync(
+      path.join(fakeRepo, 'src/desk/paper-recorder/__tests__/paper-recorder-e2e.test.ts'),
+      'it("surfaces ENSEMBLE_CDF weather signals in scout-packet", () => {});',
+    );
+    fs.writeFileSync(
+      path.join(fakeRepo, 'src/desk/paper-recorder/poly-realtime-streamer.ts'),
+      'import { evaluateLongshotCalibrationGuard } from "./poly-longshot-guard"; evaluateLongshotCalibrationGuard();',
+    );
+    fs.writeFileSync(
+      path.join(fakeRepo, 'src/desk/paper-recorder/__tests__/poly-realtime-streamer.test.ts'),
+      'it("enforces BLOCK_TAKER_LONGSHOT via evaluateLongshotCalibrationGuard", () => {});',
+    );
+
+    const w2 = await evaluateWakeDecision(fakeRepo, { dbPath, polyHandoffPath: handoffPath, checkEslint: false });
+    expect(w2.shouldWake).toBe(false);
+    expect(w2.alphaScore).toBe(0);
+    expect(w2.reason).toBe('idle-zero-polykit-pm-or-alpha-hypotheses');
+
+    const nowMs = Date.now();
+    // ALPHA-03 triggers on fresh starvation after alpha edit outside 6h cooldown
+    const alphaStarved = evaluateAlphaRdBacklog(
+      fakeRepo,
+      {
+        available: true,
+        dbReadError: false,
+        alphaWatchedMtimeMs: nowMs - 8 * 3600 * 1000,
+        polyHandoffUpdatedAtMs: nowMs - 60_000,
+        summary: { zeroTradeStreak: 15, modernArmStats: [] },
+      },
+      { nowMs },
+    );
+    expect(alphaStarved.findings.map((f: { id: string }) => f.id)).toEqual(['ALPHA-03']);
+
+    // Stale starvation (handoff older than alpha edit) must NOT re-trigger ALPHA-03 every 6h
+    const alphaStale = evaluateAlphaRdBacklog(
+      fakeRepo,
+      {
+        available: true,
+        dbReadError: false,
+        alphaWatchedMtimeMs: nowMs - 8 * 3600 * 1000,
+        polyHandoffUpdatedAtMs: nowMs - 9 * 3600 * 1000,
+        summary: { zeroTradeStreak: 15, modernArmStats: [] },
+      },
+      { nowMs },
+    );
+    expect(alphaStale.findings).toHaveLength(0);
+
+    // Fresh bleeding arm triggers ALPHA-03 outside cooldown, suppressed within 6h cooldown
+    const alphaBleed = evaluateAlphaRdBacklog(
+      fakeRepo,
+      {
+        available: true,
+        dbReadError: false,
+        alphaWatchedMtimeMs: nowMs - 8 * 3600 * 1000,
+        polyHandoffUpdatedAtMs: nowMs - 9 * 3600 * 1000,
+        summary: {
+          zeroTradeStreak: 0,
+          modernArmStats: [
+            { strategy: 'barrier-vol-quant', closed: 4, wins: 1, realizedPnl: -30, latestLossClosedAtMs: nowMs - 60_000 },
+          ],
+        },
+      },
+      { nowMs },
+    );
+    expect(alphaBleed.findings.map((f: { id: string }) => f.id)).toEqual(['ALPHA-03']);
+
+    const alphaCooldown = evaluateAlphaRdBacklog(
+      fakeRepo,
+      {
+        available: true,
+        dbReadError: false,
+        alphaWatchedMtimeMs: nowMs - 1000,
+        polyHandoffUpdatedAtMs: nowMs,
+        summary: { zeroTradeStreak: 20, modernArmStats: [] },
+      },
+      { nowMs },
+    );
+    expect(alphaCooldown.findings).toHaveLength(0);
+
+    // Transient corrupt/busy DB must not spin Claude sessions blindly
+    const badDb = path.join(tmpDir, 'busy.db');
+    fs.writeFileSync(badDb, 'corrupt');
+    const wBusy = await evaluateWakeDecision(fakeRepo, { dbPath: badDb, polyHandoffPath: handoffPath, checkEslint: false });
+    expect(wBusy.shouldWake).toBe(false);
+    expect(wBusy.reason).toBe('transient-db-busy-retry-later');
+  });
 });

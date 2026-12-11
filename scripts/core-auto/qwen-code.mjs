@@ -748,6 +748,50 @@ function cmdStop(cfg) {
   console.log('[qwen-code] Paused and stopped qwen-code optimization loop.');
 }
 
+export function checkWakeStatus(cfg) {
+  const defaultPollSec = Math.max(30, Number(process.env.QWEN_CODE_IDLE_POLL_SEC) || 300);
+  if (process.env.QWEN_CODE_FORCE_WAKE === '1') {
+    return { shouldWake: true, reason: 'forced-by-env', nextMissionId: null, idleSleepSec: defaultPollSec };
+  }
+  const metricsScript = path.join(cfg.worktreePath, 'scripts', 'core-opt-metrics.mjs');
+  if (!fs.existsSync(metricsScript)) {
+    return { shouldWake: true, reason: 'metrics-script-missing', nextMissionId: null, idleSleepSec: defaultPollSec };
+  }
+  try {
+    const raw = execFileSync(
+      process.execPath,
+      [
+        '--no-warnings',
+        metricsScript,
+        '--should-wake',
+        '--json',
+        '--db',
+        cfg.paperDbPath,
+        '--poly-handoff',
+        cfg.polyHandoffPath,
+      ],
+      { cwd: cfg.worktreePath, encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] },
+    ).trim();
+    const parsed = JSON.parse(raw);
+    return {
+      shouldWake: Boolean(parsed?.shouldWake),
+      reason: String(parsed?.reason || 'unknown'),
+      nextMissionId: parsed?.nextMissionId || null,
+      idleSleepSec: Math.max(30, Number(parsed?.idleSleepSec) || defaultPollSec),
+    };
+  } catch {
+    return { shouldWake: false, reason: 'wake-probe-error-sleep', nextMissionId: null, idleSleepSec: defaultPollSec };
+  }
+}
+
+export async function sleepInterruptible(totalSec, pausePath) {
+  const endMs = Date.now() + Math.max(1, totalSec) * 1000;
+  while (Date.now() < endMs && !fs.existsSync(pausePath)) {
+    const remaining = endMs - Date.now();
+    await new Promise((r) => setTimeout(r, Math.min(5000, Math.max(100, remaining))));
+  }
+}
+
 async function cmdUi(cfg, openTerminal = false) {
   ensureWorktree(cfg);
   const endpoint = await resolveBackendEndpoint(cfg);
@@ -789,6 +833,33 @@ async function cmdUi(cfg, openTerminal = false) {
 
   let fastExits = 0;
   while (!fs.existsSync(cfg.pausePath)) {
+    // Keep worktree synced with main during idle polling so new commits/fixes are immediately visible
+    try {
+      const dirty = execFileSync('git', ['-C', cfg.worktreePath, 'status', '--porcelain', '--untracked-files=no'], {
+        encoding: 'utf8',
+        timeout: 4000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (!dirty) {
+        execFileSync('git', ['-C', cfg.worktreePath, 'merge', '--ff-only', 'main'], {
+          timeout: 5000,
+          stdio: 'ignore',
+        });
+      }
+    } catch {
+      // Non-fatal if branch diverged; active wave handles it
+    }
+
+    const wake = checkWakeStatus(cfg);
+    if (!wake.shouldWake) {
+      fastExits = 0;
+      console.log(
+        `[qwen-code] IDLE (${wake.reason}) — 0 active PolyKit post-mortems/alpha tasks; sleeping ${wake.idleSleepSec}s to reserve 100% CPU/GPU for qwen-poly.`,
+      );
+      await sleepInterruptible(wake.idleSleepSec, cfg.pausePath);
+      continue;
+    }
+
     const liveEndpoint = await resolveBackendEndpoint(cfg);
     materializeAgentKitHome(cfg, liveEndpoint);
 
@@ -804,7 +875,17 @@ async function cmdUi(cfg, openTerminal = false) {
     try {
       handoffText = execFileSync(
         process.execPath,
-        ['--no-warnings', path.join(cfg.worktreePath, 'scripts', 'core-opt-metrics.mjs'), '--handoff-read'],
+        [
+          '--no-warnings',
+          path.join(cfg.worktreePath, 'scripts', 'core-opt-metrics.mjs'),
+          '--handoff-read',
+          '--db',
+          cfg.paperDbPath,
+          '--poly-handoff',
+          cfg.polyHandoffPath,
+          '--handoff-file',
+          cfg.coreHandoffPath,
+        ],
         { cwd: cfg.worktreePath, encoding: 'utf8', timeout: 15_000 },
       ).trim();
     } catch {
@@ -900,6 +981,22 @@ async function cmdUi(cfg, openTerminal = false) {
     ) {
       console.error(`[qwen-code] Halting R&D loop due to circuit breaker: ${pausedReason}`);
       process.exit(1);
+    }
+    if (pausedReason === 'idle-no-alpha-hypotheses') {
+      const backoffSec = Math.max(30, Number(process.env.QWEN_CODE_IDLE_POLL_SEC) || 300);
+      if (elapsedSec < 12) {
+        fastExits += 1;
+        console.log(
+          `[qwen-code] Rapid idle exit (${elapsedSec.toFixed(1)}s, streak=${fastExits}) -> cooling ${backoffSec}s before next wake check.`,
+        );
+      } else {
+        fastExits = 0;
+        console.log(
+          `[qwen-code] All PolyKit Alpha R&D & Post-Mortem hypotheses resolved -> sleeping ${backoffSec}s.`,
+        );
+      }
+      await sleepInterruptible(backoffSec, cfg.pausePath);
+      continue;
     }
     if (pausedReason === 'clean-session-rotation') {
       fastExits = 0;

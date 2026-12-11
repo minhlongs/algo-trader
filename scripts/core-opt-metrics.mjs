@@ -24,7 +24,17 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
 
-const CORE_TARGET_DIRS = ['src/desk', 'src/engine.ts', 'src/engine', 'src/risk'];
+const CORE_TARGET_DIRS = [
+  'src/desk/paper-recorder',
+  'src/desk/cli/paper-recorder-commands.ts',
+  'src/desk/cli/poly-weather-commands.ts',
+  'src/desk/cli/poly-devil-commands.ts',
+  'src/desk/cli/poly-intel-commands.ts',
+  'src/desk/cli/poly-proof-commands.ts',
+];
+const ALPHA_STARVATION_STREAK_THRESHOLD = 12;
+const ALPHA_RECENT_EDIT_COOLDOWN_MS = 6 * 3600 * 1000;
+const LEGACY_ARM_NAMES = new Set(['qwen4-cli-desk', 'legacy']);
 
 export function resolveMainRepoRoot(cwd = process.cwd()) {
   try {
@@ -40,7 +50,9 @@ export function resolveMainRepoRoot(cwd = process.cwd()) {
 
 const MAIN_REPO_ROOT = resolveMainRepoRoot();
 const DEFAULT_TSV_PATH = path.join(MAIN_REPO_ROOT, 'data', 'core-opt-loop.tsv');
-const DEFAULT_HANDOFF_PATH = path.join(MAIN_REPO_ROOT, 'data', 'core-next-input.json');
+const DEFAULT_HANDOFF_PATH = path.resolve(
+  process.env.CORE_HANDOFF_PATH || path.join(MAIN_REPO_ROOT, 'data', 'core-next-input.json'),
+);
 
 function parseArgs(argv) {
   const args = new Map();
@@ -429,11 +441,10 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
     }
   }
 
-  // 5. Dynamic Continuous Post-Mitigation Detector: any NEW severe loss closed AFTER latest desk code update
+  // 5. Dynamic Continuous Post-Mitigation Detector: any NEW severe loss closed AFTER latest entry/exit code update
   const watchedCodePaths = [
     path.join(cwd, 'src/desk/paper-recorder/poly-realtime-streamer.ts'),
     path.join(cwd, 'src/desk/paper-recorder/strategy-tournament.ts'),
-    path.join(cwd, 'src/desk/paper-recorder/poly-western-alpha.ts'),
     path.join(cwd, 'src/desk/cli/paper-recorder-commands.ts'),
   ];
   let latestCodeMtimeMs = 0;
@@ -441,6 +452,21 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
     try {
       if (fs.existsSync(cp)) {
         latestCodeMtimeMs = Math.max(latestCodeMtimeMs, fs.statSync(cp).mtimeMs);
+      }
+    } catch {
+      // Ignore
+    }
+  }
+  const alphaWatchedPaths = [
+    path.join(cwd, 'src/desk/paper-recorder/poly-western-alpha.ts'),
+    path.join(cwd, 'src/desk/paper-recorder/strategy-tournament.ts'),
+    path.join(cwd, 'src/desk/paper-recorder/poly-binh-phap-engine.ts'),
+  ];
+  let alphaWatchedMtimeMs = 0;
+  for (const cp of alphaWatchedPaths) {
+    try {
+      if (fs.existsSync(cp)) {
+        alphaWatchedMtimeMs = Math.max(alphaWatchedMtimeMs, fs.statSync(cp).mtimeMs);
       }
     } catch {
       // Ignore
@@ -477,9 +503,44 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
   const postmortemScore = findings.reduce((acc, f) => acc + f.weight, 0);
   const devilAb = hasDevilTable ? aggregateDevilAbSummary(devilReviews, rows) : emptyDevilAbSummary();
 
+  const prunedArmNames = new Set(
+    strategies
+      .filter((s) => String(s.status || '').trim().toLowerCase() === 'pruned')
+      .map((s) => String(s.name || '').trim().toLowerCase()),
+  );
+
+  // Compute per-strategy closed stats on active non-pruned modern arms (never coerce null pnl to 0)
+  const armStatsMap = new Map();
+  for (const r of closedRows) {
+    const strat = String(r.strategy || 'unknown').trim().toLowerCase();
+    const src = String(r.source || '').trim().toLowerCase();
+    if (src === 'legacy' || LEGACY_ARM_NAMES.has(strat) || prunedArmNames.has(strat)) continue;
+    if (r.pnl === null || r.pnl === undefined) continue;
+    const pnl = Number(r.pnl);
+    if (!Number.isFinite(pnl)) continue;
+    const closedTs = Number(r.closed_at || r.created_at || 0);
+    const entry = armStatsMap.get(strat) || {
+      strategy: strat,
+      closed: 0,
+      wins: 0,
+      realizedPnl: 0,
+      latestLossClosedAtMs: 0,
+    };
+    entry.closed += 1;
+    if (pnl > 0) entry.wins += 1;
+    else if (pnl < 0 && closedTs > entry.latestLossClosedAtMs) entry.latestLossClosedAtMs = closedTs;
+    entry.realizedPnl = Number((entry.realizedPnl + pnl).toFixed(2));
+    armStatsMap.set(strat, entry);
+  }
+  const modernArmStats = [...armStatsMap.values()];
+  const polyHandoffUpdatedAtMs = Number(polyHandoff.updatedAtMs || 0);
+
   return {
     available: true,
     dbPath,
+    latestCodeMtimeMs,
+    alphaWatchedMtimeMs,
+    polyHandoffUpdatedAtMs,
     postmortemScore,
     summary: {
       totalTrades: rows.length,
@@ -488,6 +549,7 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
       realizedPnl,
       openMtmPnl,
       zeroTradeStreak,
+      modernArmStats,
       underwaterStrategies: strategies
         .filter((s) => Number(s.beta || 0) > Number(s.alpha || 0))
         .map((s) => `${s.name}(a=${s.alpha},b=${s.beta},kelly=${s.kelly_multiplier})`),
@@ -495,6 +557,198 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
     behavior: { linter, devilAb },
     findings,
     mitigatedIds,
+  };
+}
+
+/**
+ * Evaluates high-EV Polymarket Alpha R&D hypotheses (Tier 0B) so `qwen-code` focuses
+ * strictly on helping `qwen-poly` win Polymarket rather than cleaning unrelated lint.
+ */
+export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
+  const nowMs = Number(opts.nowMs ?? Date.now());
+  const weatherOracleExists = fs.existsSync(
+    path.join(cwd, 'src/desk/paper-recorder/poly-weather-oracle.ts'),
+  );
+  const longshotGuardExists = fs.existsSync(
+    path.join(cwd, 'src/desk/paper-recorder/poly-longshot-guard.ts'),
+  );
+  const cliCmdSrc = readTextSafe(path.join(cwd, 'src/desk/cli/paper-recorder-commands.ts'));
+  const streamerSrc = readTextSafe(path.join(cwd, 'src/desk/paper-recorder/poly-realtime-streamer.ts'));
+  const streamerTestSrc = readTextSafe(
+    path.join(cwd, 'src/desk/paper-recorder/__tests__/poly-realtime-streamer.test.ts'),
+  );
+  const e2eTestSrc = readTextSafe(
+    path.join(cwd, 'src/desk/paper-recorder/__tests__/paper-recorder-e2e.test.ts'),
+  );
+
+  const findings = [];
+  const mitigatedIds = [];
+
+  // ALPHA-01: Wire Clean-Room Weather/METAR Oracle into scout-packet + test verification
+  if (weatherOracleExists) {
+    const weatherWired =
+      /runWeatherMetarAlphaScan/.test(cliCmdSrc) &&
+      /runWeatherMetarAlphaScan|DETERMINISTIC_METAR_FLOOR|ENSEMBLE_CDF|weather-oracle/i.test(e2eTestSrc);
+    if (weatherWired) {
+      mitigatedIds.push('ALPHA-01');
+    } else {
+      findings.push({
+        id: 'ALPHA-01',
+        weight: 25,
+        title: 'Wire Clean-Room METAR/Weather Oracle into scout-packet for Daily-Resolving Edge',
+        evidence:
+          'poly-weather-oracle.ts is built and verified on 31+ live ICAO stations (DETERMINISTIC_METAR_FLOOR & ENSEMBLE_CDF, 24-48h resolution), but paper-recorder-commands.ts `scout-packet` and paper-recorder-e2e.test.ts do not yet wire and verify it.',
+        diagnosisHint:
+          'Invoke `runWeatherMetarAlphaScan({ minEdgeBps: 600, minLiquidityUsd: 500, maxSignals: 4 })` (best-effort with short timeout so offline runs never fail) inside `scout-packet` in `src/desk/cli/paper-recorder-commands.ts` and add a deterministic test in `src/desk/paper-recorder/__tests__/paper-recorder-e2e.test.ts`.',
+        targetFiles: [
+          'src/desk/cli/paper-recorder-commands.ts',
+          'src/desk/paper-recorder/poly-weather-oracle.ts',
+        ],
+        testFile: 'src/desk/paper-recorder/__tests__/paper-recorder-e2e.test.ts',
+      });
+    }
+  }
+
+  // ALPHA-02: Enforce Jon-Becker Longshot Guard at live paper entry gate
+  if (longshotGuardExists) {
+    const longshotWired =
+      (/evaluateLongshotCalibrationGuard/.test(streamerSrc) ||
+        /evaluateLongshotCalibrationGuard/.test(cliCmdSrc)) &&
+      (/evaluateLongshotCalibrationGuard|BLOCK_TAKER_LONGSHOT|PASSIVE_MAKER_ONLY/.test(streamerTestSrc) ||
+        /evaluateLongshotCalibrationGuard|BLOCK_TAKER_LONGSHOT|PASSIVE_MAKER_ONLY/.test(e2eTestSrc));
+    if (longshotWired) {
+      mitigatedIds.push('ALPHA-02');
+    } else {
+      findings.push({
+        id: 'ALPHA-02',
+        weight: 25,
+        title: 'Enforce Jon-Becker Favorite-Longshot Guard at Paper Entry Gate',
+        evidence:
+          'poly-longshot-guard.ts exists (addressing 96.9% of v3/v4 closed losses on YES < 0.25), but attemptLiveOrderbookEntry / paper-ledger add does not yet enforce `evaluateLongshotCalibrationGuard` before recording active Taker entries.',
+        diagnosisHint:
+          'Wire `evaluateLongshotCalibrationGuard` inside `attemptLiveOrderbookEntry` (`src/desk/paper-recorder/poly-realtime-streamer.ts`) to block unverified Taker YES < 0.15 and require passive Maker or >=8% adjusted edge on YES < 0.25 (exempting verified oracle signals), with a Vitest replay test.',
+        targetFiles: [
+          'src/desk/paper-recorder/poly-realtime-streamer.ts',
+          'src/desk/paper-recorder/poly-longshot-guard.ts',
+        ],
+        testFile: 'src/desk/paper-recorder/__tests__/poly-realtime-streamer.test.ts',
+      });
+    }
+  }
+
+  // ALPHA-03: Fresh Zero-Trade Starvation or Freshly Bleeding Non-Pruned Arm (requires new evidence AFTER latest alpha code edit)
+  if (postmortem?.available && !postmortem.dbReadError) {
+    const alphaCodeMtimeMs = Number(postmortem.alphaWatchedMtimeMs || 0);
+    const recentlyEditedAlpha =
+      alphaCodeMtimeMs > 0 && nowMs - alphaCodeMtimeMs < ALPHA_RECENT_EDIT_COOLDOWN_MS;
+    const streak = Number(postmortem.summary?.zeroTradeStreak || 0);
+    const handoffUpdatedAtMs = Number(postmortem.polyHandoffUpdatedAtMs || 0);
+    const freshStarvation =
+      streak >= ALPHA_STARVATION_STREAK_THRESHOLD &&
+      (alphaCodeMtimeMs === 0 || handoffUpdatedAtMs > alphaCodeMtimeMs);
+
+    const bleedingArm = (postmortem.summary?.modernArmStats || []).find(
+      (a) =>
+        a.closed >= 3 &&
+        a.wins / a.closed < 0.35 &&
+        a.realizedPnl <= -15 &&
+        (alphaCodeMtimeMs === 0 || Number(a.latestLossClosedAtMs || 0) > alphaCodeMtimeMs),
+    );
+
+    if (!recentlyEditedAlpha && (freshStarvation || bleedingArm)) {
+      findings.push({
+        id: 'ALPHA-03',
+        weight: 20,
+        title: bleedingArm
+          ? `Recalibrate Underperforming Arm (${bleedingArm.strategy}: ${bleedingArm.wins}/${bleedingArm.closed} wins, $${bleedingArm.realizedPnl})`
+          : `Diagnose Zero-Trade Starvation (zeroTradeStreak=${streak})`,
+        evidence: bleedingArm
+          ? `Active arm ${bleedingArm.strategy} closed ${bleedingArm.closed} trades (${bleedingArm.wins} wins, realized PnL $${bleedingArm.realizedPnl}) with fresh loss after latest alpha edit.`
+          : `qwen-poly logged ${streak} consecutive zero-trade turns after latest alpha code update.`,
+        diagnosisHint:
+          'Inspect `poly-western-alpha.ts` / `poly-binh-phap-engine.ts` / `strategy-tournament.ts` to tighten calibration or widen daily-resolving discovery safely without weakening `poly-risk-guard.cjs`, and add a regression test.',
+        targetFiles: [
+          'src/desk/paper-recorder/poly-western-alpha.ts',
+          'src/desk/paper-recorder/strategy-tournament.ts',
+        ],
+        testFile: 'src/desk/paper-recorder/__tests__/poly-western-alpha.test.ts',
+      });
+    }
+  }
+
+  const alphaScore = findings.reduce((acc, f) => acc + f.weight, 0);
+  return { alphaScore, findings, mitigatedIds };
+}
+
+/**
+ * Fast read-only wake gate for event-driven `qwen-code` Alpha R&D loop.
+ * Wakes when any active PolyKit Post-Mortem, Alpha R&D mission, or PolyKit ESLint error exists;
+ * otherwise sleeps cleanly to reserve 100% CPU/GPU for `qwen-poly`.
+ */
+export async function evaluateWakeDecision(cwd, opts = {}) {
+  const idleSleepSec = Math.max(30, Number(opts.idleSleepSec ?? process.env.QWEN_CODE_IDLE_POLL_SEC) || 300);
+  const postmortem = analyzeTradeLedgerPostMortem(cwd, opts);
+  if (postmortem.dbReadError) {
+    return {
+      shouldWake: false,
+      reason: 'transient-db-busy-retry-later',
+      postmortemScore: postmortem.postmortemScore,
+      alphaScore: 0,
+      eslintErrors: 0,
+      totalWorkScore: 0,
+      nextMissionId: null,
+      nextMissionTitle: null,
+      nextTargetFiles: [],
+      idleSleepSec,
+    };
+  }
+
+  const alpha = evaluateAlphaRdBacklog(cwd, postmortem, opts);
+  let eslintErrors = 0;
+  let eslintErrorFiles = [];
+
+  if (postmortem.postmortemScore === 0 && alpha.alphaScore === 0 && opts.checkEslint !== false) {
+    try {
+      const { ESLint } = require('eslint');
+      const targets = CORE_TARGET_DIRS.map((rel) => path.join(cwd, rel)).filter((abs) => fs.existsSync(abs));
+      if (targets.length > 0) {
+        const eslint = new ESLint({ cwd });
+        const results = await eslint.lintFiles(targets);
+        for (const r of results) {
+          if (r.errorCount > 0) {
+            eslintErrors += r.errorCount;
+            eslintErrorFiles.push(path.relative(cwd, r.filePath));
+          }
+        }
+      }
+    } catch {
+      // Non-fatal in synthetic temp repos lacking eslint config
+    }
+  }
+
+  const topMission = postmortem.findings[0] || alpha.findings[0] || null;
+  const totalWorkScore = postmortem.postmortemScore + alpha.alphaScore + eslintErrors * 1000;
+  const shouldWake = totalWorkScore > 0;
+
+  return {
+    shouldWake,
+    reason: topMission
+      ? `active-mission:${topMission.id}`
+      : eslintErrors > 0
+        ? `polykit-eslint-errors:${eslintErrors}`
+        : 'idle-zero-polykit-pm-or-alpha-hypotheses',
+    postmortemScore: postmortem.postmortemScore,
+    alphaScore: alpha.alphaScore,
+    eslintErrors,
+    totalWorkScore,
+    nextMissionId: topMission ? topMission.id : eslintErrors > 0 ? 'POLYKIT-ESLINT-ERR' : null,
+    nextMissionTitle: topMission
+      ? topMission.title
+      : eslintErrors > 0
+        ? `Fix ${eslintErrors} ESLint error(s) in PolyKit core`
+        : null,
+    nextTargetFiles: topMission ? topMission.targetFiles : eslintErrorFiles.slice(0, 2),
+    idleSleepSec,
   };
 }
 
@@ -530,15 +784,16 @@ async function readCoreHandoff(args, getReport) {
     try {
       const parsed = JSON.parse(fs.readFileSync(handoffPath, 'utf8'));
       const report = typeof getReport === 'function' ? await getReport() : getReport;
-      // Always elevate Tier-0 Trade Post-Mortem if live paper-trades.db has unmitigated findings!
-      if (report?.postmortem?.findings?.length > 0 && !String(parsed.nextTier || '').startsWith('Tier 0')) {
-        const topPm = report.postmortem.findings[0];
+      // Always elevate Tier-0 Trade Post-Mortem or Tier-0B Alpha R&D if active!
+      const topMission = report?.postmortem?.findings?.[0] || report?.alpha?.findings?.[0] || null;
+      if (topMission && !String(parsed.nextTier || '').includes(topMission.id)) {
+        const tierLabel = topMission.id.startsWith('ALPHA-') ? 'Tier 0B' : 'Tier 0';
         return {
           ...parsed,
           afterScore: report.debtScore,
-          nextTier: `Tier 0 (${topPm.id}: ${topPm.title})`,
-          nextTargetFiles: topPm.targetFiles,
-          firstSafeStep: `Invoke Skill('ak-debug') on ${topPm.id} (${topPm.targetFiles.join(', ')}) and add regression test in ${topPm.testFile}`,
+          nextTier: `${tierLabel} (${topMission.id}: ${topMission.title})`,
+          nextTargetFiles: topMission.targetFiles,
+          firstSafeStep: `Invoke Skill('ak-debug') on ${topMission.id} (${topMission.targetFiles.join(', ')}) and add regression test in ${topMission.testFile}`,
         };
       }
       return parsed;
@@ -564,9 +819,9 @@ async function readCoreHandoff(args, getReport) {
       };
     }
   }
-  const topPm = report.postmortem?.findings?.[0] || null;
-  const nextFiles = topPm
-    ? topPm.targetFiles
+  const topMission = report.postmortem?.findings?.[0] || report.alpha?.findings?.[0] || null;
+  const nextFiles = topMission
+    ? topMission.targetFiles
     : (report.topFiles || []).slice(0, 2).map((f) => f.file);
   const topRules = Object.keys(report.byRule || {});
   return {
@@ -578,21 +833,19 @@ async function readCoreHandoff(args, getReport) {
     afterScore: report.debtScore,
     delta: lastRow ? lastRow.afterScore - lastRow.beforeScore : 0,
     kept: lastRow?.kept ?? true,
-    completedSummary: lastRow?.completedSummary || 'Synthesized from live trade post-mortem + core scan',
-    nextTier: topPm
-      ? `Tier 0 (${topPm.id}: ${topPm.title})`
-      : report.debtScore === 0
-        ? 'Tier 4 (edge-case hardening + unit tests)'
-        : topRules[0]
-          ? `${topRules[0]} (${report.byRule[topRules[0]]} warnings)`
-          : 'Tier 3 (@typescript-eslint/no-explicit-any)',
+    completedSummary: lastRow?.completedSummary || 'Synthesized from live trade post-mortem + Alpha R&D backlog',
+    nextTier: topMission
+      ? `${topMission.id.startsWith('ALPHA-') ? 'Tier 0B' : 'Tier 0'} (${topMission.id}: ${topMission.title})`
+      : report.eslintErrors > 0
+        ? `PolyKit ESLint Error (${topRules[0] || 'syntax'})`
+        : 'IDLE_SLEEP (0 active PolyKit Post-Mortem/Alpha hypotheses)',
     nextTargetFiles: nextFiles,
     avoidPatterns: [],
-    firstSafeStep: topPm
-      ? `Invoke Skill('ak-debug') on ${topPm.id} (${topPm.targetFiles.join(', ')}) and write replay test in ${topPm.testFile}`
-      : nextFiles[0]
-        ? `Inspect ${nextFiles[0]} and execute one atomic wave cleanly`
-        : 'Pick 1 high-leverage execution/risk module for edge-case hardening',
+    firstSafeStep: topMission
+      ? `Invoke Skill('ak-debug') on ${topMission.id} (${topMission.targetFiles.join(', ')}) and write regression test in ${topMission.testFile}`
+      : report.eslintErrors > 0 && nextFiles[0]
+        ? `Fix PolyKit ESLint error in ${nextFiles[0]}`
+        : 'No active PolyKit Alpha/Post-Mortem tasks — enter IDLE_SLEEP to save CPU/GPU for qwen-poly',
   };
 }
 
@@ -694,15 +947,11 @@ export async function measureCore(cwd, opts = {}) {
   }
 
   const postmortem = analyzeTradeLedgerPostMortem(cwd, opts);
+  const alpha = evaluateAlphaRdBacklog(cwd, postmortem, opts);
 
-  const eslintDebtScore =
-    eslintErrors * 1000 +
-    eslintWarnings +
-    (wiringExcluded ? 25 : 0) +
-    (raasShimPresent ? 25 : 0) +
-    (randomSettlementPresent ? 25 : 0);
-
-  const debtScore = postmortem.postmortemScore + eslintDebtScore;
+  // Scope debtScore strictly to PolyKit Post-Mortem + Alpha R&D + PolyKit ESLint errors/warnings
+  const eslintDebtScore = eslintErrors * 1000 + eslintWarnings;
+  const debtScore = postmortem.postmortemScore + alpha.alphaScore + eslintDebtScore;
 
   return {
     cwd,
@@ -710,6 +959,7 @@ export async function measureCore(cwd, opts = {}) {
     filesScanned: results.length,
     debtScore,
     postmortemScore: postmortem.postmortemScore,
+    alphaScore: alpha.alphaScore,
     eslintDebtScore,
     eslintErrors,
     eslintWarnings,
@@ -717,6 +967,7 @@ export async function measureCore(cwd, opts = {}) {
     raasShimPresent,
     randomSettlementPresent,
     postmortem,
+    alpha,
     byRule: Object.fromEntries(Object.entries(byRule).sort((a, b) => b[1] - a[1])),
     topFiles: fileEntries.slice(0, 15),
     ...(includeMessages ? { _messagesByFile: Object.fromEntries(messagesByFile) } : {}),
@@ -803,21 +1054,17 @@ async function buildWavePacket(cwd, args) {
   const publicReport = { ...report };
   delete publicReport._messagesByFile;
 
-  const topPm = publicReport.postmortem?.findings?.[0] || null;
+  const topMission = publicReport.postmortem?.findings?.[0] || publicReport.alpha?.findings?.[0] || null;
   let chosen = [];
-  if (topPm) {
-    chosen = topPm.targetFiles.slice(0, 2);
-  } else {
+  if (topMission) {
+    chosen = topMission.targetFiles.slice(0, 2);
+  } else if (publicReport.eslintErrors > 0) {
     const handoffTargets = Array.isArray(handoff.nextTargetFiles)
       ? handoff.nextTargetFiles.filter((f) => Array.isArray(messagesMap[f]) && messagesMap[f].length > 0)
       : [];
     chosen = handoffTargets.slice(0, 2);
     if (chosen.length === 0 && publicReport.topFiles.length > 0) {
-      const first = publicReport.topFiles[0].file;
-      const second = publicReport.topFiles.find(
-        (f) => f.file !== first && path.dirname(f.file) === path.dirname(first),
-      );
-      chosen = second ? [first, second.file] : [first];
+      chosen = [publicReport.topFiles[0].file];
     }
   }
 
@@ -832,9 +1079,11 @@ async function buildWavePacket(cwd, args) {
   return {
     handoff,
     postmortem: publicReport.postmortem,
+    alpha: publicReport.alpha,
     metrics: {
       debtScore: publicReport.debtScore,
       postmortemScore: publicReport.postmortemScore,
+      alphaScore: publicReport.alphaScore,
       eslintDebtScore: publicReport.eslintDebtScore,
       eslintErrors: publicReport.eslintErrors,
       eslintWarnings: publicReport.eslintWarnings,
@@ -868,6 +1117,21 @@ async function runCli() {
 
   const cwd = path.resolve(args.get('cwd') || process.cwd());
 
+  if (args.has('should-wake')) {
+    const wake = await evaluateWakeDecision(cwd, {
+      dbPath: args.get('db'),
+      polyHandoffPath: args.get('poly-handoff'),
+    });
+    if (args.has('json')) {
+      process.stdout.write(`${JSON.stringify(wake, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `shouldWake=${wake.shouldWake} reason=${wake.reason} pm=${wake.postmortemScore} alpha=${wake.alphaScore} eslintErrors=${wake.eslintErrors} next=${wake.nextMissionId || 'IDLE_SLEEP'}\n`,
+      );
+    }
+    return;
+  }
+
   if (args.has('trade-postmortem')) {
     const pm = analyzeTradeLedgerPostMortem(cwd, {
       dbPath: args.get('db'),
@@ -886,11 +1150,12 @@ async function runCli() {
     const h = pkt.handoff;
     const m = pkt.metrics;
     const pm = pkt.postmortem;
+    const alpha = pkt.alpha;
     const lines = [
-      '=== CORE-AUTO AGENTKIT WAVE PACKET ===',
+      '=== CORE-AUTO AGENTKIT WAVE PACKET (POLYKIT ALPHA R&D MODE) ===',
       `PrevWave  : ${h.fromWave} (commit=${h.lastCommit}, score=${h.beforeScore}->${h.afterScore}, kept=${h.kept})`,
       `Summary   : ${h.completedSummary}`,
-      `Baseline  : totalScore=${m.debtScore} (postmortemScore=${m.postmortemScore} + eslintDebtScore=${m.eslintDebtScore} | errors=${m.eslintErrors} | warnings=${m.eslintWarnings})`,
+      `Baseline  : totalScore=${m.debtScore} (postmortemScore=${m.postmortemScore} + alphaScore=${m.alphaScore} + polykitEslint=${m.eslintDebtScore} | errors=${m.eslintErrors} | warnings=${m.eslintWarnings})`,
     ];
 
     if (pm?.available) {
@@ -925,11 +1190,32 @@ async function runCli() {
         '',
         `ACTIVE MANDATE: Fix ONLY [${pm.findings[0].id}] in this wave via full AgentKit chain: Skill('ak-debug') -> Skill('ak-fix') / Skill('ak-cook') + regression test in ${pm.findings[0].testFile} -> m1-gate typecheck+vitest -> isolated foreground Agent('code-reviewer'). NEVER mutate data/paper-trades.db directly!`,
       );
-    } else {
+    } else if (alpha?.findings?.length > 0) {
+      lines.push('', '=== TIER 0B (PRIORITY #2): POLYKIT ALPHA R&D MISSIONS (WIN POLYMARKET) ===');
+      for (const f of alpha.findings) {
+        lines.push(
+          `[${f.id}] (+${f.weight} pts) ${f.title}`,
+          `  AlphaEvidence  : ${f.evidence}`,
+          `  ActionHint     : ${f.diagnosisHint}`,
+          `  TargetFiles    : ${f.targetFiles.join(', ')}`,
+          `  RequiredTest   : ${f.testFile}`,
+        );
+      }
+      lines.push(
+        '',
+        `ACTIVE MANDATE: Implement ONLY [${alpha.findings[0].id}] in this wave via AgentKit chain: Skill('ak-cook') / Skill('ak-fix') + unit test in ${alpha.findings[0].testFile} -> m1-gate typecheck+vitest -> isolated foreground Agent('code-reviewer'). NEVER waste waves cleaning unrelated ESLint warnings!`,
+      );
+    } else if (m.eslintErrors > 0) {
       lines.push(
         `TopRules  : ${m.topRules.map(([r, c]) => `${r}:${c}`).join(', ') || 'none'}`,
         `TopFiles  : ${m.topFiles.map((f) => `${f.file}(${f.errors}E/${f.warnings}W)`).join(', ') || 'none'}`,
-        `FirstStep : ${h.firstSafeStep}`,
+        `FirstStep : Fix PolyKit ESLint error cleanly`,
+      );
+    } else {
+      lines.push(
+        '',
+        '=== IDLE_SLEEP: 0 ACTIVE POLYKIT POST-MORTEMS OR ALPHA MISSIONS ===',
+        'ACTIVE MANDATE: Do NOT edit unrelated files or chase no-unused-vars. Write --handoff-write with --kept no --next-tier "IDLE_SLEEP" and stop cleanly so qwen-code sleeps and reserves 100% CPU/GPU for qwen-poly.',
       );
     }
 

@@ -1,15 +1,17 @@
 ---
-description: "Closed-Loop AgentKit (ak v3.4) Quant R&D & Core Optimizer: reads qwen-poly's live trade ledger post-mortems (READ-ONLY) -> ak-debug -> ak-fix/ak-cook + historical trade replay test -> ak-test -> isolated code-reviewer -> --ff-only main + build:fast."
+description: "Event-Driven AgentKit (ak v3.4) PolyKit Alpha R&D & Post-Mortem Loop: reads qwen-poly's live ledger (READ-ONLY) -> fixes losing-trade root causes (Tier 0A) & high-EV Alpha missions (Tier 0B) -> sleeps cleanly when 0 active Polymarket hypotheses remain."
 ---
 
-Act as the **AgentKit Engineer (`ak kit`) Closed-Loop Quant R&D Orchestrator** (`qwen-code`) inside `.worktrees/qwen4-core-auto` (`branch qwen4/core-auto`).
+Act as the **AgentKit Engineer (`ak kit`) PolyKit Alpha R&D Brain (`qwen-code`)** inside `.worktrees/qwen4-core-auto` (`branch qwen4/core-auto`).
 
-Your sister tab **`qwen-poly`** runs **PolyKit** purely to execute live Polymarket Paper trades (`data/paper-trades.db`). **YOUR** job is the R&D brain: inspect `qwen-poly`'s real trade losses, CLV decay, stop-loss blindspots, and theme lockouts (`READ-ONLY`), prove root causes using **AgentKit (`ak-debug`)**, engineer structural code fixes + historical trade replay tests (`ak-fix` / `ak-cook` / `ak-test`), pass an isolated `code-reviewer` (`ak-code-review`), and hot-compile `build:fast` on `main` so `qwen-poly` upgrades on its very next cycle.
+Your **ONLY** mission is to help your sister tab **`qwen-poly`** **WIN Polymarket** (`data/paper-trades.db`).
+- **DO:** Inspect `qwen-poly`'s real trade losses, CLV decay, zero-trade starvation, Weather/METAR oracle wiring, and Jon-Becker favorite-longshot calibration (`READ-ONLY`), engineer surgical fixes + replay tests in `src/desk/paper-recorder/**` & `src/desk/cli/poly-*-commands.ts`, pass an isolated `code-reviewer`, and hot-compile `build:fast` on `main`.
+- **DO NOT:** Waste GPU/CPU waves deleting unused variables or refactoring unrelated files (`Bollinger`, `MACD`, `Heston`, `LSMC`, `bond`, etc.). When zero active `[PM-*]` / `[ALPHA-*]` / PolyKit ESLint error tasks exist, **exit cleanly into `IDLE_SLEEP`** so `qwen-code` reserves 100% CPU/GPU for `qwen-poly`.
 
 **Non-Negotiable Safety & Orchestration Laws** (enforced mechanically by `core-safety-guard.cjs` & `core-auto-relay.cjs`):
-- **READ-ONLY Trade Ledger**: NEVER mutate, `UPDATE`, `DELETE`, or overwrite `data/paper-trades.db`. Fix defects strictly in TypeScript (`src/desk/**`) with unit tests.
-- **Protected Files**: `scripts/polykit-metal/hooks/poly-risk-guard.cjs`, `scripts/core-opt-metrics.mjs`, `eslint.config.*`, and `tsconfig.json` are **READ-ONLY** (never weaken the `$1,000` paper bankroll, `-$50` daily halt, `5%` net edge floor, or `0.60` confidence floor; never game the metric script).
-- **Zero Disruption to `qwen-poly`**: NEVER stop/restart `:8090`/`:8091` (`polykit-metal`), NEVER run `rm -rf dist` (`build:clean`), and NEVER `git push`.
+- **READ-ONLY Trade Ledger**: NEVER mutate, `UPDATE`, `DELETE`, or overwrite `data/paper-trades.db`.
+- **Protected Files**: `scripts/polykit-metal/hooks/poly-risk-guard.cjs`, `scripts/core-opt-metrics.mjs`, `eslint.config.*`, and `tsconfig.json` are **READ-ONLY**.
+- **Zero Disruption to `qwen-poly`**: NEVER stop/restart `:8090`/`:8091`, NEVER run `rm -rf dist` (`build:clean`), and NEVER `git push`.
 - **Sequential Foreground Subagents ONLY**: Always pass `run_in_background: false` (ONE subagent at a time).
 - **Host Gate**: Run `typecheck`, `vitest`, and `build:fast` via `m1-gate <cmd>`. Keep `<think>` `< 180` words and NEVER stop with open questions.
 
@@ -20,7 +22,7 @@ Your sister tab **`qwen-poly`** runs **PolyKit** purely to execute live Polymark
 
 ---
 
-### Step 1 (`scout`) — 1-Call Trade Post-Mortem + Core Wave Packet
+### Step 1 (`scout`) — 1-Call PolyKit Post-Mortem + Alpha R&D Wave Packet
 1. Run ONE bundled command in `Bash`:
    ```bash
    node scripts/core-opt-metrics.mjs --wave-packet && git log --oneline -5 && git status --short
@@ -30,56 +32,52 @@ Your sister tab **`qwen-poly`** runs **PolyKit** purely to execute live Polymark
 
 ---
 
-### Step 2 (`diagnose`) — Route Selection & AgentKit Skill Activation
+### Step 2 (`diagnose`) — Strict Polymarket Mission Routing
 
-Check `postmortemScore` and `TIER 0` in the wave packet:
+Check `postmortemScore`, `alphaScore`, and `eslintErrors` in `--wave-packet`:
 
-#### Route A — **TIER 0: LIVE TRADE POST-MORTEM (`postmortemScore > 0`, HIGHEST PRIORITY)**
-1. Lock scope strictly to the **FIRST** `[PM-xx]` finding listed in `--wave-packet` (**ONE** post-mortem bug per wave).
-2. **MANDATORY AgentKit Root-Cause Gate**:
-   - Call `Skill(skill: "ak-debug")` (and `Skill(skill: "quant-trading")` or `Skill(skill: "risk-management")` when touching sizing, barrier vol, or stop-loss math).
-   - Read the exact owning functions in `TargetFiles` (and spawn sequential foreground `Agent(subagent_type: "debugger", run_in_background: false)` or `Agent(subagent_type: "quant-engineer", run_in_background: false)` if cross-file call-flow verification is needed).
-   - Prove the exact mathematical/logical root cause of the `LedgerEvidence` trade before editing any file.
+#### Route A — **TIER 0A: LIVE TRADE POST-MORTEM (`postmortemScore > 0`, PRIORITY #1)**
+1. Lock scope strictly to the **FIRST** `[PM-*]` finding listed in `--wave-packet` (**ONE** post-mortem bug per wave).
+2. Call `Skill(skill: "ak-debug")`, read the owning functions in `TargetFiles`, prove the exact root cause of `LedgerEvidence`, then implement the fix + Vitest replay test.
 
-#### Route B — **TIERS 1–4: CORE TECH-DEBT & HARDENING (`postmortemScore === 0`)**
-1. Call `Skill(skill: "ak-fix")` (or `Skill(skill: "ak-cook")` on Tier 4).
-2. Choose **Fast-Lane** (`<= 25 LOC` in `1–2` files: edit directly on warm main KV slot) vs **Full-Chain** (`> 25 LOC` or `>= 3` files: spawn foreground `Explore` -> `fullstack-developer` -> `tester`).
+#### Route B — **TIER 0B: POLYKIT ALPHA R&D MISSIONS (`alphaScore > 0`, PRIORITY #2)**
+1. Lock scope strictly to the **FIRST** `[ALPHA-*]` finding listed (`ALPHA-01` Weather/METAR `scout-packet`, `ALPHA-02` Jon-Becker Longshot Guard entry enforcement, `ALPHA-03` Zero-Trade Starvation / Bleeding Arm Recalibration).
+2. Call `Skill(skill: "ak-cook")` or `Skill(skill: "ak-fix")`, implement cleanly inside `TargetFiles` (`0` `: any`, `0` `@ts-ignore`), and add deterministic Vitest tests in `RequiredTest`.
+
+#### Route C — **POLYKIT ESLINT ERROR (`eslintErrors > 0`)**
+1. Fix ONLY reported `severity: error` diagnostics inside `src/desk/paper-recorder/**` or `src/desk/cli/poly-*-commands.ts` via `Skill(skill: "ak-fix")`, verify `typecheck` + `vitest` + isolated `code-reviewer`.
+
+#### Route D — **IDLE SLEEP (`postmortemScore === 0 && alphaScore === 0 && eslintErrors === 0`)**
+1. **STOP — DO NOT TOUCH UNRELATED FILES OR CHASE `no-unused-vars`!**
+2. Persist an idle handoff (`--kept no --next-tier "IDLE_SLEEP"`) and finish cleanly so `core-auto-relay.cjs` exits Claude and `qwen-code.mjs` sleeps 5 minutes (`0%` GPU/CPU overhead for `qwen-poly`).
 
 ---
 
-### Step 3 (`implement & replay-test`) — Code Fix + Historical Trade Replay Test
-1. On **Tier 0**:
-   - Call `Skill(skill: "ak-fix")` (or `Skill(skill: "ak-cook")`).
-   - Implement a clean, typed fix in `TargetFiles` (`0` `: any`, `0` `eslint-disable` / `@ts-ignore`, backward-compatible with existing passing tests).
-   - **Historical Trade Replay Test (MANDATORY on Tier 0)**: Add a deterministic Vitest test in `RequiredTest` reproducing the exact numbers/thesis from `LedgerEvidence` (e.g., inverted thesis `"edge on NO side"` with `YES @ 0.1916` & `pYes=0.82`; low-price `0.11`/`0.20` `>=25%` relative drawdown stop-loss & `NULL`-theme zombie rotation; `<24h` `15.7h` barrier `$20` cap; or duplicate `BTC:40000` barrier strike lockout) and asserting the new guard catches it cleanly!
-2. Run compound verification in **1 `Bash` call**:
+### Step 3 (`implement & verify`) — Fix + Replay Test
+1. Run compound verification in **1 `Bash` call**:
    ```bash
-   m1-gate pnpm typecheck && m1-gate pnpm vitest run src/desk/paper-recorder/__tests__/ tests/integration/desk-cli-contract.test.ts && node scripts/core-opt-metrics.mjs --json
+   m1-gate pnpm typecheck && m1-gate pnpm vitest run src/desk/paper-recorder/__tests__/ tests/paper-recorder/ tests/integration/desk-cli-contract.test.ts && node scripts/core-opt-metrics.mjs --json
    ```
-   - Confirm `eslintErrors === 0` AND `debtScore` strictly decreased (`AFTER_SCORE < BEFORE_SCORE`)!
+   - Confirm `eslintErrors === 0` AND `postmortemScore + alphaScore` strictly decreased!
 
 ---
 
 ### Step 4 (`review`) — MANDATORY Isolated AgentKit `code-reviewer`
-1. Call `Skill(skill: "ak-code-review")` (optional if already loaded) and **ALWAYS** spawn foreground `Agent(subagent_type: "code-reviewer", run_in_background: false)` with:
-   - the `[PM-xx]` or Tier objective,
-   - exact modified file paths,
-   - instruction to verify `git diff`, edge cases, financial/risk invariants, and unit test strength, ending with `Status: DONE | DONE_WITH_CONCERNS | BLOCKED`.
-2. Fix any `CRITICAL`/`HIGH` or `BLOCKED` finding and re-run Step 3 verification (`max 2` fix attempts; revert if unresolved).
+1. **ALWAYS** spawn foreground `Agent(subagent_type: "code-reviewer", run_in_background: false)` on your exact modified files (`git diff`), checking edge cases, risk invariants, and test quality, ending with `Status: DONE | DONE_WITH_CONCERNS | BLOCKED`.
+2. Fix any `CRITICAL`/`HIGH`/`BLOCKED` finding and re-run Step 3 (`max 2` fix attempts; revert if unresolved).
 
 ---
 
 ### Step 5 (`deliver & hot-upgrade poly-ledger`) — Commit, `--ff-only` `main`, `build:fast`, `--handoff-write`
-1. **KEEP** ONLY when `AFTER_ERRORS === 0` AND (`AFTER_SCORE < BEFORE_SCORE` or new passing tests when `BEFORE_SCORE === 0`):
-   - Stage ONLY explicitly edited files (`git add -- <explicit files>`), verify zero secrets in `git diff --cached`, and commit on `qwen4/core-auto` using conventional commit (`fix(desk): ...`, `feat(desk): ...`, `refactor(core): ...`, or `test(desk): ...` — ZERO AI mentions, NEVER `git push`).
-   - Fast-forward `main` AND recompile `build:fast` so `qwen-poly`'s `poly-ledger` CLI receives the upgrade immediately:
+1. **KEEP** ONLY when `AFTER_ERRORS === 0` AND (`AFTER_SCORE < BEFORE_SCORE`):
+   - Stage ONLY explicitly edited files (`git add -- <explicit files>`), commit on `qwen4/core-auto` with conventional commit (ZERO AI mentions, NEVER `git push`).
+   - Fast-forward `main` AND recompile `build:fast`:
      ```bash
      MAIN_ROOT="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)" && test -z "$(git -C "$MAIN_ROOT" status --porcelain --untracked-files=no)" && git -C "$MAIN_ROOT" merge --ff-only qwen4/core-auto && (cd "$MAIN_ROOT" && m1-gate pnpm run build:fast)
      ```
-   - Log wave & write handoff (pass `--tier-ran "Tier 0"` on Tier-0 waves!):
+   - Log wave & write handoff:
      ```bash
      node scripts/core-opt-metrics.mjs --log --wave <wave-N> --before <N> --after <N> --warnings <N> --errors 0 --kept yes --commit <sha> --desc "<1-line>"
-     node scripts/core-opt-metrics.mjs --handoff-write --wave <wave-N> --tier-ran "<Tier 0|Tier 1|Tier 2|Tier 3|Tier 4>" --commit <sha> --before <N> --after <N> --kept yes --summary "<1-line>" --next-tier "<next>" --next-files "<f1,f2>" --first-step "<next>"
+     node scripts/core-opt-metrics.mjs --handoff-write --wave <wave-N> --tier-ran "<Tier 0A|Tier 0B>" --commit <sha> --before <N> --after <N> --kept yes --summary "<1-line>" --next-tier "<next>" --next-files "<f1,f2>" --first-step "<next>"
      ```
-   - Otherwise **DISCARD** (`git checkout -- <explicit files>`), log `--kept no --commit reverted`, and persist `--handoff-write --kept no --avoid "..."`.
-2. Finish with a 4-line Vietnamese summary (`Wave & Tier`, `Score (postmortem + eslint)`, `AgentKit Chain Ran`, `Synced SHA & Hot-Built poly-ledger`) with ZERO open questions.
+2. Finish with a concise 4-line Vietnamese summary (`Wave & Mission`, `Score (PM + Alpha + PolyKit ESLint)`, `AgentKit Chain Ran`, `Synced SHA & Next State`).
