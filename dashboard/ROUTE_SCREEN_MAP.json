@@ -1,0 +1,538 @@
+{
+  "contract_version": "2.1.0",
+  "project_id": "polykit-v4",
+  "stitch_project_id": "1136017227565801179",
+  "design_system_asset": "assets/3235548871028245564",
+  "routes": [
+    {
+      "contract_version": "2.0.0",
+      "canonical_route": "/",
+      "experience_type": "marketing",
+      "source_file": "dashboard/src/pages/landing.tsx",
+      "approved_artifact_id": "stitch_1136017227565801179_f02aa3be75334876b190cc17d450bd3a"
+    },
+    {
+      "contract_version": "2.1.0",
+      "project_id": "polykit-v4",
+      "design_dna_version": "v2.1.0",
+      "experience_type": "user_workspace",
+      "canonical_route": "/app",
+      "section_anchor": "live-quant-desk",
+      "archetype_id": "U02",
+      "source_file": "dashboard/src/pages/dashboard-page.tsx",
+      "approved_artifact_id": "stitch_1136017227565801179_a60bdaf7b8ca446ab33a24a58ffd84ed",
+      "approved_artifact_sha256": "a60bdaf7b8ca446ab33a24a58ffd84ed45fd5e29f1d2464a92c3707aa0a060c3",
+      "viewport": "desktop_1440",
+      "theme": "dark",
+      "locale": "vi-EN-dual",
+      "density_profile": {
+        "default_mode": "D2_PROFESSIONAL",
+        "allowed_user_modes": ["D1_COMFORTABLE", "D2_PROFESSIONAL", "D3_DENSE"],
+        "touch_fallback_mode": "D1_COMFORTABLE",
+        "min_row_height_px": 36,
+        "min_target_size_px": 32
+      },
+      "typography_roles": {
+        "primary_sans_family": "Inter",
+        "primary_sans_has_tnum": true,
+        "mono_family": "JetBrains Mono",
+        "numeric_table_strategy": "primary_sans_tnum",
+        "vi_line_height_floor": 1.38
+      },
+      "layout_contract": {
+        "shell_id": "polykit-terminal-shell-v2.1",
+        "regions": ["nav_rail", "topbar", "kpi_strip", "positions_table", "inspector"],
+        "mobile_strategy": "stacked_cards_d1"
+      },
+      "visual_slots": [
+        { "slot_id": "open_positions_clv_table", "component": "DataTable", "density_bound": true },
+        { "slot_id": "quant_mentor_inspector", "component": "ContextInspector", "density_bound": true }
+      ],
+      "semantic_entities": [
+        { "entity_type": "PaperPosition", "id_prefix": "paper-", "schema_ref": "#/defs/PaperTradeRow" }
+      ],
+      "metric_definitions": [
+        {
+          "metric_id": "daily_realized_pnl_usd",
+          "definition": "Settled realized paper PnL in current UTC day",
+          "unit": "currency",
+          "currency": "USD",
+          "period": "TODAY_UTC",
+          "source": "STATS_DB.paper_trades_v3",
+          "freshness_sla_seconds": 15,
+          "calculation_basis": "SUM(pnl) WHERE status='closed'",
+          "evidence_state": "ACTUAL_CASH_SETTLED",
+          "confidence": 1.0
+        }
+      ],
+      "data_sources": [
+        { "source_id": "cf_pages_api_stats", "transport": "rest_read_model" }
+      ],
+      "provenance": {
+        "single_source_of_truth_uri": "/api/stats",
+        "freshness_field": "as_of_utc",
+        "trace_propagation": "w3c_traceparent"
+      },
+      "action_contracts": [
+        {
+          "action_id": "inspect_harvest_candidate",
+          "lifecycle_stage": "READ",
+          "required_permission": "desk.positions.read",
+          "tenant_scoped": true,
+          "risk_level": "LOW",
+          "approval_requirement": "NONE",
+          "idempotency_required": false,
+          "concurrency_header": "NONE_READ_ONLY",
+          "rollback_supported": true,
+          "audit_sink": "desk_read_audit_v1"
+        }
+      ],
+      "permission_contracts": {
+        "enforcement_layer": "server_side",
+        "allowed_roles": ["founder_admin", "quant_operator"],
+        "deny_by_default": true
+      },
+      "feature_gates": ["polykit_terminal_v2.1"],
+      "state_machine": {
+        "states": ["IDLE", "LOADING", "READY", "STALE", "ERROR", "DEGRADED"],
+        "initial_state": "LOADING"
+      },
+      "functional_contract": {
+        "existing_contract_ref": "src/desk/paper-recorder/poly-desk-cockpit-data.ts",
+        "lossless_binding": true
+      },
+      "visual_acceptance": {
+        "parity_level": "VISUAL_PARITY",
+        "approved_artifact_locked": true
+      },
+      "behavioral_acceptance": {
+        "wcag_level": "2.2_AA",
+        "inp_budget_ms": 200,
+        "optimistic_ui_forbidden_for": ["FINANCIAL", "SECURITY", "IRREVERSIBLE"]
+      },
+      "independent_review": {
+        "verifier_id": "kongming_v2.1",
+        "status": "PENDING_INDEPENDENT_VERIFICATION",
+        "parity_checks": ["STRUCTURAL", "VISUAL", "FUNCTIONAL", "AUTHORIZATION", "AGENT_SEMANTIC"]
+      }
+    },
+    {
+      "contract_version": "2.1.0",
+      "project_id": "polykit-v4",
+      "design_dna_version": "v2.1.0",
+      "experience_type": "user_workspace",
+      "canonical_route": "/app/strategies",
+      "section_anchor": "bandit-and-cross-venue",
+      "archetype_id": "U04",
+      "source_file": "dashboard/src/pages/marketplace-page.tsx",
+      "approved_artifact_id": "stitch_1136017227565801179_02f6e885ea514d30b3822d86b86748b0",
+      "approved_artifact_sha256": "02f6e885ea514d30b3822d86b86748b03aaf3fb69d8a4566a20700db9417823c",
+      "viewport": "desktop_1440",
+      "theme": "dark",
+      "locale": "vi-EN-dual",
+      "density_profile": {
+        "default_mode": "D3_DENSE",
+        "allowed_user_modes": ["D1_COMFORTABLE", "D2_PROFESSIONAL", "D3_DENSE"],
+        "touch_fallback_mode": "D1_COMFORTABLE",
+        "min_row_height_px": 32,
+        "min_target_size_px": 28
+      },
+      "typography_roles": {
+        "primary_sans_family": "Inter",
+        "primary_sans_has_tnum": true,
+        "mono_family": "JetBrains Mono",
+        "numeric_table_strategy": "primary_sans_tnum",
+        "vi_line_height_floor": 1.38
+      },
+      "layout_contract": {
+        "shell_id": "polykit-terminal-shell-v2.1",
+        "regions": ["nav_rail", "topbar", "bandit_table", "scanner_queue", "inspector"],
+        "mobile_strategy": "stacked_cards_d1"
+      },
+      "visual_slots": [
+        { "slot_id": "bandit_8arm_table", "component": "DataTable", "density_bound": true },
+        { "slot_id": "cross_venue_queue", "component": "DataTable", "density_bound": true }
+      ],
+      "semantic_entities": [
+        { "entity_type": "StrategyArm", "id_prefix": "arm_", "schema_ref": "#/defs/PolyStrategyRow" }
+      ],
+      "metric_definitions": [
+        {
+          "metric_id": "arm_combined_pnl_usd",
+          "definition": "Settled PnL per Thompson Bandit strategy arm",
+          "unit": "currency",
+          "currency": "USD",
+          "period": "ALL_TIME_UTC",
+          "source": "STATS_DB.poly_strategies",
+          "freshness_sla_seconds": 30,
+          "calculation_basis": "SUM(pnl) GROUP BY strategy",
+          "evidence_state": "ACTUAL_CASH_SETTLED",
+          "confidence": 1.0
+        }
+      ],
+      "data_sources": [
+        { "source_id": "cf_pages_api_beta_strategies", "transport": "rest_read_model" }
+      ],
+      "provenance": {
+        "single_source_of_truth_uri": "/api/beta/strategies",
+        "freshness_field": "as_of_utc",
+        "trace_propagation": "w3c_traceparent"
+      },
+      "action_contracts": [
+        {
+          "action_id": "preview_shadow_probe",
+          "lifecycle_stage": "PREVIEW",
+          "required_permission": "desk.strategies.read",
+          "tenant_scoped": true,
+          "risk_level": "LOW",
+          "approval_requirement": "NONE",
+          "idempotency_required": false,
+          "concurrency_header": "NONE_READ_ONLY",
+          "rollback_supported": true,
+          "audit_sink": "desk_read_audit_v1"
+        }
+      ],
+      "permission_contracts": {
+        "enforcement_layer": "server_side",
+        "allowed_roles": ["founder_admin", "quant_operator"],
+        "deny_by_default": true
+      },
+      "feature_gates": ["polykit_terminal_v2.1"],
+      "state_machine": {
+        "states": ["IDLE", "LOADING", "READY", "STALE", "ERROR", "DEGRADED"],
+        "initial_state": "LOADING"
+      },
+      "functional_contract": {
+        "existing_contract_ref": "src/desk/paper-recorder/strategy-tournament.ts",
+        "lossless_binding": true
+      },
+      "visual_acceptance": {
+        "parity_level": "VISUAL_PARITY",
+        "approved_artifact_locked": true
+      },
+      "behavioral_acceptance": {
+        "wcag_level": "2.2_AA",
+        "inp_budget_ms": 200,
+        "optimistic_ui_forbidden_for": ["FINANCIAL", "SECURITY", "IRREVERSIBLE"]
+      },
+      "independent_review": {
+        "verifier_id": "kongming_v2.1",
+        "status": "PENDING_INDEPENDENT_VERIFICATION",
+        "parity_checks": ["STRUCTURAL", "VISUAL", "FUNCTIONAL", "AUTHORIZATION", "AGENT_SEMANTIC"]
+      }
+    },
+    {
+      "contract_version": "2.1.0",
+      "project_id": "polykit-v4",
+      "design_dna_version": "v2.1.0",
+      "experience_type": "user_workspace",
+      "canonical_route": "/app/reporting",
+      "section_anchor": "ledger-brier-oos",
+      "archetype_id": "U03",
+      "source_file": "dashboard/src/pages/reporting-page.tsx",
+      "approved_artifact_id": "stitch_1136017227565801179_4cf2d0b8aae6460cb252d38d81dced7e",
+      "approved_artifact_sha256": "4cf2d0b8aae6460cb252d38d81dced7e08182cd0192f42498dd63e52a9845e2c",
+      "viewport": "desktop_1440",
+      "theme": "dark",
+      "locale": "vi-EN-dual",
+      "density_profile": {
+        "default_mode": "D2_PROFESSIONAL",
+        "allowed_user_modes": ["D1_COMFORTABLE", "D2_PROFESSIONAL", "D3_DENSE"],
+        "touch_fallback_mode": "D1_COMFORTABLE",
+        "min_row_height_px": 36,
+        "min_target_size_px": 32
+      },
+      "typography_roles": {
+        "primary_sans_family": "Inter",
+        "primary_sans_has_tnum": true,
+        "mono_family": "JetBrains Mono",
+        "numeric_table_strategy": "primary_sans_tnum",
+        "vi_line_height_floor": 1.38
+      },
+      "layout_contract": {
+        "shell_id": "polykit-terminal-shell-v2.1",
+        "regions": ["nav_rail", "topbar", "filter_bar", "ledger_table", "brier_panel"],
+        "mobile_strategy": "stacked_cards_d1"
+      },
+      "visual_slots": [
+        { "slot_id": "paper_trades_v3_table", "component": "DataTable", "density_bound": true }
+      ],
+      "semantic_entities": [
+        { "entity_type": "LedgerTrade", "id_prefix": "paper-", "schema_ref": "#/defs/PaperTradeRow" }
+      ],
+      "metric_definitions": [
+        {
+          "metric_id": "settled_realized_pnl_usd",
+          "definition": "Total settled paper PnL across closed trades in D1 mirror",
+          "unit": "currency",
+          "currency": "USD",
+          "period": "ALL_TIME_UTC",
+          "source": "STATS_DB.paper_trades_v3",
+          "freshness_sla_seconds": 60,
+          "calculation_basis": "SUM(pnl) WHERE status='closed'",
+          "evidence_state": "ACTUAL_CASH_SETTLED",
+          "confidence": 1.0
+        }
+      ],
+      "data_sources": [
+        { "source_id": "cf_d1_algo_trader_prod", "transport": "rest_read_model" }
+      ],
+      "provenance": {
+        "single_source_of_truth_uri": "/api/beta/ledger",
+        "freshness_field": "as_of_utc",
+        "trace_propagation": "w3c_traceparent"
+      },
+      "action_contracts": [
+        {
+          "action_id": "export_ledger_csv",
+          "lifecycle_stage": "READ",
+          "required_permission": "desk.ledger.export",
+          "tenant_scoped": true,
+          "risk_level": "LOW",
+          "approval_requirement": "NONE",
+          "idempotency_required": false,
+          "concurrency_header": "NONE_READ_ONLY",
+          "rollback_supported": true,
+          "audit_sink": "desk_read_audit_v1"
+        }
+      ],
+      "permission_contracts": {
+        "enforcement_layer": "server_side",
+        "allowed_roles": ["founder_admin", "quant_operator"],
+        "deny_by_default": true
+      },
+      "feature_gates": ["polykit_terminal_v2.1"],
+      "state_machine": {
+        "states": ["IDLE", "LOADING", "READY", "STALE", "ERROR", "DEGRADED"],
+        "initial_state": "LOADING"
+      },
+      "functional_contract": {
+        "existing_contract_ref": "src/desk/paper-recorder/sqlite-paper-store.ts",
+        "lossless_binding": true
+      },
+      "visual_acceptance": {
+        "parity_level": "VISUAL_PARITY",
+        "approved_artifact_locked": true
+      },
+      "behavioral_acceptance": {
+        "wcag_level": "2.2_AA",
+        "inp_budget_ms": 200,
+        "optimistic_ui_forbidden_for": ["FINANCIAL", "SECURITY", "IRREVERSIBLE"]
+      },
+      "independent_review": {
+        "verifier_id": "kongming_v2.1",
+        "status": "PENDING_INDEPENDENT_VERIFICATION",
+        "parity_checks": ["STRUCTURAL", "VISUAL", "FUNCTIONAL", "AUTHORIZATION", "AGENT_SEMANTIC"]
+      }
+    },
+    {
+      "contract_version": "2.1.0",
+      "project_id": "polykit-v4",
+      "design_dna_version": "v2.1.0",
+      "experience_type": "user_workspace",
+      "canonical_route": "/app/subscriber/overview",
+      "section_anchor": "unified-multi-fund-sleeve",
+      "archetype_id": "U05",
+      "source_file": "dashboard/src/pages/subscriber-overview.tsx",
+      "approved_artifact_id": "stitch_1136017227565801179_03e0dadef8c6467eaa213c199702d939",
+      "approved_artifact_sha256": "03e0dadef8c6467eaa213c199702d939ed7ee5ced9ec446e8630eff0cd98fb93",
+      "viewport": "desktop_1440",
+      "theme": "dark",
+      "locale": "vi-EN-dual",
+      "density_profile": {
+        "default_mode": "D2_PROFESSIONAL",
+        "allowed_user_modes": ["D1_COMFORTABLE", "D2_PROFESSIONAL", "D3_DENSE"],
+        "touch_fallback_mode": "D1_COMFORTABLE",
+        "min_row_height_px": 36,
+        "min_target_size_px": 32
+      },
+      "typography_roles": {
+        "primary_sans_family": "Inter",
+        "primary_sans_has_tnum": true,
+        "mono_family": "JetBrains Mono",
+        "numeric_table_strategy": "primary_sans_tnum",
+        "vi_line_height_floor": 1.38
+      },
+      "layout_contract": {
+        "shell_id": "polykit-terminal-shell-v2.1",
+        "regions": ["nav_rail", "topbar", "truth_strip", "positions_matrix", "funding_inspector"],
+        "mobile_strategy": "stacked_cards_d1"
+      },
+      "visual_slots": [
+        { "slot_id": "unified_positions_matrix", "component": "DataTable", "density_bound": true }
+      ],
+      "semantic_entities": [
+        { "entity_type": "FundSleevePosition", "id_prefix": "slv_", "schema_ref": "#/defs/UnifiedSleeve" }
+      ],
+      "metric_definitions": [
+        {
+          "metric_id": "combined_sleeve_nav_usd",
+          "definition": "Consolidated paper NAV across PolyKit v4 and HyperForest CEX/HL",
+          "unit": "currency",
+          "currency": "USD",
+          "period": "SPOT_UTC",
+          "source": "unified_fund_telemetry",
+          "freshness_sla_seconds": 30,
+          "calculation_basis": "polykit_cash + hyperforest_cash",
+          "evidence_state": "ACTUAL_CASH_SETTLED",
+          "confidence": 1.0
+        }
+      ],
+      "data_sources": [
+        { "source_id": "unified_fund_api", "transport": "rest_read_model" }
+      ],
+      "provenance": {
+        "single_source_of_truth_uri": "/api/unified-fund",
+        "freshness_field": "as_of_utc",
+        "trace_propagation": "w3c_traceparent"
+      },
+      "action_contracts": [
+        {
+          "action_id": "read_unified_sleeve",
+          "lifecycle_stage": "READ",
+          "required_permission": "desk.sleeve.read",
+          "tenant_scoped": true,
+          "risk_level": "LOW",
+          "approval_requirement": "NONE",
+          "idempotency_required": false,
+          "concurrency_header": "NONE_READ_ONLY",
+          "rollback_supported": true,
+          "audit_sink": "desk_read_audit_v1"
+        }
+      ],
+      "permission_contracts": {
+        "enforcement_layer": "server_side",
+        "allowed_roles": ["founder_admin", "quant_operator"],
+        "deny_by_default": true
+      },
+      "feature_gates": ["polykit_terminal_v2.1"],
+      "state_machine": {
+        "states": ["IDLE", "LOADING", "READY", "STALE", "ERROR", "DEGRADED"],
+        "initial_state": "LOADING"
+      },
+      "functional_contract": {
+        "existing_contract_ref": "src/desk/paper-recorder/poly-desk-cockpit-data.ts",
+        "lossless_binding": true
+      },
+      "visual_acceptance": {
+        "parity_level": "VISUAL_PARITY",
+        "approved_artifact_locked": true
+      },
+      "behavioral_acceptance": {
+        "wcag_level": "2.2_AA",
+        "inp_budget_ms": 200,
+        "optimistic_ui_forbidden_for": ["FINANCIAL", "SECURITY", "IRREVERSIBLE"]
+      },
+      "independent_review": {
+        "verifier_id": "kongming_v2.1",
+        "status": "PENDING_INDEPENDENT_VERIFICATION",
+        "parity_checks": ["STRUCTURAL", "VISUAL", "FUNCTIONAL", "AUTHORIZATION", "AGENT_SEMANTIC"]
+      }
+    },
+    {
+      "contract_version": "2.1.0",
+      "project_id": "polykit-v4",
+      "design_dna_version": "v2.1.0",
+      "experience_type": "admin_control_plane",
+      "canonical_route": "/app/risk-settings",
+      "section_anchor": "risk-guardrails-and-kill-switch",
+      "archetype_id": "A03",
+      "source_file": "dashboard/src/pages/risk-settings-page.tsx",
+      "approved_artifact_id": "stitch_1136017227565801179_e653a9e7688e40e69bf3f4d9749a2de8",
+      "approved_artifact_sha256": "e653a9e7688e40e69bf3f4d9749a2de83eed56bc98214843a93cfdb5b39069fa",
+      "viewport": "desktop_1440",
+      "theme": "dark",
+      "locale": "vi-EN-dual",
+      "density_profile": {
+        "default_mode": "D3_DENSE",
+        "allowed_user_modes": ["D1_COMFORTABLE", "D2_PROFESSIONAL", "D3_DENSE", "D4_COMMAND"],
+        "touch_fallback_mode": "D1_COMFORTABLE",
+        "min_row_height_px": 32,
+        "min_target_size_px": 28
+      },
+      "typography_roles": {
+        "primary_sans_family": "Inter",
+        "primary_sans_has_tnum": true,
+        "mono_family": "JetBrains Mono",
+        "numeric_table_strategy": "primary_sans_tnum",
+        "vi_line_height_floor": 1.38
+      },
+      "layout_contract": {
+        "shell_id": "polykit-admin-shell-v2.1",
+        "regions": ["nav_rail", "quiescence_topbar", "truth_strip", "trace_waterfall", "approval_inspector"],
+        "mobile_strategy": "triage_approval_cards"
+      },
+      "visual_slots": [
+        { "slot_id": "agent_trace_waterfall", "component": "TraceWaterfall", "density_bound": true },
+        { "slot_id": "veto_approval_queue", "component": "DataTable", "density_bound": true }
+      ],
+      "semantic_entities": [
+        { "entity_type": "RiskVetoAction", "id_prefix": "ACT-", "schema_ref": "#/defs/RiskVeto" }
+      ],
+      "metric_definitions": [
+        {
+          "metric_id": "daily_realized_loss_vs_floor_usd",
+          "definition": "Daily settled realized loss compared against -$50.00 halt floor",
+          "unit": "currency",
+          "currency": "USD",
+          "period": "TODAY_UTC",
+          "source": "STATS_DB.paper_trades_v3",
+          "freshness_sla_seconds": 15,
+          "calculation_basis": "SUM(pnl) WHERE status='closed' AND date=TODAY_UTC",
+          "evidence_state": "ACTUAL_CASH_SETTLED",
+          "confidence": 1.0
+        }
+      ],
+      "data_sources": [
+        { "source_id": "risk_guard_audit_stream", "transport": "rest_and_sse_read_model" }
+      ],
+      "provenance": {
+        "single_source_of_truth_uri": "/api/beta/risk-status",
+        "freshness_field": "as_of_utc",
+        "trace_propagation": "w3c_traceparent"
+      },
+      "action_contracts": [
+        {
+          "action_id": "trigger_qwen_kill_switch",
+          "lifecycle_stage": "APPROVE",
+          "required_permission": "risk.kill_switch.execute",
+          "tenant_scoped": true,
+          "risk_level": "CRITICAL",
+          "approval_requirement": "EXPLICIT_HUMAN_APPROVAL",
+          "idempotency_required": true,
+          "concurrency_header": "If-Match",
+          "rollback_supported": false,
+          "audit_sink": "immutable_risk_audit_log_v1"
+        }
+      ],
+      "permission_contracts": {
+        "enforcement_layer": "server_side",
+        "allowed_roles": ["founder_admin"],
+        "deny_by_default": true
+      },
+      "feature_gates": ["polykit_admin_control_plane_v2.1"],
+      "state_machine": {
+        "states": ["IDLE", "LOADING", "READY", "STALE", "ERROR", "DEGRADED"],
+        "initial_state": "LOADING"
+      },
+      "functional_contract": {
+        "existing_contract_ref": "src/desk/wiring/qwen-drawdown-monitor.ts",
+        "lossless_binding": true
+      },
+      "visual_acceptance": {
+        "parity_level": "VISUAL_PARITY",
+        "approved_artifact_locked": true
+      },
+      "behavioral_acceptance": {
+        "wcag_level": "2.2_AA",
+        "inp_budget_ms": 200,
+        "optimistic_ui_forbidden_for": ["FINANCIAL", "SECURITY", "IRREVERSIBLE"]
+      },
+      "independent_review": {
+        "verifier_id": "kongming_v2.1",
+        "status": "PENDING_INDEPENDENT_VERIFICATION",
+        "parity_checks": ["STRUCTURAL", "VISUAL", "FUNCTIONAL", "AUTHORIZATION", "AGENT_SEMANTIC"]
+      }
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "project_id": "polykit-v4",
+  "stitch_project": "projects/1136017227565801179",
+  "stitch_title": "PolyKit v4 — Bloomberg Terminal Zen V2.1",
+  "design_system": "assets/3235548871028245564",
+  "zen_design_os_version": "2.1.0",
+  "generated_at_utc": "2026-12-11T16:40:00Z",
+  "screens": [
+    {
+      "id": "S01",
+      "title": "PolyKit v4 — Public Verified Track Record & Manifesto",
+      "canonical_route": "/",
+      "secondary_routes": ["/manifesto"],
+      "experience_type": "marketing",
+      "density_mode": "D2_PROFESSIONAL",
+      "stitch_screen": "projects/1136017227565801179/screens/f02aa3be75334876b190cc17d450bd3a",
+      "html_file": "projects/1136017227565801179/files/45fd5e29f1d2464a92c3707aa0a060c3",
+      "screenshot_file": "projects/1136017227565801179/files/8d9850b23a8c4c11a646fee1ed7c63cc",
+      "target_source_file": "dashboard/src/pages/landing.tsx"
+    },
+    {
+      "id": "S02",
+      "title": "PolyKit v4 — S02 Live Quant Desk & CLV Cockpit (/app)",
+      "canonical_route": "/app",
+      "secondary_routes": [],
+      "experience_type": "user_workspace",
+      "archetype_id": "U02",
+      "density_mode": "D2_PROFESSIONAL",
+      "stitch_screen": "projects/1136017227565801179/screens/a60bdaf7b8ca446ab33a24a58ffd84ed",
+      "html_file": "projects/1136017227565801179/files/e492dea29fb34afca075597a9283c8de",
+      "screenshot_file": "projects/1136017227565801179/files/3dd91d085cca447aa3910db86f472888",
+      "target_source_file": "dashboard/src/pages/dashboard-page.tsx"
+    },
+    {
+      "id": "S03",
+      "title": "S03 8-Arm Thompson Bandit & Cross-Venue Scanner",
+      "canonical_route": "/app/strategies",
+      "secondary_routes": ["/app/neg-risk"],
+      "experience_type": "user_workspace",
+      "archetype_id": "U04",
+      "density_mode": "D3_DENSE",
+      "stitch_screen": "projects/1136017227565801179/screens/02f6e885ea514d30b3822d86b86748b0",
+      "html_file": "projects/1136017227565801179/files/3aaf3fb69d8a4566a20700db9417823c",
+      "screenshot_file": "projects/1136017227565801179/files/1a1524e2fbc346e7a7686cd589867a9b",
+      "target_source_file": "dashboard/src/pages/marketplace-page.tsx"
+    },
+    {
+      "id": "S04",
+      "title": "PolyKit v4 — S04 Trade Ledger, Brier & OOS Analytics (/app/reporting)",
+      "canonical_route": "/app/reporting",
+      "secondary_routes": ["/app/backtests"],
+      "experience_type": "user_workspace",
+      "archetype_id": "U03",
+      "density_mode": "D2_PROFESSIONAL",
+      "stitch_screen": "projects/1136017227565801179/screens/4cf2d0b8aae6460cb252d38d81dced7e",
+      "html_file": "projects/1136017227565801179/files/08182cd0192f42498dd63e52a9845e2c",
+      "screenshot_file": "projects/1136017227565801179/files/cd79256d498243958ccc26d06d10bcd6",
+      "target_source_file": "dashboard/src/pages/reporting-page.tsx"
+    },
+    {
+      "id": "S05",
+      "title": "PolyKit v4 — S05 Unified Multi-Fund Sleeve (/app/subscriber/overview)",
+      "canonical_route": "/app/subscriber/overview",
+      "secondary_routes": [],
+      "experience_type": "user_workspace",
+      "archetype_id": "U05",
+      "density_mode": "D2_PROFESSIONAL",
+      "stitch_screen": "projects/1136017227565801179/screens/03e0dadef8c6467eaa213c199702d939",
+      "html_file": "projects/1136017227565801179/files/ed7ee5ced9ec446e8630eff0cd98fb93",
+      "screenshot_file": "projects/1136017227565801179/files/9f5adf357a5d42cd9530e168e30d9102",
+      "target_source_file": "dashboard/src/pages/subscriber-overview.tsx"
+    },
+    {
+      "id": "S06",
+      "title": "PolyKit v4 — S06 Admin Control Plane & Risk Guardrails (/app/risk-settings)",
+      "canonical_route": "/app/risk-settings",
+      "secondary_routes": [],
+      "experience_type": "admin_control_plane",
+      "archetype_id": "A03",
+      "density_mode": "D3_DENSE",
+      "stitch_screen": "projects/1136017227565801179/screens/e653a9e7688e40e69bf3f4d9749a2de8",
+      "html_file": "projects/1136017227565801179/files/3eed56bc98214843a93cfdb5b39069fa",
+      "screenshot_file": "projects/1136017227565801179/files/f0cdec7106a44403aec9c1c7847c5ec2",
+      "target_source_file": "dashboard/src/pages/risk-settings-page.tsx"
+    }
+  ]
+}
