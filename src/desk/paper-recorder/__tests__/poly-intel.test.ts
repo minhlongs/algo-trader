@@ -2,11 +2,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { fetchGdeltNewsVelocity } from '../poly-intel-gdelt';
-import { loadKalshiOpenMarkets, matchKalshiMarket } from '../poly-intel-kalshi';
+import { fetchNewsVelocity } from '../poly-intel-news';
+import { loadKalshiOpenMarkets, matchKalshiMarket, type KalshiMarketLite } from '../poly-intel-kalshi';
 import { alignedGapBps, fetchCrossVenueIntel, formatIntelLine } from '../poly-intel';
 
-describe('poly-intel free Kalshi & GDELT cross-venue layer', () => {
+describe('poly-intel free Kalshi & News RSS cross-venue layer', () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -17,7 +17,7 @@ describe('poly-intel free Kalshi & GDELT cross-venue layer', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('paginates Kalshi via cursor, skips Sports/KXESOCCER, caches, and falls back to stale cache', async () => {
+  it('paginates Kalshi via cursor, skips Sports/KXESOCCER, caches, and enforces numeric strike gate', async () => {
     const now = Date.UTC(2026, 11, 11, 12, 0, 0);
     let calls = 0;
     const page1 = {
@@ -31,7 +31,7 @@ describe('poly-intel free Kalshi & GDELT cross-venue layer', () => {
     const page2 = {
       cursor: '',
       events: [
-        { category: 'Crypto', event_ticker: 'KXBTC', title: 'Bitcoin hit 120k', markets: [{ ticker: 'KXBTC-120K', title: 'by Jan 2027?', yes_bid_dollars: '0.58', yes_ask_dollars: '0.62' }] },
+        { category: 'Crypto', event_ticker: 'KXBTC', title: 'Bitcoin below $55,000.00', markets: [{ ticker: 'KXBTC-55K', title: 'by Jan 1, 2027?', yes_bid_dollars: '0.58', yes_ask_dollars: '0.62' }] },
       ],
     };
     const fetchMock = (async (url: string | URL) => {
@@ -42,7 +42,7 @@ describe('poly-intel free Kalshi & GDELT cross-venue layer', () => {
 
     const first = await loadKalshiOpenMarkets({ fetchImpl: fetchMock, cacheDir: tmpDir, nowMs: now });
     expect(calls).toBe(2);
-    expect(first.map((m) => m.ticker)).toEqual(['KXFED-26DEC', 'KXBTC-120K']);
+    expect(first.map((m) => m.ticker)).toEqual(['KXFED-26DEC', 'KXBTC-55K']);
     expect(first[0].yesMid).toBeCloseTo(0.42, 4);
 
     const cached = await loadKalshiOpenMarkets({ fetchImpl: fetchMock, cacheDir: tmpDir, nowMs: now + 60_000 });
@@ -51,59 +51,50 @@ describe('poly-intel free Kalshi & GDELT cross-venue layer', () => {
 
     const staleFallback = await loadKalshiOpenMarkets({
       cacheDir: tmpDir,
-      nowMs: now + 31 * 60_000,
-      ttlMs: 30 * 60_000,
+      nowMs: now + 61 * 60_000,
+      ttlMs: 60 * 60_000,
       fetchImpl: (async () => {
         throw new Error('network down');
       }) as typeof fetch,
     });
-    expect(staleFallback.map((m) => m.ticker)).toEqual(['KXFED-26DEC', 'KXBTC-120K']);
+    expect(staleFallback.map((m) => m.ticker)).toEqual(['KXFED-26DEC', 'KXBTC-55K']);
 
-    const hit = matchKalshiMarket('Will Federal Reserve cut rate in December 2026?', first, 0.5);
-    expect(hit?.market.ticker).toBe('KXFED-26DEC');
-    expect(matchKalshiMarket('Completely unrelated mars colony question?', first, 0.5)).toBeNull();
+    const btcMarkets: KalshiMarketLite[] = [first[1]];
+    expect(matchKalshiMarket('Will Bitcoin dip to $35,000 in December?', btcMarkets, 0.4)).toBeNull();
+    expect(matchKalshiMarket('Will Bitcoin be below $55,000 by Jan 1, 2027?', btcMarkets, 0.4)?.market.ticker).toBe('KXBTC-55K');
   });
 
-  it('computes GDELT 6h/24h velocity, handles non-JSON safely, and formats YES/NO gaps', async () => {
+  it('computes News 6h/24h velocity with cap flag, handles errors safely, and formats YES/NO gaps', async () => {
     const now = Date.UTC(2026, 11, 11, 12, 0, 0);
-    const gdeltFetch = (async () =>
-      new Response(
-        JSON.stringify({
-          articles: [
-            { title: 'Fed signals cut in December', seendate: '20261211T103000Z', domain: 'reuters.com' },
-            { title: 'Inflation cools further', seendate: '20261211T080000Z', domain: 'ap.org' },
-            { title: 'Yesterday rate outlook', seendate: '20261210T200000Z', domain: 'wsj.com' },
-          ],
-        }),
-        { status: 200 },
-      )) as typeof fetch;
-
-    const vel = await fetchGdeltNewsVelocity('Federal Reserve cut rate', { fetchImpl: gdeltFetch, nowMs: now });
+    const items20 = [
+      { title: 'Fed signals cut in December', pubDate: 'Fri, 11 Dec 2026 10:30:00 GMT', source: 'Reuters' },
+      { title: 'Inflation cools further', pubDate: 'Fri, 11 Dec 2026 08:00:00 GMT', source: 'AP' },
+      { title: 'Yesterday rate outlook', pubDate: 'Thu, 10 Dec 2026 20:00:00 GMT', source: 'WSJ' },
+      ...Array.from({ length: 17 }, (_, i) => ({
+        title: `Headline ${i + 4}`,
+        pubDate: 'Thu, 10 Dec 2026 18:00:00 GMT',
+        source: 'Wire',
+      })),
+    ];
+    const vel = await fetchNewsVelocity('Federal Reserve cut rate', { nowMs: now, newsFn: async () => items20 });
     expect(vel).toEqual({
-      count24h: 3,
+      count24h: 20,
       count6h: 2,
+      capped: true,
       titles: ['Fed signals cut in December', 'Inflation cools further'],
     });
 
-    const bad = await fetchGdeltNewsVelocity('Fed rate', {
-      fetchImpl: (async () => new Response('Rate limit exceeded', { status: 200 })) as typeof fetch,
+    const errVel = await fetchNewsVelocity('Fed rate', {
       nowMs: now,
+      newsFn: async () => { throw new Error('rss error'); },
     });
-    expect(bad).toBeNull();
+    expect(errVel).toBeNull();
 
     const cachePath = path.join(tmpDir, 'kalshi-open-markets.json');
     fs.writeFileSync(
       cachePath,
       JSON.stringify([
-        {
-          ticker: 'KXFED-26DEC',
-          eventTicker: 'KXFED',
-          title: 'Federal Reserve cut rate in December 2026?',
-          yesBid: 0.48,
-          yesAsk: 0.52,
-          yesMid: 0.5,
-          closeTime: null,
-        },
+        { ticker: 'KXFED-26DEC', eventTicker: 'KXFED', title: 'Federal Reserve cut rate in December 2026?', yesBid: 0.48, yesAsk: 0.52, yesMid: 0.5, closeTime: null },
       ]),
       'utf8',
     );
@@ -112,13 +103,11 @@ describe('poly-intel free Kalshi & GDELT cross-venue layer', () => {
     const intel = await fetchCrossVenueIntel('Will Federal Reserve cut rate in December 2026?', {
       cacheDir: tmpDir,
       nowMs: now + 1000,
-      fetchImpl: gdeltFetch,
+      newsFn: async () => items20.slice(0, 3),
     });
     expect(alignedGapBps(intel, 0.45, 'YES')).toBe(500);
     expect(alignedGapBps(intel, 0.45, 'NO')).toBe(-500);
     expect(formatIntelLine(intel, 0.45, 'YES')).toContain('Intel: Kalshi KXFED-26DEC mid=0.500 gap=+500bps');
-
-    const emptyLine = formatIntelLine({ kalshi: null, gdelt: null }, 0.45, 'YES');
-    expect(emptyLine).toBe('Intel: Kalshi=no-match | GDELT=unavailable');
+    expect(formatIntelLine({ kalshi: null, news: null }, 0.45, 'YES')).toBe('Intel: Kalshi=no-match | News=unavailable');
   });
 });

@@ -1378,8 +1378,9 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
 
         const skippedList: string[] = [];
         for (const sig of alpha.signals) {
-          if ((sig.themeCapped && !swapCandidateIds.has(sig.conditionId)) || sig.onCooldown || skipSet.has(sig.conditionId.toLowerCase())) {
-            const reason = sig.themeCapped ? `THEME_CAPPED(${sig.theme})` : 'COOLDOWN';
+          const skipForCap = posture.mode !== 'AN_BINH' && sig.themeCapped && !swapCandidateIds.has(sig.conditionId);
+          if (skipForCap || sig.onCooldown || skipSet.has(sig.conditionId.toLowerCase())) {
+            const reason = skipForCap ? `THEME_CAPPED(${sig.theme})` : 'COOLDOWN/SKIP';
             skippedList.push(`${sig.conditionId} ${sig.question.slice(0, 40)} [${reason}]`);
           }
         }

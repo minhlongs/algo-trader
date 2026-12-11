@@ -1,4 +1,5 @@
-import { fetchGdeltNewsVelocity, type GdeltVelocity } from './poly-intel-gdelt';
+import type { fetchCleanNewsDigest } from './poly-desk-inspector';
+import { fetchNewsVelocity, type NewsVelocity } from './poly-intel-news';
 import {
   loadKalshiOpenMarkets,
   matchKalshiMarket,
@@ -13,7 +14,7 @@ export interface CrossVenueIntel {
     yesMid: number;
     closeTime: string | null;
   } | null;
-  gdelt: GdeltVelocity | null;
+  news: NewsVelocity | null;
 }
 
 export interface FetchIntelOpts {
@@ -23,7 +24,7 @@ export interface FetchIntelOpts {
   ttlMs?: number;
   deadlineMs?: number;
   maxPages?: number;
-  gdeltTimeoutMs?: number;
+  newsFn?: typeof fetchCleanNewsDigest;
   minMatchScore?: number;
 }
 
@@ -31,8 +32,8 @@ export async function fetchCrossVenueIntel(
   question: string,
   opts: FetchIntelOpts = {},
 ): Promise<CrossVenueIntel> {
-  const gdeltQuery = Array.from(tokenizeForMatch(question)).slice(0, 4).join(' ');
-  const [kalshiRes, gdeltRes] = await Promise.allSettled([
+  const newsQuery = Array.from(tokenizeForMatch(question)).slice(0, 4).join(' ');
+  const [kalshiRes, newsRes] = await Promise.allSettled([
     loadKalshiOpenMarkets({
       fetchImpl: opts.fetchImpl,
       cacheDir: opts.cacheDir,
@@ -41,18 +42,14 @@ export async function fetchCrossVenueIntel(
       deadlineMs: opts.deadlineMs,
       maxPages: opts.maxPages,
     }),
-    gdeltQuery
-      ? fetchGdeltNewsVelocity(gdeltQuery, {
-          fetchImpl: opts.fetchImpl,
-          timeoutMs: opts.gdeltTimeoutMs,
-          nowMs: opts.nowMs,
-        })
+    newsQuery
+      ? fetchNewsVelocity(newsQuery, { nowMs: opts.nowMs, newsFn: opts.newsFn })
       : Promise.resolve(null),
   ]);
 
   let kalshi: CrossVenueIntel['kalshi'] = null;
   if (kalshiRes.status === 'fulfilled') {
-    const matched = matchKalshiMarket(question, kalshiRes.value, opts.minMatchScore ?? 0.5);
+    const matched = matchKalshiMarket(question, kalshiRes.value, opts.minMatchScore ?? 0.4);
     if (matched && matched.market.yesMid !== null) {
       kalshi = {
         ticker: matched.market.ticker,
@@ -63,8 +60,8 @@ export async function fetchCrossVenueIntel(
       };
     }
   }
-  const gdelt = gdeltRes.status === 'fulfilled' ? gdeltRes.value : null;
-  return { kalshi, gdelt };
+  const news = newsRes.status === 'fulfilled' ? newsRes.value : null;
+  return { kalshi, news };
 }
 
 export function alignedGapBps(
@@ -87,8 +84,8 @@ export function formatIntelLine(
   const kStr = intel.kalshi
     ? `Kalshi ${intel.kalshi.ticker} mid=${intel.kalshi.yesMid.toFixed(3)} gap=${gapStr}(match=${intel.kalshi.score.toFixed(2)})`
     : 'Kalshi=no-match';
-  const gStr = intel.gdelt
-    ? `GDELT 6h=${intel.gdelt.count6h}/24h=${intel.gdelt.count24h}`
-    : 'GDELT=unavailable';
-  return `Intel: ${kStr} | ${gStr}`.slice(0, 300);
+  const nStr = intel.news
+    ? `News 6h=${intel.news.count6h}/24h=${intel.news.count24h}${intel.news.capped ? '+' : ''}`
+    : 'News=unavailable';
+  return `Intel: ${kStr} | ${nStr}`.slice(0, 300);
 }

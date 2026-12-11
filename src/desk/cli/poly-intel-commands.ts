@@ -10,7 +10,7 @@ function writeErr(msg: string): void {
 export function registerPolyIntelCommands(ledgerCmd: Command): void {
   ledgerCmd
     .command('intel')
-    .description('Fetch free cross-venue Kalshi price gap and GDELT news velocity intel')
+    .description('Fetch free cross-venue Kalshi price gap and news velocity intel')
     .requiredOption('--market <conditionId>', 'Polymarket condition ID')
     .option('--side <YES|NO>', 'Target side for aligned gap calculation', 'YES')
     .option('--json', 'Emit JSON output')

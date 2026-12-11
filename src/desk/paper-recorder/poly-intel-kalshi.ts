@@ -53,9 +53,9 @@ function readStaleCache(cachePath: string): { markets: KalshiMarketLite[]; mtime
 
 export async function loadKalshiOpenMarkets(opts: LoadKalshiOpts = {}): Promise<KalshiMarketLite[]> {
   const nowMs = opts.nowMs ?? Date.now();
-  const ttlMs = opts.ttlMs ?? 30 * 60_000;
-  const maxPages = opts.maxPages ?? 8;
-  const deadlineAt = Date.now() + (opts.deadlineMs ?? 20_000);
+  const ttlMs = opts.ttlMs ?? 60 * 60_000;
+  const maxPages = opts.maxPages ?? 15;
+  const deadlineAt = Date.now() + (opts.deadlineMs ?? 30_000);
   const cacheDir = opts.cacheDir || process.env.POLYKIT_STATE_DIR || path.join(os.tmpdir(), 'polykit-intel');
   const cachePath = path.join(cacheDir, 'kalshi-open-markets.json');
 
@@ -161,8 +161,11 @@ export async function loadKalshiOpenMarkets(opts: LoadKalshiOpts = {}): Promise<
 }
 
 export function tokenizeForMatch(text: string): Set<string> {
-  const words = text
-    .toLowerCase()
+  const normalized = text
+    .replace(/(\d),(?=\d{3}\b)/g, '$1')
+    .replace(/(\d)\.0+\b/g, '$1')
+    .toLowerCase();
+  const words = normalized
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => (w.length >= 3 || /^\d+$/.test(w)) && !STOPWORDS.has(w));
@@ -172,19 +175,18 @@ export function tokenizeForMatch(text: string): Set<string> {
 export function matchKalshiMarket(
   question: string,
   markets: KalshiMarketLite[],
-  minScore = 0.5,
+  minScore = 0.4,
 ): { market: KalshiMarketLite; score: number } | null {
   const qSet = tokenizeForMatch(question);
   if (qSet.size === 0) return null;
+  const qNums = Array.from(qSet).filter((t) => /^\d+$/.test(t));
   let best: { market: KalshiMarketLite; score: number } | null = null;
   for (const m of markets) {
     if (typeof m?.yesMid !== 'number' || typeof m?.title !== 'string') continue;
     const mSet = tokenizeForMatch(m.title);
-    if (mSet.size === 0) continue;
+    if (mSet.size === 0 || qNums.some((n) => !mSet.has(n))) continue;
     let inter = 0;
-    for (const tok of qSet) {
-      if (mSet.has(tok)) inter += 1;
-    }
+    for (const tok of qSet) if (mSet.has(tok)) inter += 1;
     const union = qSet.size + mSet.size - inter;
     if (union === 0) continue;
     const score = inter / union;
