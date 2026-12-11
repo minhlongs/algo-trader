@@ -313,8 +313,8 @@ test('never-idle evergreen queue surfaces ALPHA-06..08 and cascades through TEST
     fs.writeFileSync(path.join(prDir, 'alpha-types.ts'), 'export interface Foo { a: number; }\n');
     assert.deepEqual(discoverEvergreenMissions(tmpDir), []);
 
-    // 1. Untested runtime module triggers EVERGREEN-TEST-*, and sibling substring import must NOT mask it
-    fs.writeFileSync(path.join(prDir, 'alpha-sample.ts'), 'export const x = 1;\n');
+    // 1. Untested runtime module (even with https:// URL literal) triggers EVERGREEN-TEST-*, and sibling substring import must NOT mask it
+    fs.writeFileSync(path.join(prDir, 'alpha-sample.ts'), "const API = 'https://clob.polymarket.com';\nexport const x = API.length;\n");
     fs.writeFileSync(path.join(testsDir, 'alpha-sample-extra.test.ts'), "import '../alpha-sample-extra';\n");
     const m1 = discoverEvergreenMissions(tmpDir);
     assert.equal(m1.length, 1);
