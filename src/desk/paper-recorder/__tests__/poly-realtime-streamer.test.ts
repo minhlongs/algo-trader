@@ -7,11 +7,13 @@ import {
   armMarketFairValue,
   attemptLiveOrderbookEntry,
   computeCryptoBarrierProbYes,
+  MAX_PLAUSIBLE_RAW_EDGE,
   parseCryptoBarrierSpec,
   parseWsPayload,
   PolyRealtimeStreamer,
   readPolySessionHandoff,
   runRealtimeWatchSensor,
+  validateThesisSideConsistency,
   writePolySessionHandoff,
   type BatchBooksFetcher,
 } from '../poly-realtime-streamer';
@@ -540,5 +542,162 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     );
     expect(afterDeep.recommendedNextMode).toBe('watch');
     expect(readPolySessionHandoff(handoffFile, t0 + 180_000).skipMarkets['0xskip1']).toBeDefined();
+  });
+
+  // ── PM-01 replay: thesis/side probability inversion guard ─────────────────────
+  //
+  // Trade paper-1796952108495-44hzt (closed, side=YES, entry=0.1916, est_prob=0.82,
+  // pnl=-17.64, clv=-596bps): Qwen estimated P(hold)=0.82 (i.e. P(NO)=0.82) but the
+  // pipeline passed it as pYes=0.82 on a 0.19-YES market. attemptLiveOrderbookEntry
+  // computed yEdge = 0.82 - 0.19 = +63% and bought YES at 0.19 → CLV -596bps.
+  //
+  // The fix adds two guards:
+  //   1. MAX_PLAUSIBLE_RAW_EDGE (0.35) cap on netEdge — rejects +63% raw edge.
+  //   2. validateThesisSideConsistency — rejects when thesis says "edge on NO side"
+  //      but pYes >= 0.75 against a low YES ask.
+
+  it('rejects thesis/side inversion via MAX_PLAUSIBLE_RAW_EDGE guard (PM-01 44hzt replay)', async () => {
+    store.seedStrategies([{ name: 'overreaction-fade', ruleDirective: 'Fade spikes' }], t0);
+
+    // Mock CLOB books: YES ask at 0.19 (the exact 44hzt entry price)
+    const mockBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<string, { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }>();
+      for (const id of ids) {
+        if (id === 'tok-boe-y') {
+          m.set(id, { bids: [{ price: '0.18', size: '500' }], asks: [{ price: '0.19', size: '500' }] });
+        } else {
+          m.set(id, { bids: [{ price: '0.80', size: '500' }], asks: [{ price: '0.81', size: '500' }] });
+        }
+      }
+      return m;
+    };
+
+    // pYes=0.82 is Qwen's P(NO/hold) mislabelled — thesis explicitly says "edge on NO side"
+    const outcome = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xboe44hzt',
+        question: 'Will Bank of England hold rates in Dec 2026?',
+        description: 'Official BoE MPC decision release.',
+        endDateIso: new Date(t0 + 72 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-boe-y',
+        noTokenId: 'tok-boe-n',
+        pYes: 0.82,
+        confidence: 0.78,
+        strategyArm: 'overreaction-fade',
+        thesis: '[qwen-initial-or-ttl-refresh] BoE historically holds rates ~80-85% of meetings; edge on NO side at 0.19 YES',
+        triggerSource: 'ws-fair-sniper',
+      },
+      { now: t0, batchBooksFetcher: mockBooks, minConfidence: 0.6 },
+    );
+
+    expect(outcome.entered).toBe(false);
+    if (!outcome.entered) {
+      // Must be rejected by either the raw-edge cap or the thesis inversion guard
+      expect(
+        outcome.reason.includes('plausible cap') || outcome.reason.includes('inversion'),
+      ).toBe(true);
+    }
+    // No trade recorded
+    expect(store.list({ status: 'open' })).toHaveLength(0);
+  });
+
+  it('validateThesisSideConsistency detects 44hzt inversion pattern and passes clean theses', () => {
+    // Inversion: thesis says "edge on NO side", pYes=0.82, YES ask=0.19
+    expect(
+      validateThesisSideConsistency(
+        'BoE historically holds rates; edge on NO side at 0.19 YES',
+        0.82,
+        0.19,
+      ),
+    ).not.toBeNull();
+
+    // Clean: thesis says "edge on YES side", pYes=0.62, YES ask=0.50
+    expect(
+      validateThesisSideConsistency('MPC split holds at 6-3; edge on YES side', 0.62, 0.50),
+    ).toBeNull();
+
+    // Clean: thesis says "hold" but pYes is low (0.30) — not an inversion
+    expect(
+      validateThesisSideConsistency('Market expects a hold; edge on NO side', 0.30, 0.19),
+    ).toBeNull();
+
+    // Clean: thesis says "edge on NO side" but YES ask is high (0.70) — not an inversion
+    expect(
+      validateThesisSideConsistency('Edge on NO side', 0.82, 0.70),
+    ).toBeNull();
+
+    // Clean: no NO-side claim in thesis
+    expect(
+      validateThesisSideConsistency('Strong catalyst for YES', 0.82, 0.19),
+    ).toBeNull();
+  });
+
+  it('MAX_PLAUSIBLE_RAW_EDGE is 0.35 and rejects 44hzt-style +63% raw edge', () => {
+    expect(MAX_PLAUSIBLE_RAW_EDGE).toBe(0.35);
+    // 44hzt: pWin=0.82, entryPrice=0.19 → rawEdge=0.63 > 0.35
+    const rawEdge44hzt = 0.82 - 0.19;
+    expect(rawEdge44hzt).toBeGreaterThan(MAX_PLAUSIBLE_RAW_EDGE);
+    // Clean edge: pWin=0.62, entryPrice=0.50 → rawEdge=0.12 < 0.35
+    expect(0.62 - 0.50).toBeLessThan(MAX_PLAUSIBLE_RAW_EDGE);
+  });
+
+  it('armMarketFairValue rejects thesis/side inversion before arming WS sniper', async () => {
+    // armMarketFairValue should throw when thesis says "edge on NO side" but pYes=0.82
+    // against a low YES ask (the 44hzt pattern)
+    await expect(
+      armMarketFairValue(store, {
+        conditionId: '0xboe-inversion',
+        pYes: 0.82,
+        confidence: 0.78,
+        strategyArm: 'overreaction-fade',
+        thesis: 'BoE historically holds rates; edge on NO side at 0.19 YES',
+        ttlMin: 30,
+        now: t0,
+        clobMarketFetcher: async () => ({
+          condition_id: '0xboe-inversion',
+          question: 'Will Bank of England hold rates in Dec 2026?',
+          tokens: [
+            { token_id: 'tok-boe-y', outcome: 'Yes' },
+            { token_id: 'tok-boe-n', outcome: 'No' },
+          ],
+        }),
+        inspectFn: async () => ({
+          conditionId: '0xboe-inversion',
+          question: 'Will Bank of England hold rates in Dec 2026?',
+          description: 'Official BoE MPC decision release.',
+          endDateIso: new Date(t0 + 72 * 3_600_000).toISOString(),
+          hoursToExpiry: 72,
+          category: 'other',
+          theme: 'central-banks',
+          targetSizeUsd: 25,
+          yes: {
+            bestBid: 0.18,
+            bestAsk: 0.19,
+            vwapPrice: 0.19,
+            filledUsd: 25,
+            filledShares: 131.6,
+            unfilledUsd: 0,
+            sufficientDepth: true,
+            slippageBps: 0,
+            takerFeeRate: 0,
+          },
+          no: {
+            bestBid: 0.80,
+            bestAsk: 0.81,
+            vwapPrice: 0.81,
+            filledUsd: 25,
+            filledShares: 30.9,
+            unfilledUsd: 0,
+            sufficientDepth: true,
+            slippageBps: 0,
+            takerFeeRate: 0,
+          },
+          umaFlags: [],
+          recommendedSide: 'NO',
+          recommendedSizeUsd: 25,
+        }),
+      }),
+    ).rejects.toThrow(/inversion|plausible cap/);
   });
 });

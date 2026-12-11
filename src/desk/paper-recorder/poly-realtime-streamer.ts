@@ -563,6 +563,46 @@ function armMinEdgeFloor(strategyArm: string, baseMinEdge: number): number {
 }
 
 /**
+ * Upper bound on plausible raw probability edge (pWin - entryPrice) for a single entry.
+ * Anything above this is almost certainly a thesis/probability-side inversion (e.g. Qwen
+ * returns P(NO)=0.82 but the pipeline feeds it as pYes=0.82 on a 0.19-YES market, producing
+ * a spurious +63% "edge" on the wrong side). Reject such entries instead of buying the
+ * inverted thesis.
+ */
+export const MAX_PLAUSIBLE_RAW_EDGE = 0.35;
+
+/**
+ * Detect thesis/side probability inversions. Returns a rejection reason when the thesis
+ * text explicitly claims edge on the NO/hold side but the caller has passed a high pYes
+ * against a low-priced YES market (the exact `44hzt` BoE inversion pattern).
+ *
+ * Heuristic (zero LLM, deterministic):
+ *   - thesis contains "edge on NO" / "hold" / "NO side" / "edge is on NO"
+ *   - AND pYes >= 0.75 (Qwen's P(NO/hold) mislabelled as pYes)
+ *   - AND the live YES ask is <= 0.30 (market agrees thesis is on NO side)
+ *
+ * Returns null when the thesis is consistent with pYes.
+ */
+export function validateThesisSideConsistency(
+  thesis: string,
+  pYes: number,
+  yesAskPrice: number | null,
+): string | null {
+  const t = thesis.toLowerCase();
+  const claimsNoSide =
+    /\bedge\s+on\s+no\b/.test(t) ||
+    /\bedge\s+is\s+on\s+no\b/.test(t) ||
+    /\bno\s+side\b/.test(t) ||
+    /\b(edge|value)\s+on\s+the\s+no\b/.test(t);
+  if (!claimsNoSide) return null;
+  if (pYes < 0.75) return null;
+  if (yesAskPrice !== null && yesAskPrice > 0.30) return null;
+  return `thesis claims edge on NO side but pYes=${pYes.toFixed(2)} with YES ask=${
+    yesAskPrice === null ? 'n/a' : yesAskPrice.toFixed(2)
+  } (prob/side inversion)`;
+}
+
+/**
  * Atomic L2 Orderbook-Verified Entry Gate for paper execution.
  * Walks real CLOB asks (`computeOrderbookVwap`), charges dynamic taker fee,
  * scales sizing by Bandit `kelly_multiplier`, routes PRUNED arms to `shadow` ($25),
@@ -723,6 +763,24 @@ export async function attemptLiveOrderbookEntry(
       entered: false,
       reason: `netEdge ${(netEdge * 100).toFixed(2)}% < ${(requiredEdge * 100).toFixed(2)}%`,
     };
+  }
+
+  // PM-01 guard: reject implausible raw edges (>35%) — almost always a thesis/probability
+  // side inversion (e.g. Qwen P(NO)=0.82 mislabelled as pYes=0.82 on a 0.19-YES market).
+  if (netEdge > MAX_PLAUSIBLE_RAW_EDGE) {
+    return {
+      entered: false,
+      reason: `rawEdge ${(netEdge * 100).toFixed(1)}% > ${(MAX_PLAUSIBLE_RAW_EDGE * 100).toFixed(0)}% plausible cap (prob/side inversion suspected)`,
+    };
+  }
+
+  // PM-01 guard: thesis explicitly claims edge on NO side but pYes is high against a low
+  // YES ask — the exact `44hzt` BoE inversion pattern. Reject before recording.
+  const rawYesAsk = side === 'YES' ? finalVwap.effectiveCostWithFee : yesBook?.asks?.[0]?.price;
+  const yesAskForGuard = rawYesAsk !== undefined && rawYesAsk !== null ? Number(rawYesAsk) : null;
+  const thesisInversion = validateThesisSideConsistency(candidate.thesis, candidate.pYes, yesAskForGuard);
+  if (thesisInversion) {
+    return { entered: false, reason: thesisInversion };
   }
 
   const prefix = mode === 'shadow' ? `[SHADOW] ` : '';
@@ -2345,6 +2403,22 @@ export async function armMarketFairValue(
     report.yes.bestBid !== null && report.yes.bestAsk !== null
       ? round4((report.yes.bestBid + report.yes.bestAsk) / 2)
       : report.yes.bestAsk ?? report.yes.bestBid ?? 0.5;
+
+  // PM-01 guard: reject thesis/side probability inversions before arming the WS sniper.
+  const yesAskForGuard = report.yes.bestAsk ?? null;
+  const inversion = validateThesisSideConsistency(thesis, input.pYes, yesAskForGuard);
+  if (inversion) {
+    throw new Error(`set-fair-value rejected: ${inversion}`);
+  }
+  // PM-01 guard: reject implausible raw edge between pYes and live YES ask (>35%).
+  if (yesAskForGuard !== null) {
+    const rawEdge = input.pYes - yesAskForGuard;
+    if (rawEdge > MAX_PLAUSIBLE_RAW_EDGE) {
+      throw new Error(
+        `set-fair-value rejected: rawEdge ${(rawEdge * 100).toFixed(1)}% > ${(MAX_PLAUSIBLE_RAW_EDGE * 100).toFixed(0)}% plausible cap (prob/side inversion suspected)`,
+      );
+    }
+  }
 
   const row: FairValueRow = {
     condition_id: conditionId,

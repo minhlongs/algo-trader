@@ -32,9 +32,11 @@ import {
 } from '../paper-recorder/strategy-tournament';
 import {
   armMarketFairValue,
+  MAX_PLAUSIBLE_RAW_EDGE,
   PolyRealtimeStreamer,
   readPolySessionHandoff,
   runRealtimeWatchSensor,
+  validateThesisSideConsistency,
   writePolySessionHandoff,
   type PolyRunMode,
 } from '../paper-recorder/poly-realtime-streamer';
@@ -141,6 +143,24 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         slippageBps = parseFloat(opts.slippageBps);
         if (!Number.isFinite(slippageBps) || slippageBps < 0) {
           fail(`--slippage-bps must be non-negative (got "${opts.slippageBps}")`);
+        }
+      }
+
+      // PM-01 guard: reject thesis/side probability inversions and implausible raw edges
+      // before recording. The `44hzt` BoE trade was a YES buy at 0.19 with pYes=0.82
+      // (Qwen's P(NO/hold) mislabelled) — rawEdge +63% on the wrong side.
+      if (estProb !== null && opts.thesis) {
+        const yesAsk = side === 'YES' ? entryPrice : 1 - entryPrice;
+        const inversion = validateThesisSideConsistency(opts.thesis, estProb, yesAsk);
+        if (inversion) {
+          fail(`add rejected: ${inversion}`);
+        }
+        const pWin = side === 'YES' ? estProb : 1 - estProb;
+        const rawEdge = pWin - entryPrice;
+        if (rawEdge > MAX_PLAUSIBLE_RAW_EDGE) {
+          fail(
+            `add rejected: rawEdge ${(rawEdge * 100).toFixed(1)}% > ${(MAX_PLAUSIBLE_RAW_EDGE * 100).toFixed(0)}% plausible cap (prob/side inversion suspected)`,
+          );
         }
       }
 
