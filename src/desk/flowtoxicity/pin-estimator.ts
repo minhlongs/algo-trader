@@ -69,7 +69,6 @@ export class PinEstimator {
       // E-step: compute posterior regime probabilities
       const posteriors = data.map((d) => PinLikelihood.calculatePosteriorRegimes(d, params));
 
-      let sumNoEvent = 0;
       let sumBadNews = 0;
       let sumGoodNews = 0;
       let sumB = 0;
@@ -78,7 +77,6 @@ export class PinEstimator {
       for (let i = 0; i < n; i++) {
         const p = posteriors[i]!;
         const d = data[i]!;
-        sumNoEvent += p.probNoEvent;
         sumBadNews += p.probBadNews;
         sumGoodNews += p.probGoodNews;
         sumB += d.buys;
