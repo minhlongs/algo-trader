@@ -158,6 +158,22 @@ export const SHORT_HORIZON_BARRIER_HOURS = 24;
 export const SHORT_HORIZON_BARRIER_EDGE_HAIRCUT = 0.5;
 
 /**
+ * PM-05 guard: early-warning CLV threshold that triggers a P1 brain re-audit
+ * BEFORE the position reaches the hard -1000 bps stop-reaudit threshold.
+ *
+ * Trade `paper-1796931936729-pgekv` (YES @ 0.65, exit 0.588 = -500 bps CLV,
+ * pnl -$4.77) fell into a blind spot: the real-time WS path only reacted at
+ * `clvBps <= -1000`, and the 10-min tournament tick needs -1200 bps absolute
+ * or -25% relative drawdown. A -500 bps move (~9.5% relative decline on 0.65)
+ * triggered nothing — the trade was only closed manually via CLI after the loss
+ * had already accumulated. This intermediate guard enqueues a P1 re-audit at
+ * -500 bps so the Qwen brain can evaluate thesis integrity before losses deepen.
+ * P1 (vs P0 for hard-stop) ensures the early-warning yields to a later hard-stop
+ * re-audit when CLV crosses -1000, via the existing queue dedupe/upgrade logic.
+ */
+export const EARLY_WARNING_CLV_BPS = -500;
+
+/**
  * Resolve remaining hours-to-expiry for an entry candidate from `endDateIso`.
  * Returns null when the date is missing/unparseable (guard stays inactive).
  */
@@ -1583,6 +1599,7 @@ export class PolyRealtimeStreamer {
           this.executeVerifiedEarlyExit(trade, tm, liqPrice >= 0.95 ? 'auto-tp-95c' : 'ws-take-profit', now),
         );
       } else if (clvBps <= -1000) {
+        // Hard stop-reaudit: position deeply adverse, P0 brain re-audit
         this.onWatchEvent?.({
           trigger: 'ADVERSE_OPEN_POSITION',
           reason: `open trade ${trade.id} clv=${clvBps}bps`,
@@ -1607,6 +1624,41 @@ export class PolyRealtimeStreamer {
             conditionId: tm.conditionId,
             priority: 0,
             reason: `stop-reaudit clv=${clvBps}bps`,
+            queuedAt: now,
+            tradeId: trade.id,
+          });
+        }
+      } else if (clvBps <= EARLY_WARNING_CLV_BPS) {
+        // PM-05 early-warning: position moderately adverse (e.g. -500 bps on
+        // a 0.65 entry ≈ 9.5% relative decline). Enqueue a P1 brain re-audit so
+        // the Qwen brain evaluates thesis integrity before losses deepen to the
+        // hard -1000 bps threshold. Uses a separate cooldown key to avoid
+        // blocking the hard-stop re-audit when CLV crosses -1000 later.
+        this.onWatchEvent?.({
+          trigger: 'ADVERSE_OPEN_POSITION',
+          reason: `early-warning trade ${trade.id} clv=${clvBps}bps`,
+          conditionId: tm.conditionId,
+          adverse: {
+            tradeId: trade.id,
+            conditionId: tm.conditionId,
+            mode: trade.mode === 'shadow' ? 'shadow' : 'active',
+            strategy: trade.strategy,
+            side: trade.side,
+            entryPrice: trade.entry_price,
+            liqPrice,
+            mtmPnl,
+            clvBps,
+            question: tm.question,
+          },
+        });
+        const earlyKey = `${trade.id}:early`;
+        const lastEarlyAudit = this.reauditCooldown.get(earlyKey) ?? 0;
+        if (now - lastEarlyAudit > 10 * 60_000) {
+          this.reauditCooldown.set(earlyKey, now);
+          this.enqueueBrainTask({
+            conditionId: tm.conditionId,
+            priority: 1,
+            reason: `early-warning-reaudit clv=${clvBps}bps`,
             queuedAt: now,
             tradeId: trade.id,
           });
