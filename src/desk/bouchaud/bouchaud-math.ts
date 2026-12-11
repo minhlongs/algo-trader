@@ -1,4 +1,4 @@
-import { ResponsePoint, EfficiencyRegime } from './bouchaud-types';
+import { EfficiencyRegime } from './bouchaud-types';
 
 export class BouchaudMath {
   public static signAutocorrelation(lag: number, gamma: number, c0 = 1.0): number {
@@ -53,7 +53,6 @@ export class BouchaudMath {
   ): number[] {
     const n = orderSigns.length;
     const prices: number[] = new Array(n).fill(0.0);
-    let currentShift = 0.0;
 
     for (let i = 0; i < n; i++) {
       let impactAtI = 0.0;

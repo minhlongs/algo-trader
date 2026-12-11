@@ -2,7 +2,6 @@ import {
   PolymarketStatArbConfig,
   MarketMakingQuote,
   CexTick,
-  ToxicFlowAnalysis,
   OrderSide,
 } from './polymarket-statarb-types';
 import {
@@ -105,7 +104,7 @@ export class PolymarketStatArbEngine {
     };
   }
 
-  public evaluateToxicCancel(quote: MarketMakingQuote): {
+  public evaluateToxicCancel(_quote: MarketMakingQuote): {
     shouldCancel: boolean;
     cancelSide: OrderSide | 'ALL' | null;
     reason?: string;
