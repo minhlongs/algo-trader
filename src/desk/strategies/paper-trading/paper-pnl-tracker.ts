@@ -34,7 +34,6 @@ export class PaperPnlTracker {
   getSummary(): PnlSummary {
     const trades = this.executor.getTradeHistory();
     const { balance, equity } = this.executor.getPnlSummary();
-    const now = Date.now();
     return {
       daily: computePeriods(trades, 'day', 30, balance, equity),
       weekly: computePeriods(trades, 'week', 12, balance, equity),
