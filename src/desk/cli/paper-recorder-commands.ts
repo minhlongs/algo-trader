@@ -27,6 +27,8 @@ import { runWesternAlphaScan } from '../paper-recorder/poly-western-alpha';
 import { alignedGapBps, fetchCrossVenueIntel, formatIntelLine } from '../paper-recorder/poly-intel';
 import { registerPolyDevilCommands } from './poly-devil-commands';
 import { registerPolyIntelCommands } from './poly-intel-commands';
+import { registerPolyProofCommands } from './poly-proof-commands';
+import { registerPolyWeatherCommands } from './poly-weather-commands';
 import {
   closeTradeEarlyLive,
   evaluateStrategyTournament,
@@ -1772,4 +1774,6 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
 
   registerPolyDevilCommands(ledgerCmd);
   registerPolyIntelCommands(ledgerCmd);
+  registerPolyProofCommands(ledgerCmd);
+  registerPolyWeatherCommands(ledgerCmd);
 }

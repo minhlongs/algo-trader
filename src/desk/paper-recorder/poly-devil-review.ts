@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fetchCleanNewsDigest, inspectMarketLive, type MarketInspectionReport } from './poly-desk-inspector';
+import { evaluateLongshotCalibrationGuard, formatLongshotCalibrationLine } from './poly-longshot-guard';
 import { SqlitePaperStore } from './sqlite-paper-store';
 
 export type DevilArm = 'subagent' | 'inline';
@@ -43,7 +44,7 @@ export interface RunDevilReviewOpts {
 export interface RunDevilReviewResult { row: DevilReviewRow; evidenceChars: number; }
 
 export const DEVIL_SYSTEM_PROMPT =
-  'Adversarial Polymarket Devil Advocate (isolated context). Challenge the YES/NO thesis using ONLY the supplied live orderbook, tape, UMA, and news facts. Flag resolving traps, opposing OBI/tape, thin liquidity, or contradictory news. Reply with ONE JSON object ONLY: {"verdict":"PROCEED"|"CAUTION"|"KILL","adjPYes":<0.01..0.99>,"reason":"<=140 chars"}.';
+  'Adversarial Polymarket Devil Advocate (isolated context). Weigh Bull vs Bear cases using ONLY the supplied live orderbook, tape, UMA, calibration guard, and news facts. Flag resolving traps, retail YES longshot bias (<0.25), opposing OBI/tape, thin liquidity, or contradictory news. Reply with ONE JSON object ONLY: {"verdict":"PROCEED"|"CAUTION"|"KILL","adjPYes":<0.01..0.99>,"reason":"<=140 chars"}.';
 
 export function ensureDevilTable(db: DatabaseSync): void {
   db.exec(`
@@ -80,12 +81,28 @@ export function buildDevilEvidence(
     news.length > 0
       ? news.slice(0, 4).map((n, i) => `${i + 1}. [${n.source.slice(0, 24)}] ${n.title.replace(/\s+/g, ' ').slice(0, 120)}`).join('\n')
       : 'none';
+  const sideBook = side === 'YES' ? report.yes : report.no;
+  const entryPx = sideBook.effectiveCostWithFee ?? sideBook.vwapPrice ?? sideBook.bestAsk;
+  const cleanPrior = clampProb(priorProbYes);
+  const winProb = side === 'YES' ? cleanPrior : 1 - cleanPrior;
+  const calibLine =
+    entryPx !== null && entryPx !== undefined && entryPx > 0 && entryPx < 1
+      ? formatLongshotCalibrationLine(
+          evaluateLongshotCalibrationGuard({
+            side,
+            entryPrice: entryPx,
+            rawNetEdge: winProb - entryPx,
+            executionStyle: 'TAKER',
+          }),
+        )
+      : 'Calibration: entry-price-unavailable';
   return [
     `Market: ${report.conditionId} | hrs=${report.hoursToExpiry ?? 'na'}`,
     `Question: ${report.question.replace(/\s+/g, ' ').trim().slice(0, 180)}`,
-    `Proposed: ${side} | priorPYes=${clampProb(priorProbYes).toFixed(4)} | size=$${report.targetSizeUsd.toFixed(2)}`,
+    `Proposed: ${side} | priorPYes=${cleanPrior.toFixed(4)} | size=$${report.targetSizeUsd.toFixed(2)}`,
     `YES: ask=${fmt(report.yes.bestAsk)} vwap=${fmt(report.yes.vwapPrice)} d4c=$${report.yes.depthWithin4cUsd.toFixed(0)} obi=${fmt(report.yes.obi4c, 2)} micro=${fmt(report.yes.microLeadBps, 0)}bps`,
     `NO : ask=${fmt(report.no.bestAsk)} vwap=${fmt(report.no.vwapPrice)} d4c=$${report.no.depthWithin4cUsd.toFixed(0)} obi=${fmt(report.no.obi4c, 2)} micro=${fmt(report.no.microLeadBps, 0)}bps`,
+    calibLine,
     `UMA: ${report.uma.riskLevel} flags=${flags} | Tape: ${tape}`,
     `News:\n${headlines}`,
   ].join('\n').slice(0, 2000);

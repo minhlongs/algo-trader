@@ -68,7 +68,10 @@
     "poly:governance": "node --import tsx scripts/poly-governance-audit.ts",
     "poly:sidecars": "node --import tsx scripts/poly-sidecars.ts",
     "test:load:smoke": "k6 run -e TARGET_RPS=50 -e DURATION=30s tests/load/api-gateway-load-test.js",
-    "polykit:metal": "node scripts/polykit-metal/polykit-metal.mjs"
+    "polykit:metal": "node scripts/polykit-metal/polykit-metal.mjs",
+    "verify:handover": "node --import tsx scripts/verify-client-handover.ts",
+    "poly:proof": "node --import tsx scripts/poly-profit-proof.ts",
+    "poly:weather": "node --import tsx src/desk/cli/cashclaw-cli.ts paper-ledger weather"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.17",
