@@ -34,7 +34,7 @@ export class StrategyRouter {
   async executeStrategy(
     strategyId: string,
     marketData: Record<string, unknown>,
-    options?: { timeoutMs?: number }
+    _options?: { timeoutMs?: number }
   ): Promise<{
     success: boolean;
     signal?: 'BUY' | 'SELL' | 'HOLD';

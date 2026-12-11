@@ -18,7 +18,6 @@ export class VarianceGammaCharFn {
   public static calculateMoments(params: VgModelParameters, t: number): VgMomentsResult {
     const { sigma, nu, theta } = params;
     const variance = (sigma * sigma + nu * theta * theta) * t;
-    const stdDev = Math.sqrt(Math.max(1e-12, variance));
 
     const numSkew = (2.0 * Math.pow(theta, 3) * Math.pow(nu, 2) + 3.0 * sigma * sigma * theta * nu) * t;
     const skewness = numSkew / (Math.pow(variance, 1.5) || 1.0);

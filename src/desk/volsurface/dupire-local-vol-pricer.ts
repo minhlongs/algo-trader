@@ -23,7 +23,6 @@ export class DupireLocalVolPricer {
       throw new Error('Far slice expiry must be strictly greater than near slice expiry');
     }
 
-    const midExpiry = 0.5 * (nearSlice.expiryYears + farSlice.expiryYears);
     const midFwd = 0.5 * (nearSlice.forward + farSlice.forward);
     const k = Math.log(strike / midFwd);
 
