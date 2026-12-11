@@ -187,7 +187,20 @@ describe('Weather oracle modularization (EVERGREEN-MOD-POLY-WEATHER-ORACLE)', ()
           question: 'Will the highest temperature in NYC be 5°C or below?',
           groupItemTitle: '5°C or below',
           outcomes: ['Yes', 'No'],
-          outcomePrices: '[0.05, 0.95]',
+          // YES at 0.99 -> NO entry price 0.01 (<= 0.015) trips the extreme-settled guard;
+          // only the DETERMINISTIC_METAR_FLOOR >=200bps bypass keeps this signal alive.
+          outcomePrices: '[0.99, 0.01]',
+          liquidity: 5000,
+          volume24hr: 12000,
+        },
+        {
+          conditionId: '0xcond2',
+          question: 'Will the highest temperature in NYC be 15°C or higher?',
+          groupItemTitle: '15°C or higher',
+          outcomes: ['Yes', 'No'],
+          // ENSEMBLE_CDF path (no METAR floor) with NO entry 0.005 -> extreme-settled
+          // guard drops this signal because the floor bypass does not apply.
+          outcomePrices: '[0.995, 0.005]',
           liquidity: 5000,
           volume24hr: 12000,
         },
@@ -227,9 +240,11 @@ describe('Weather oracle modularization (EVERGREEN-MOD-POLY-WEATHER-ORACLE)', ()
     expect(metarFetcher).toHaveBeenCalledWith(['KJFK']);
     expect(report.eventsScanned).toBe(1);
     expect(report.stationsMatched).toBe(1);
-    // obsMax=12 > bucket upper=5 -> deterministic METAR floor; NO side at 0.95 entry
-    // is kept because DETERMINISTIC_METAR_FLOOR edge (>=200bps) bypasses the extreme-settled guard
+    // obsMax=12 > bucket upper=5 -> deterministic METAR floor on cond1. Its NO entry
+    // (0.01) is extreme-settled, kept ONLY via the floor >=200bps bypass; cond2's NO
+    // entry (0.005) on the ENSEMBLE_CDF path is dropped by the same guard.
     expect(report.signals.length).toBe(1);
+    expect(report.signals.map((s) => s.conditionId)).toEqual(['0xcond1']);
     const signal = report.signals[0]!;
     expect(signal.conditionId).toBe('0xcond1');
     expect(signal.recommendedSide).toBe('NO');
