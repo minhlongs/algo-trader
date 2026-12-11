@@ -1,0 +1,181 @@
+/**
+ * Quant primitives for the PolyKit real-time streamer family: PM-03 short-horizon
+ * barrier guard constants/resolver, expiry-hours helper, normal CDF, crypto
+ * barrier spec parsing and first-passage probability, plus shared numeric
+ * clamp/round helpers. Extracted verbatim from poly-realtime-streamer.ts
+ * (EVERGREEN-MOD-POLY-REALTIME-STREAMER). Pure math — no I/O.
+ */
+import type {
+  CryptoBarrierSpec,
+  EntryCandidate,
+  ShortHorizonBarrierGuard,
+} from './poly-realtime-streamer-types';
+
+/**
+ * PM-03 guard: hard stake cap for short-horizon (<24h) barrier entries.
+ * Zero-drift Brownian `sigma1m` first-passage math overestimates OTM barrier
+ * touch probability under <24h horizons because it ignores fat-tail jump risk
+ * (the `2l96a` ETH $1500/15.7h trade sized $41.41 -> -$24.60). Cap short-horizon
+ * stakes at $20 so a single jump cannot breach the daily drawdown halt.
+ */
+export const SHORT_HORIZON_BARRIER_MAX_USD = 20;
+
+/** Horizon (hours) below which a barrier entry is treated as jump-risk dominated. */
+export const SHORT_HORIZON_BARRIER_HOURS = 24;
+
+/**
+ * Fat-tail edge haircut applied to short-horizon barrier candidates.
+ * `computeCryptoBarrierProbYes` assumes continuous zero-drift Brownian motion;
+ * real crypto exhibits jump risk that inflates the true touch probability of
+ * OTM barriers. Shrink the modelled edge by this fraction before sizing so the
+ * Kelly stake reflects residual (post-jump) edge rather than raw model edge.
+ */
+export const SHORT_HORIZON_BARRIER_EDGE_HAIRCUT = 0.5;
+
+/**
+ * Resolve remaining hours-to-expiry for an entry candidate from `endDateIso`.
+ * Returns null when the date is missing/unparseable (guard stays inactive).
+ */
+export function candidateHoursLeft(endDateIso: string | null, now: number): number | null {
+  if (!endDateIso) return null;
+  const endMs = Date.parse(endDateIso);
+  if (!Number.isFinite(endMs)) return null;
+  return (endMs - now) / 3_600_000;
+}
+
+/**
+ * Resolve the PM-03 short-horizon barrier guard for a candidate.
+ * A candidate is short-horizon when its strategy arm is `barrier-vol-quant`
+ * (or trigger source `ws-barrier-quant`) AND `hoursLeft < 24`.
+ */
+export function resolveShortHorizonBarrierGuard(
+  candidate: EntryCandidate,
+  now: number,
+): ShortHorizonBarrierGuard {
+  const isBarrier =
+    candidate.strategyArm.trim().toLowerCase() === 'barrier-vol-quant' ||
+    candidate.triggerSource === 'ws-barrier-quant';
+  const hoursLeft = candidateHoursLeft(candidate.endDateIso, now);
+  const isShortHorizon = isBarrier && hoursLeft !== null && hoursLeft < SHORT_HORIZON_BARRIER_HOURS;
+  return {
+    isShortHorizon,
+    hoursLeft,
+    edgeMultiplier: isShortHorizon ? 1 - SHORT_HORIZON_BARRIER_EDGE_HAIRCUT : 1,
+    maxStakeUsd: isShortHorizon ? SHORT_HORIZON_BARRIER_MAX_USD : Number.POSITIVE_INFINITY,
+  };
+}
+
+/** Standard normal CDF via Abramowitz & Stegun rational approximation (|err| < 7.5e-8). */
+export function normCdf(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const ax = Math.abs(x) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * ax);
+  const poly =
+    (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t);
+  const erf = 1 - poly * Math.exp(-ax * ax);
+  return 0.5 * (1 + sign * erf);
+}
+
+/** Parse unambiguous single-asset BTC/ETH/SOL barrier or expiry price-target markets. */
+export function parseCryptoBarrierSpec(
+  question: string,
+  description: string,
+  endDateIso: string | null,
+  nowMs = Date.now(),
+): CryptoBarrierSpec | null {
+  if (!endDateIso) return null;
+  const endMs = Date.parse(endDateIso);
+  if (!Number.isFinite(endMs) || endMs <= nowMs + 15 * 60_000) return null;
+  const hoursLeft = (endMs - nowMs) / 3_600_000;
+  if (hoursLeft > 45 * 24) return null;
+
+  const qLower = question.toLowerCase();
+  if (/\b(etf|microstrategy|strategy inc|mstr|dominance|market cap|all-time high|ath|flippen)\b/i.test(qLower)) {
+    return null;
+  }
+
+  const hasBtc = /\b(bitcoin|btc)\b/i.test(qLower);
+  const hasEth = /\b(ethereum|eth)\b/i.test(qLower);
+  const hasSol = /\b(solana|sol)\b/i.test(qLower);
+  const matchCount = Number(hasBtc) + Number(hasEth) + Number(hasSol);
+  if (matchCount !== 1) return null;
+  const asset: 'BTC' | 'ETH' | 'SOL' = hasBtc ? 'BTC' : hasEth ? 'ETH' : 'SOL';
+
+  const priceMatch = question.match(/\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kK])?/);
+  if (!priceMatch) return null;
+  const rawNum = Number(priceMatch[1].replace(/,/g, ''));
+  if (!Number.isFinite(rawNum) || rawNum <= 0) return null;
+  const strike = priceMatch[2] ? rawNum * 1000 : rawNum;
+
+  const sanityBounds: Record<'BTC' | 'ETH' | 'SOL', [number, number]> = {
+    BTC: [5_000, 500_000],
+    ETH: [200, 30_000],
+    SOL: [5, 2_500],
+  };
+  const [minS, maxS] = sanityBounds[asset];
+  if (strike < minS || strike > maxS) return null;
+
+  const isBelow = /\b(below|under|dip to|drop to|fall below|less than|<=|<)\b/i.test(qLower);
+  const isAbove = /\b(above|over|reach|hit|exceed|greater than|at least|>=|>)\b/i.test(qLower);
+  if (isBelow === isAbove) return null;
+
+  const combined = `${question}\n${description}`;
+  const isTouchBarrier = /\b(reach|hit|dip to|drop to|1[- ]minute candle|any candle|1m)\b/i.test(combined);
+
+  return {
+    asset,
+    strike,
+    direction: isAbove ? 'ABOVE' : 'BELOW',
+    hoursLeft,
+    isTouchBarrier,
+  };
+}
+
+/**
+ * Compute real-time first-passage barrier or terminal expiry YES probability from
+ * live spot price and 1-minute realized volatility. Returns null if spot has already
+ * touched the barrier (deferring to Qwen 4 + historical candle audit).
+ */
+export function computeCryptoBarrierProbYes(
+  spec: CryptoBarrierSpec,
+  spotPrice: number,
+  sigma1m: number,
+): number | null {
+  if (!(spotPrice > 0) || !(spec.strike > 0) || !(sigma1m > 0) || !(spec.hoursLeft > 0)) {
+    return null;
+  }
+
+  const annualVol = Math.min(1.5, Math.max(0.35, sigma1m * Math.sqrt(525_600)));
+  const sigmaT = annualVol * Math.sqrt(spec.hoursLeft / 8_760);
+  if (!(sigmaT > 0.002)) return null;
+
+  if (spec.isTouchBarrier) {
+    if (
+      (spec.direction === 'ABOVE' && spotPrice >= spec.strike) ||
+      (spec.direction === 'BELOW' && spotPrice <= spec.strike)
+    ) {
+      return null;
+    }
+    const logDist = Math.abs(Math.log(spotPrice / spec.strike));
+    const pTouch = 2 * normCdf(-logDist / sigmaT);
+    return Number(Math.min(0.95, Math.max(0.05, pTouch)).toFixed(4));
+  }
+
+  const d2 = (Math.log(spotPrice / spec.strike) - 0.5 * sigmaT * sigmaT) / sigmaT;
+  const pAbove = normCdf(d2);
+  const pYes = spec.direction === 'ABOVE' ? pAbove : 1 - pAbove;
+  return Number(Math.min(0.95, Math.max(0.05, pYes)).toFixed(4));
+}
+
+export function clamp(minVal: number, maxVal: number, val: number): number {
+  return Math.min(maxVal, Math.max(minVal, val));
+}
+
+export function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+export function round4(n: number): number {
+  return Math.round(n * 10_000) / 10_000;
+}

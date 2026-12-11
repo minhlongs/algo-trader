@@ -6,14 +6,19 @@ import { SqlitePaperStore } from '../sqlite-paper-store';
 import {
   armMarketFairValue,
   attemptLiveOrderbookEntry,
+  BINANCE_WS_URL,
   computeCryptoBarrierProbYes,
   candidateHoursLeft,
+  DEFAULT_POLY_HANDOFF_PATH,
   EARLY_WARNING_CLV_BPS,
   extractBarrierSignature,
+  fetchBatchClobBooks,
   hasDuplicateBarrierStrike,
   MAX_PLAUSIBLE_RAW_EDGE,
+  normCdf,
   parseCryptoBarrierSpec,
   parseWsPayload,
+  POLY_WS_URL,
   PolyRealtimeStreamer,
   readPolySessionHandoff,
   resolveShortHorizonBarrierGuard,
@@ -25,6 +30,47 @@ import {
   writePolySessionHandoff,
   type BatchBooksFetcher,
 } from '../poly-realtime-streamer';
+// Companion-module imports (EVERGREEN-MOD-POLY-REALTIME-STREAMER wave 43): every
+// runtime-exporting companion is imported directly so the modularization stays
+// covered by this suite and the barrel re-export identity can be asserted.
+import {
+  candidateHoursLeft as quantCandidateHoursLeft,
+  computeCryptoBarrierProbYes as quantComputeCryptoBarrierProbYes,
+  normCdf as quantNormCdf,
+  parseCryptoBarrierSpec as quantParseCryptoBarrierSpec,
+  resolveShortHorizonBarrierGuard as quantResolveShortHorizonBarrierGuard,
+  SHORT_HORIZON_BARRIER_EDGE_HAIRCUT as quantShortHorizonBarrierEdgeHaircut,
+  SHORT_HORIZON_BARRIER_HOURS as quantShortHorizonBarrierHours,
+  SHORT_HORIZON_BARRIER_MAX_USD as quantShortHorizonBarrierMaxUsd,
+} from '../poly-realtime-streamer-quant';
+import {
+  EARLY_WARNING_CLV_BPS as guardsEarlyWarningClvBps,
+  extractBarrierSignature as guardsExtractBarrierSignature,
+  hasDuplicateBarrierStrike as guardsHasDuplicateBarrierStrike,
+  MAX_PLAUSIBLE_RAW_EDGE as guardsMaxPlausibleRawEdge,
+  validateThesisSideConsistency as guardsValidateThesisSideConsistency,
+} from '../poly-realtime-streamer-risk-guards';
+import {
+  BINANCE_WS_URL as wsBinanceWsUrl,
+  fetchBatchClobBooks as wsFetchBatchClobBooks,
+  parseWsPayload as wsParseWsPayload,
+  POLY_WS_URL as wsPolyWsUrl,
+} from '../poly-realtime-streamer-ws';
+import {
+  attemptLiveOrderbookEntry as entryGateAttemptLiveOrderbookEntry,
+} from '../poly-realtime-streamer-entry-gate';
+import {
+  DEFAULT_POLY_HANDOFF_PATH as handoffDefaultPolyHandoffPath,
+  readPolySessionHandoff as handoffReadPolySessionHandoff,
+  writePolySessionHandoff as handoffWritePolySessionHandoff,
+} from '../poly-realtime-streamer-handoff';
+import {
+  armMarketFairValue as fairValueArmMarketFairValue,
+} from '../poly-realtime-streamer-fair-value';
+import {
+  PolyRealtimeStreamer as enginePolyRealtimeStreamer,
+  runRealtimeWatchSensor as engineRunRealtimeWatchSensor,
+} from '../poly-realtime-streamer-engine';
 import { evaluateLongshotCalibrationGuard } from '../poly-longshot-guard';
 
 describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
@@ -1302,5 +1348,183 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
         hasPrimarySourceOracle: false,
       }).action,
     ).toBe('PASSIVE_MAKER_ONLY');
+  });
+});
+
+describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () => {
+  // The 2771-LOC monolith was split into 9 companions; the original module is
+  // now a pure re-export barrel. These deterministic tests pin the barrel's
+  // re-export identity (barrel symbol === companion original) and smoke-test
+  // each companion's pure logic so future refactors cannot silently diverge.
+
+  it('barrel re-exports the exact companion implementations (runtime identity)', () => {
+    // quant companion
+    expect(candidateHoursLeft).toBe(quantCandidateHoursLeft);
+    expect(computeCryptoBarrierProbYes).toBe(quantComputeCryptoBarrierProbYes);
+    expect(normCdf).toBe(quantNormCdf);
+    expect(parseCryptoBarrierSpec).toBe(quantParseCryptoBarrierSpec);
+    expect(resolveShortHorizonBarrierGuard).toBe(quantResolveShortHorizonBarrierGuard);
+    expect(SHORT_HORIZON_BARRIER_EDGE_HAIRCUT).toBe(quantShortHorizonBarrierEdgeHaircut);
+    expect(SHORT_HORIZON_BARRIER_HOURS).toBe(quantShortHorizonBarrierHours);
+    expect(SHORT_HORIZON_BARRIER_MAX_USD).toBe(quantShortHorizonBarrierMaxUsd);
+    // risk-guards companion
+    expect(EARLY_WARNING_CLV_BPS).toBe(guardsEarlyWarningClvBps);
+    expect(extractBarrierSignature).toBe(guardsExtractBarrierSignature);
+    expect(hasDuplicateBarrierStrike).toBe(guardsHasDuplicateBarrierStrike);
+    expect(MAX_PLAUSIBLE_RAW_EDGE).toBe(guardsMaxPlausibleRawEdge);
+    expect(validateThesisSideConsistency).toBe(guardsValidateThesisSideConsistency);
+    // ws companion
+    expect(BINANCE_WS_URL).toBe(wsBinanceWsUrl);
+    expect(POLY_WS_URL).toBe(wsPolyWsUrl);
+    expect(fetchBatchClobBooks).toBe(wsFetchBatchClobBooks);
+    expect(parseWsPayload).toBe(wsParseWsPayload);
+    // entry-gate / handoff / fair-value / engine companions
+    expect(attemptLiveOrderbookEntry).toBe(entryGateAttemptLiveOrderbookEntry);
+    expect(DEFAULT_POLY_HANDOFF_PATH).toBe(handoffDefaultPolyHandoffPath);
+    expect(readPolySessionHandoff).toBe(handoffReadPolySessionHandoff);
+    expect(writePolySessionHandoff).toBe(handoffWritePolySessionHandoff);
+    expect(armMarketFairValue).toBe(fairValueArmMarketFairValue);
+    expect(PolyRealtimeStreamer).toBe(enginePolyRealtimeStreamer);
+    expect(runRealtimeWatchSensor).toBe(engineRunRealtimeWatchSensor);
+  });
+
+  it('quant companion: normCdf, barrier spec parsing and PM-03 guard math are pure', () => {
+    const nowMs = Date.UTC(2026, 11, 11);
+    expect(quantNormCdf(0)).toBeCloseTo(0.5, 8);
+    expect(quantNormCdf(-1)).toBeCloseTo(1 - quantNormCdf(1), 10);
+    // Missing/unparseable expiry dates yield null hours-left rather than throwing.
+    expect(quantCandidateHoursLeft(null, nowMs)).toBeNull();
+    expect(quantCandidateHoursLeft('not-a-date', nowMs)).toBeNull();
+    expect(quantCandidateHoursLeft('2026-12-12T00:00:00Z', nowMs)).toBe(24);
+    // ETF-style traps are rejected by the crypto barrier spec parser.
+    expect(
+      quantParseCryptoBarrierSpec('Will BTC reach $100,000 by ETF approval?', '', '2026-12-31T00:00:00Z', nowMs),
+    ).toBeNull();
+    const spec = quantParseCryptoBarrierSpec('Will BTC reach $40,000 above?', '', '2026-12-31T00:00:00Z', nowMs);
+    expect(spec).not.toBeNull();
+    expect(spec?.asset).toBe('BTC');
+    expect(spec?.strike).toBe(40_000);
+    expect(spec?.direction).toBe('ABOVE');
+    // Spot already through a touch barrier -> deferred (null), never a bogus probability.
+    expect(quantComputeCryptoBarrierProbYes(spec as NonNullable<typeof spec>, 45_000, 0.001)).toBeNull();
+    // Terminal (non-touch) ABOVE market deep in the money -> high but capped probability.
+    const terminalSpec = quantParseCryptoBarrierSpec(
+      'Will BTC be above $40,000 at expiry?',
+      '',
+      '2026-12-31T00:00:00Z',
+      nowMs,
+    );
+    expect(terminalSpec?.isTouchBarrier).toBe(false);
+    const pYes = quantComputeCryptoBarrierProbYes(terminalSpec as NonNullable<typeof terminalSpec>, 45_000, 0.001);
+    expect(pYes).not.toBeNull();
+    expect(pYes as number).toBeGreaterThan(0.5);
+    expect(pYes as number).toBeLessThanOrEqual(0.95);
+    // PM-03 constants.
+    expect(quantShortHorizonBarrierMaxUsd).toBe(20);
+    expect(quantShortHorizonBarrierHours).toBe(24);
+    expect(quantShortHorizonBarrierEdgeHaircut).toBe(0.5);
+    // PM-03 guard arms only for short-horizon barrier-vol-quant candidates.
+    const mkCandidate = (endDateIso: string | null) => ({
+      conditionId: '0xtest',
+      question: 'Will BTC reach $40,000 above?',
+      description: '',
+      endDateIso,
+      yesTokenId: 'yes',
+      noTokenId: 'no',
+      pYes: 0.5,
+      confidence: 0.5,
+      strategyArm: 'barrier-vol-quant',
+      thesis: 'BTC spot=$41,000 barrier=40000 ABOVE',
+      triggerSource: 'ws-barrier-quant',
+    });
+    const shortHorizon = quantResolveShortHorizonBarrierGuard(
+      mkCandidate(new Date(nowMs + 12 * 3_600_000).toISOString()),
+      nowMs,
+    );
+    expect(shortHorizon.isShortHorizon).toBe(true);
+    expect(shortHorizon.edgeMultiplier).toBe(1 - quantShortHorizonBarrierEdgeHaircut);
+    expect(shortHorizon.maxStakeUsd).toBe(quantShortHorizonBarrierMaxUsd);
+    const longHorizon = quantResolveShortHorizonBarrierGuard(
+      mkCandidate(new Date(nowMs + 72 * 3_600_000).toISOString()),
+      nowMs,
+    );
+    expect(longHorizon.isShortHorizon).toBe(false);
+    expect(longHorizon.edgeMultiplier).toBe(1);
+    expect(longHorizon.maxStakeUsd).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('risk-guards companion: barrier signature extraction and PM-01 side consistency', () => {
+    expect(guardsExtractBarrierSignature('BTC spot=$41,000 barrier=40K ABOVE (2026-12-31)')).toBe('BTC:40000');
+    expect(guardsExtractBarrierSignature('no barrier here')).toBeNull();
+    expect(guardsMaxPlausibleRawEdge).toBe(0.35);
+    expect(guardsEarlyWarningClvBps).toBe(-500);
+    // PM-01: thesis claiming edge on NO against high pYes + low YES ask -> inversion rejected.
+    const rejected = guardsValidateThesisSideConsistency('edge on NO here', 0.8, 0.25);
+    expect(rejected).not.toBeNull();
+    expect(rejected).toContain('inversion');
+    // Same thesis but low pYes -> guard inactive.
+    expect(guardsValidateThesisSideConsistency('edge on NO here', 0.4, 0.25)).toBeNull();
+    // Consistent thesis -> null (no rejection).
+    expect(guardsValidateThesisSideConsistency('buy YES cheap', 0.2, 0.25)).toBeNull();
+  });
+
+  it('handoff companion: write -> read round-trip and zero-trade escalation on an isolated temp file', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-handoff-mod-'));
+    const handoffPath = path.join(tmpDir, 'handoff.json');
+    const nowMs = Date.UTC(2026, 11, 11, 9, 0, 0);
+    // Missing file degrades to a fresh zero-state handoff (never throws).
+    const missing = handoffReadPolySessionHandoff(handoffPath, nowMs);
+    expect(missing.sessionSeq).toBe(0);
+    expect(missing.lastMode).toBe('watch');
+    // First zero-trade watch turn: sessionSeq bumps, mode stays watch.
+    const first = handoffWritePolySessionHandoff(
+      { lastMode: 'watch', lastSummary: 'wave 43 modularization smoke test', tradesEnteredLastTurn: 0, firstSafeStep: 'next turn' },
+      handoffPath,
+      nowMs,
+    );
+    expect(first.sessionSeq).toBe(1);
+    expect(first.consecutiveZeroTradeTurns).toBe(1);
+    expect(first.recommendedNextMode).toBe('watch');
+    // Second consecutive zero-trade turn escalates watch -> deep-tournament.
+    const second = handoffWritePolySessionHandoff(
+      { lastMode: 'watch', lastSummary: 'still zero trades', tradesEnteredLastTurn: 0, firstSafeStep: 'next turn' },
+      handoffPath,
+      nowMs + 60_000,
+    );
+    expect(second.sessionSeq).toBe(2);
+    expect(second.consecutiveZeroTradeTurns).toBe(2);
+    expect(second.recommendedNextMode).toBe('deep-tournament');
+    // A turn that enters trades resets the zero-trade streak.
+    const third = handoffWritePolySessionHandoff(
+      { lastMode: 'watch', lastSummary: 'entered one', tradesEnteredLastTurn: 1, firstSafeStep: 'next turn' },
+      handoffPath,
+      nowMs + 120_000,
+    );
+    expect(third.consecutiveZeroTradeTurns).toBe(0);
+    expect(third.recommendedNextMode).toBe('watch');
+    // Round-trip through the reader preserves the persisted state.
+    const read = handoffReadPolySessionHandoff(handoffPath, nowMs + 120_000);
+    expect(read.sessionSeq).toBe(3);
+    expect(read.lastSummary).toBe('entered one');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('ws companion: payload parsing and endpoint URLs are deterministic', () => {
+    expect(wsParseWsPayload('PONG')).toEqual([]);
+    expect(wsParseWsPayload('')).toEqual([]);
+    expect(wsParseWsPayload('not json at all')).toEqual([]);
+    expect(wsParseWsPayload('{"broken')).toEqual([]);
+    expect(typeof wsPolyWsUrl).toBe('string');
+    expect(wsPolyWsUrl.length).toBeGreaterThan(0);
+    expect(typeof wsBinanceWsUrl).toBe('string');
+    expect(wsBinanceWsUrl.length).toBeGreaterThan(0);
+  });
+
+  it('engine companion: streamer class and watch sensor are exported functions', () => {
+    expect(typeof enginePolyRealtimeStreamer).toBe('function');
+    expect(typeof engineRunRealtimeWatchSensor).toBe('function');
+    // The class exposes the documented public surface used by paper-recorder-commands.
+    expect(typeof enginePolyRealtimeStreamer.prototype.start).toBe('function');
+    expect(typeof enginePolyRealtimeStreamer.prototype.stop).toBe('function');
   });
 });
