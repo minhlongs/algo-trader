@@ -106,7 +106,6 @@ export class TickMathQ64Engine {
   private static getNextSqrtPriceFromAmount0(sqrtPriceX96: bigint, liquidity: bigint, amountIn: bigint): bigint {
     if (amountIn === 0n) return sqrtPriceX96;
     const numerator = liquidity * this.Q96;
-    const product = amountIn * sqrtPriceX96;
     const denominator = numerator / sqrtPriceX96 + amountIn;
     return denominator > 0n ? numerator / denominator : sqrtPriceX96;
   }
