@@ -20,7 +20,6 @@ import {
 import {
   type MarkovChainPredictorConfig,
   DEFAULT_CONFIG,
-  discretizeChange,
   buildTransitionMatrix,
   predictNextState,
   pricesToStates,

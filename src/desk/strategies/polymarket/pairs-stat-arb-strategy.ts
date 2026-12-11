@@ -15,7 +15,6 @@ import {
 } from './pairs-stat-arb-types';
 import {
   calcSpread,
-  calcBollingerBands,
   calcSpreadZScore,
   calcPairCorr,
 } from './pairs-stat-arb-math';
@@ -61,7 +60,7 @@ export class PairsStatArbStrategy extends BasePolymarketStrategy {
       const corr = calcPairCorr(pricesA, pricesB);
       if (corr < this.cfg.minCorrelation) return;
 
-      // Compute spread Bollinger bands
+      // Compute spread history for z-score
       const spreads: number[] = [];
       const recent = Math.min(pricesA.length, pricesB.length);
       for (let i = 0; i < recent; i++) {
@@ -69,7 +68,6 @@ export class PairsStatArbStrategy extends BasePolymarketStrategy {
       }
 
       const currentSpread = calcSpread(baA.mid, baB.mid);
-      const bands = calcBollingerBands(spreads, this.cfg.bandWidth);
       const zScore = calcSpreadZScore(currentSpread, spreads);
 
       if (Math.abs(zScore) > this.cfg.maxZScore) {
