@@ -13,7 +13,7 @@
 ## Quick Start (5 commands)
 
 ```bash
-git clone https://github.com/longtho638-jpg/algo-trader.git
+git clone https://github.com/minhlongs/algo-trader.git
 cd algo-trader
 npm install
 npx tsc
@@ -175,7 +175,7 @@ curl http://localhost:11434/api/tags
 ### B3. Clone & Build AlgoTrade
 
 ```bash
-git clone https://github.com/longtho638-jpg/algo-trader.git
+git clone https://github.com/minhlongs/algo-trader.git
 cd algo-trader
 npm install
 npx tsc

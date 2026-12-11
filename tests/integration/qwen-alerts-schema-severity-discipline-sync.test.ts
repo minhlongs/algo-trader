@@ -254,7 +254,7 @@ describe('Qwen alert-rule schema completeness + severity-duration discipline —
 
   it('every runbook URL points to the project docs/runbooks/ path', () => {
     const expectedPrefix =
-      'https://github.com/longtho638-jpg/algo-trader/blob/main/docs/runbooks/';
+      'https://github.com/minhlongs/algo-trader/blob/main/docs/runbooks/';
     for (const a of alerts) {
       expect(
         a.runbook!.startsWith(expectedPrefix),

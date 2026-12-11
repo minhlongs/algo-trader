@@ -1,0 +1,544 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { SqlitePaperStore } from '../sqlite-paper-store';
+import {
+  armMarketFairValue,
+  attemptLiveOrderbookEntry,
+  computeCryptoBarrierProbYes,
+  parseCryptoBarrierSpec,
+  parseWsPayload,
+  PolyRealtimeStreamer,
+  readPolySessionHandoff,
+  runRealtimeWatchSensor,
+  writePolySessionHandoff,
+  type BatchBooksFetcher,
+} from '../poly-realtime-streamer';
+
+describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
+  let tmpDir: string;
+  let dbPath: string;
+  let store: SqlitePaperStore;
+  const t0 = Date.UTC(2026, 11, 11, 8, 10, 0);
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-stream-test-'));
+    dbPath = path.join(tmpDir, 'paper-trades.db');
+    store = new SqlitePaperStore(dbPath);
+  });
+
+  afterEach(() => {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('parses real Polymarket CLOB WS book array and price_changes delta payloads cleanly', () => {
+    expect(parseWsPayload('PONG')).toEqual([]);
+
+    const bookMsg = JSON.stringify([
+      {
+        market: '0xm1',
+        asset_id: 'tok-yes',
+        bids: [{ price: '0.01', size: '100' }, { price: '0.52', size: '250' }],
+        asks: [{ price: '0.99', size: '100' }, { price: '0.54', size: '200' }],
+      },
+    ]);
+    const parsedBook = parseWsPayload(bookMsg);
+    expect(parsedBook).toHaveLength(1);
+    expect(parsedBook[0].kind).toBe('book');
+    expect(parsedBook[0].assetId).toBe('tok-yes');
+
+    const deltaMsg = JSON.stringify({
+      market: '0xm1',
+      price_changes: [
+        { asset_id: 'tok-yes', price: '0.55', best_bid: '0.54', best_ask: '0.56' },
+        { asset_id: 'tok-no', price: '0.45', best_bid: '0.44', best_ask: '0.46' },
+      ],
+    });
+    const parsedDelta = parseWsPayload(deltaMsg);
+    expect(parsedDelta).toHaveLength(2);
+    expect(parsedDelta[0]).toEqual({
+      kind: 'price_change',
+      assetId: 'tok-yes',
+      conditionId: '0xm1',
+      bestBid: 0.54,
+      bestAsk: 0.56,
+      lastPrice: 0.55,
+    });
+  });
+
+  it('parses unambiguous single-asset crypto barriers and rejects ETF/MicroStrategy traps', () => {
+    const end = new Date(t0 + 48 * 3_600_000).toISOString();
+
+    expect(parseCryptoBarrierSpec('Will MicroStrategy hold more Bitcoin than $10B?', '', end, t0)).toBeNull();
+    expect(parseCryptoBarrierSpec('Will Bitcoin or Ethereum hit $100k?', '', end, t0)).toBeNull();
+
+    const btcTouch = parseCryptoBarrierSpec(
+      'Will Bitcoin reach $90,000 before Sunday?',
+      'Resolves Yes if any Binance 1m candle hits $90,000.',
+      end,
+      t0,
+    );
+    expect(btcTouch).not.toBeNull();
+    expect(btcTouch!.asset).toBe('BTC');
+    expect(btcTouch!.strike).toBe(90_000);
+    expect(btcTouch!.direction).toBe('ABOVE');
+    expect(btcTouch!.isTouchBarrier).toBe(true);
+
+    const prob = computeCryptoBarrierProbYes(btcTouch!, 85_000, 0.0009);
+    expect(prob).not.toBeNull();
+    expect(prob!).toBeGreaterThan(0.15);
+    expect(prob!).toBeLessThan(0.85);
+
+    // Already crossed touch barrier defers to Qwen 4
+    expect(computeCryptoBarrierProbYes(btcTouch!, 90_500, 0.0009)).toBeNull();
+  });
+
+  it('executes immediate WS fair-value sniper entry walking L2 asks, respecting Bandit shadow routing & theme cap', async () => {
+    // Seed a PRUNED arm to confirm Bandit forces shadow mode ($25 virtual, uncapped)
+    store.seedStrategies([{ name: 'overreaction-fade', ruleDirective: 'Fade spikes' }], t0);
+    store.updateStrategyBandit('overreaction-fade', {
+      status: 'pruned',
+      kellyMultiplier: 0,
+      alpha: 2,
+      beta: 6,
+      pruneReason: 'negative CLV in Gen 1',
+      updatedAt: t0,
+    });
+
+    store.upsertFairValue({
+      condition_id: '0xfair1',
+      question: 'Will Bank of England hold rates in Dec?',
+      yes_token_id: 'tok-boe-y',
+      no_token_id: 'tok-boe-n',
+      fair_prob_yes: 0.62,
+      confidence: 0.78,
+      strategy_arm: 'overreaction-fade',
+      theme: 'central-banks',
+      thesis: 'MPC split holds at 6-3; counter: dovish CPI print',
+      calibrated_mid: 0.61,
+      updated_at: t0,
+      expires_at: t0 + 1_800_000,
+    });
+
+    const mockBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<string, { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }>();
+      for (const id of ids) {
+        if (id === 'tok-boe-y') {
+          m.set(id, {
+            bids: [{ price: '0.49', size: '500' }],
+            // Reversed CLOB sorting: expensive ask first, cheap ask last
+            asks: [{ price: '0.99', size: '500' }, { price: '0.50', size: '500' }],
+          });
+        } else {
+          m.set(id, {
+            bids: [{ price: '0.48', size: '500' }],
+            asks: [{ price: '0.51', size: '500' }],
+          });
+        }
+      }
+      return m;
+    };
+
+    const streamer = new PolyRealtimeStreamer(store, {
+      minEdge: 0.05,
+      minConfidence: 0.62,
+      batchBooksFetcher: mockBooks,
+    });
+    streamer.registerTrackedMarket(
+      {
+        conditionId: '0xfair1',
+        question: 'Will Bank of England hold rates in Dec?',
+        description: 'Official Bank of England MPC decision release.',
+        yesPrice: 0.61,
+        noPrice: 0.39,
+        volume24hr: 80_000,
+        liquidity: 25_000,
+        endDateIso: new Date(t0 + 72 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-boe-y',
+        noTokenId: 'tok-boe-n',
+      },
+      t0,
+    );
+
+    // WS tick drops YES best_ask to 0.50 while Qwen fair_prob_yes = 0.62 -> instant +12% edge fill!
+    streamer.handlePolymarketMessage(
+      JSON.stringify({
+        market: '0xfair1',
+        price_changes: [{ asset_id: 'tok-boe-y', best_bid: '0.49', best_ask: '0.50', price: '0.50' }],
+      }),
+      t0 + 1000,
+    );
+    await streamer.flushPendingOps();
+
+    const shadowRows = store.list({ mode: 'shadow', status: 'open' });
+    expect(shadowRows).toHaveLength(1);
+    expect(shadowRows[0].market_id).toBe('0xfair1');
+    expect(shadowRows[0].side).toBe('YES');
+    expect(shadowRows[0].size_usd).toBe(25);
+    expect(shadowRows[0].entry_price).toBeCloseTo(0.5, 2);
+
+    // Now test ACTIVE arm hitting 2/2 theme cap rejection
+    for (let i = 0; i < 2; i++) {
+      store.record({
+        id: `cap-${i}`,
+        marketId: `0xcap-${i}`,
+        side: 'YES',
+        sizeUsd: 20,
+        entryPrice: 0.4,
+        strategy: 'catalyst-news-lag',
+        source: 'qwen',
+        confidence: 0.75,
+        theme: 'geopolitics',
+        mode: 'active',
+        createdAt: t0,
+      });
+    }
+    const blocked = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xgeo3',
+        question: 'Will ceasefire talks start this week?',
+        description: 'Official foreign ministry announcement.',
+        endDateIso: new Date(t0 + 48 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-boe-y',
+        noTokenId: 'tok-boe-n',
+        pYes: 0.7,
+        confidence: 0.8,
+        strategyArm: 'catalyst-news-lag',
+        thesis: 'Official diplomatic statement',
+        triggerSource: 'test',
+      },
+      { now: t0, batchBooksFetcher: mockBooks },
+    );
+    expect(blocked.entered).toBe(false);
+    if (!blocked.entered) {
+      expect(blocked.reason).toContain('theme cap');
+    }
+  });
+
+  it('closes an open position immediately via auto-tp-95c when a WS tick lifts bestBid >= 0.96', async () => {
+    store.record({
+      id: 'ws-tp-1',
+      marketId: '0xtpws',
+      side: 'YES',
+      sizeUsd: 40,
+      entryPrice: 0.5,
+      strategy: 'endgame-bond',
+      source: 'qwen',
+      confidence: 0.85,
+      estProb: 0.65,
+      theme: 'us-fiscal',
+      mode: 'active',
+      createdAt: t0,
+    });
+
+    const mockBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<string, { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }>();
+      for (const id of ids) {
+        m.set(id, {
+          bids: [{ price: '0.02', size: '100' }, { price: '0.97', size: '500' }],
+          asks: [{ price: '0.98', size: '500' }],
+        });
+      }
+      return m;
+    };
+
+    const streamer = new PolyRealtimeStreamer(store, { batchBooksFetcher: mockBooks });
+    streamer.registerTrackedMarket(
+      {
+        conditionId: '0xtpws',
+        question: 'Will shutdown bill pass?',
+        description: 'Congress vote confirmation.',
+        yesPrice: 0.5,
+        noPrice: 0.5,
+        volume24hr: 50_000,
+        liquidity: 20_000,
+        endDateIso: new Date(t0 + 24 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-tp-y',
+        noTokenId: 'tok-tp-n',
+      },
+      t0,
+    );
+
+    streamer.handlePolymarketMessage(
+      JSON.stringify([
+        {
+          market: '0xtpws',
+          asset_id: 'tok-tp-y',
+          bids: [{ price: '0.97', size: '500' }],
+          asks: [{ price: '0.98', size: '500' }],
+        },
+      ]),
+      t0 + 500,
+    );
+    await streamer.flushPendingOps();
+
+    const closed = store.get('ws-tp-1')!;
+    expect(closed.status).toBe('closed');
+    expect(closed.exit_reason).toBe('auto-tp-95c');
+    expect(closed.pnl).toBeGreaterThan(35);
+  });
+
+  it('arms poly_fair_values cleanly via armMarketFairValue without any LLM call', async () => {
+    const saved = await armMarketFairValue(store, {
+      conditionId: '0xarm1',
+      pYes: 0.68,
+      confidence: 0.77,
+      strategyArm: 'catalyst-news-lag',
+      thesis: 'Primary central bank statement shifts hike odds higher; risk: surprise dissent',
+      ttlMin: 40,
+      now: t0,
+      clobMarketFetcher: async () => ({
+        condition_id: '0xarm1',
+        question: 'Will RBA hike rates this month?',
+        tokens: [
+          { token_id: 'tok-rba-y', outcome: 'Yes' },
+          { token_id: 'tok-rba-n', outcome: 'No' },
+        ],
+      }),
+      inspectFn: async () => ({
+        conditionId: '0xarm1',
+        question: 'Will RBA hike rates this month?',
+        description: 'Official RBA board statement.',
+        endDateIso: new Date(t0 + 48 * 3_600_000).toISOString(),
+        hoursToExpiry: 48,
+        category: 'other',
+        theme: 'central-banks',
+        targetSizeUsd: 25,
+        yes: {
+          bestBid: 0.54,
+          bestAsk: 0.56,
+          vwapPrice: 0.56,
+          filledUsd: 25,
+          filledShares: 44.6,
+          unfilledUsd: 0,
+          sufficientDepth: true,
+          depthWithin4cUsd: 200,
+          slippageBps: 0,
+          takerFeeRate: 0,
+          effectiveCostWithFee: 0.56,
+          minRequiredWinProb: 0.61,
+        },
+        no: {
+          bestBid: 0.44,
+          bestAsk: 0.46,
+          vwapPrice: 0.46,
+          filledUsd: 25,
+          filledShares: 54.3,
+          unfilledUsd: 0,
+          sufficientDepth: true,
+          depthWithin4cUsd: 200,
+          slippageBps: 0,
+          takerFeeRate: 0,
+          effectiveCostWithFee: 0.46,
+          minRequiredWinProb: 0.51,
+        },
+        uma: { riskLevel: 'LOW', flags: [], theme: 'central-banks' },
+      }),
+    });
+
+    expect(saved.condition_id).toBe('0xarm1');
+    expect(saved.yes_token_id).toBe('tok-rba-y');
+    expect(saved.no_token_id).toBe('tok-rba-n');
+    expect(saved.theme).toBe('central-banks');
+    expect(saved.calibrated_mid).toBe(0.55);
+    expect(saved.expires_at).toBe(t0 + 40 * 60_000);
+    expect(store.getFairValue('0xarm1')?.fair_prob_yes).toBe(0.68);
+  });
+
+  it('wakes immediately in runRealtimeWatchSensor on uncalibrated catalysts with zero LLM calls', async () => {
+    const rep = await runRealtimeWatchSensor(store, {
+      timeoutSec: 5,
+      topK: 1,
+      enableNews: false,
+      noWs: true,
+      now: t0,
+      resolutionFetcher: async () => null,
+      marketFetcher: async () => [
+        {
+          conditionId: '0xwatch1',
+          question: 'Will CPI print above 3.0%?',
+          description: 'BLS release official print.',
+          yesPrice: 0.48,
+          noPrice: 0.52,
+          volume24hr: 95_000,
+          liquidity: 30_000,
+          endDateIso: new Date(t0 + 24 * 3_600_000).toISOString(),
+          bestBid: 0.47,
+          bestAsk: 0.49,
+          yesTokenId: 'tok-cpi-y',
+          noTokenId: 'tok-cpi-n',
+        },
+      ],
+      inspectFn: async () => ({
+        conditionId: '0xwatch1',
+        question: 'Will CPI print above 3.0%?',
+        description: 'BLS release official print.',
+        endDateIso: new Date(t0 + 24 * 3_600_000).toISOString(),
+        hoursToExpiry: 24,
+        category: 'other',
+        theme: 'us-fiscal',
+        targetSizeUsd: 35,
+        yes: {
+          bestBid: 0.47,
+          bestAsk: 0.49,
+          vwapPrice: 0.49,
+          filledUsd: 35,
+          filledShares: 71.4,
+          unfilledUsd: 0,
+          sufficientDepth: true,
+          depthWithin4cUsd: 250,
+          slippageBps: 0,
+          takerFeeRate: 0,
+          effectiveCostWithFee: 0.49,
+          minRequiredWinProb: 0.54,
+        },
+        no: {
+          bestBid: 0.51,
+          bestAsk: 0.53,
+          vwapPrice: 0.53,
+          filledUsd: 35,
+          filledShares: 66,
+          unfilledUsd: 0,
+          sufficientDepth: true,
+          depthWithin4cUsd: 250,
+          slippageBps: 0,
+          takerFeeRate: 0,
+          effectiveCostWithFee: 0.53,
+          minRequiredWinProb: 0.58,
+        },
+        uma: { riskLevel: 'LOW', flags: [], theme: 'us-fiscal' },
+      }),
+    });
+
+    expect(rep.trigger).toBe('UNCALIBRATED_OR_NEWS_CATALYST');
+    expect(rep.focusMarkets).toHaveLength(1);
+    expect(rep.focusMarkets[0].conditionId).toBe('0xwatch1');
+    expect(rep.focusMarkets[0].yes.effectiveCostWithFee).toBe(0.49);
+    expect(rep.executions).toHaveLength(0);
+  });
+
+  it('auto-escalates poly handoff to deep-tournament after 2 zero-trade watch turns and skips cooldown markets in watch', async () => {
+    const handoffFile = path.join(tmpDir, 'poly-next-input.json');
+    writePolySessionHandoff(
+      {
+        lastMode: 'watch',
+        lastSummary: 'Wave 1 no edge',
+        tradesEnteredLastTurn: 0,
+        skipMarketIds: ['0xskip1'],
+        firstSafeStep: 'Watch wave 2',
+      },
+      handoffFile,
+      t0,
+    );
+    const second = writePolySessionHandoff(
+      {
+        lastMode: 'watch',
+        lastSummary: 'Wave 2 still no edge',
+        tradesEnteredLastTurn: 0,
+        skipMarketIds: ['0xskip1'],
+        firstSafeStep: 'Escalate to deep tournament',
+      },
+      handoffFile,
+      t0 + 60_000,
+    );
+    expect(second.consecutiveZeroTradeTurns).toBe(2);
+    expect(second.recommendedNextMode).toBe('deep-tournament');
+
+    const rep = await runRealtimeWatchSensor(store, {
+      timeoutSec: 5,
+      topK: 1,
+      enableNews: false,
+      noWs: true,
+      now: t0 + 120_000,
+      handoffPath: handoffFile,
+      resolutionFetcher: async () => null,
+      marketFetcher: async () => [
+        {
+          conditionId: '0xskip1',
+          question: 'Repeated skipped market',
+          description: 'Official source.',
+          yesPrice: 0.5,
+          noPrice: 0.5,
+          volume24hr: 500_000,
+          liquidity: 90_000,
+          endDateIso: new Date(t0 + 48 * 3_600_000).toISOString(),
+          bestBid: 0.49,
+          bestAsk: 0.51,
+          yesTokenId: 'tok-skip-y',
+          noTokenId: 'tok-skip-n',
+        },
+        {
+          conditionId: '0xfresh2',
+          question: 'Fresh deeper market',
+          description: 'Official release.',
+          yesPrice: 0.45,
+          noPrice: 0.55,
+          volume24hr: 50_000,
+          liquidity: 20_000,
+          endDateIso: new Date(t0 + 48 * 3_600_000).toISOString(),
+          bestBid: 0.44,
+          bestAsk: 0.46,
+          yesTokenId: 'tok-fr-y',
+          noTokenId: 'tok-fr-n',
+        },
+      ],
+      inspectFn: async (cid) => ({
+        conditionId: cid,
+        question: cid === '0xfresh2' ? 'Fresh deeper market' : 'Repeated skipped market',
+        description: 'Official release.',
+        endDateIso: new Date(t0 + 48 * 3_600_000).toISOString(),
+        hoursToExpiry: 48,
+        category: 'other',
+        theme: 'us-fiscal',
+        targetSizeUsd: 35,
+        yes: {
+          bestBid: 0.44,
+          bestAsk: 0.46,
+          vwapPrice: 0.46,
+          filledUsd: 35,
+          filledShares: 76,
+          unfilledUsd: 0,
+          sufficientDepth: true,
+          depthWithin4cUsd: 250,
+          slippageBps: 0,
+          takerFeeRate: 0,
+          effectiveCostWithFee: 0.46,
+          minRequiredWinProb: 0.51,
+        },
+        no: {
+          bestBid: 0.54,
+          bestAsk: 0.56,
+          vwapPrice: 0.56,
+          filledUsd: 35,
+          filledShares: 62.5,
+          unfilledUsd: 0,
+          sufficientDepth: true,
+          depthWithin4cUsd: 250,
+          slippageBps: 0,
+          takerFeeRate: 0,
+          effectiveCostWithFee: 0.56,
+          minRequiredWinProb: 0.61,
+        },
+        uma: { riskLevel: 'LOW', flags: [], theme: 'us-fiscal' },
+      }),
+    });
+    expect(rep.focusMarkets).toHaveLength(1);
+    expect(rep.focusMarkets[0].conditionId).toBe('0xfresh2');
+
+    const afterDeep = writePolySessionHandoff(
+      {
+        lastMode: 'deep-tournament',
+        lastSummary: 'Tournament pass checked top 15',
+        tradesEnteredLastTurn: 0,
+        firstSafeStep: 'Resume watch',
+      },
+      handoffFile,
+      t0 + 180_000,
+    );
+    expect(afterDeep.recommendedNextMode).toBe('watch');
+    expect(readPolySessionHandoff(handoffFile, t0 + 180_000).skipMarkets['0xskip1']).toBeDefined();
+  });
+});

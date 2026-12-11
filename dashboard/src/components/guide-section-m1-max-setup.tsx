@@ -77,7 +77,7 @@ apt-get install -y nodejs
 npm install -g pnpm pm2
 
 # Clone CashClaw
-git clone https://github.com/longtho638-jpg/algo-trader.git
+git clone https://github.com/minhlongs/algo-trader.git
 cd algo-trader && git checkout main
 pnpm install --ignore-scripts
 
@@ -168,7 +168,7 @@ pm2 restart cashclaw`} />
 curl -fsSL https://get.docker.com | sh
 
 # Clone and run
-git clone https://github.com/longtho638-jpg/algo-trader.git
+git clone https://github.com/minhlongs/algo-trader.git
 cd algo-trader
 cp .env.example .env
 # Edit .env with your keys
@@ -184,7 +184,7 @@ docker compose logs -f cashclaw`} />
           <CollapsibleItem title="Run on your Mac instead of VPS">
             <p className="mb-2">If you have a Mac with Apple Silicon, you can run CashClaw locally with bonus AI features:</p>
             <CopyBlock code={`# Clone and install (same as VPS)
-git clone https://github.com/longtho638-jpg/algo-trader.git
+git clone https://github.com/minhlongs/algo-trader.git
 cd algo-trader && git checkout main
 pnpm install --ignore-scripts
 cp .env.example .env

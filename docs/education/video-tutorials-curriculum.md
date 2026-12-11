@@ -40,7 +40,7 @@ A structured curriculum for video tutorials covering algo-trader from beginner t
 
 **Hands-On**:
 ```bash
-git clone https://github.com/longtho638-jpg/algo-trader.git
+git clone https://github.com/minhlongs/algo-trader.git
 pnpm install
 docker-compose up -d
 pnpm build

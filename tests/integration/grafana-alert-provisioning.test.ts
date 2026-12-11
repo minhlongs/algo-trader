@@ -185,7 +185,7 @@ describe('Grafana alert provisioning — qwen-alerts.yml', () => {
 
   it('every runbook URL resolves to an existing file under docs/runbooks/', () => {
     const RUNBOOKS_DIR = resolve(__dirname, '../../docs/runbooks');
-    const URL_PREFIX = 'https://github.com/longtho638-jpg/algo-trader/blob/main/docs/runbooks/';
+    const URL_PREFIX = 'https://github.com/minhlongs/algo-trader/blob/main/docs/runbooks/';
     for (const rule of allRules) {
       const url = rule.annotations.runbook;
       if (!url) continue; // covered by previous test

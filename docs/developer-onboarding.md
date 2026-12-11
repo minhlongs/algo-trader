@@ -35,7 +35,7 @@
 ### 1. Clone and Install
 
 ```bash
-git clone https://github.com/longtho638-jpg/algo-trader.git
+git clone https://github.com/minhlongs/algo-trader.git
 cd algo-trader
 
 # Install dependencies

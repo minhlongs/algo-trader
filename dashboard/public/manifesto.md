@@ -91,7 +91,7 @@ Everything else is up for revision. These six are not.
 
 ---
 
-**Verify**: repository and live methodology at [github.com/longtho638-jpg/algo-trader](https://github.com/longtho638-jpg/algo-trader). Dashboard and rolling stats at [quant.cashclaw.cc](https://quant.cashclaw.cc). Follow-along cadence via Twitter/X (weekly) and Hacker News (monthly milestones).
+**Verify**: repository and live methodology at [github.com/minhlongs/algo-trader](https://github.com/minhlongs/algo-trader). Dashboard and rolling stats at [quant.cashclaw.cc](https://quant.cashclaw.cc). Follow-along cadence via Twitter/X (weekly) and Hacker News (monthly milestones).
 
 ---
 

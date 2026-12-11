@@ -20,6 +20,7 @@ import { registerScanCommands } from './cashclaw-cli-scan';
 import { registerPaperAndBacktestCommands } from './cashclaw-cli-paper';
 import { registerTradeCommands } from './cashclaw-trade-commands';
 import { registerAlphaCommands } from './alpha-commands';
+import { registerPaperLedgerCommands } from './paper-recorder-commands';
 import { wrapCliAction } from './cli-diagnostics';
 
 export function createCashclawProgram(): Command {
@@ -40,6 +41,11 @@ export function createCashclawProgram(): Command {
     .command('alpha')
     .description('Alpha Discovery Engine — discover, backtest, and evaluate trading strategies');
   registerAlphaCommands(alphaCmd);
+
+  const paperLedgerCmd = program
+    .command('paper-ledger')
+    .description('PolyKit v3 evolutionary paper-trade ledger, live CLOB inspector, and WS desk');
+  registerPaperLedgerCommands(paperLedgerCmd);
 
   program
     .command('doctor')

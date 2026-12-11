@@ -12,7 +12,7 @@ metadata:
 "ANTHROPIC_BASE_URL": "http://omnimbp.local:20128/api",
 "ANTHROPIC_AUTH_TOKEN": "sk-completed",
 ```
-`github.com/longtho638-jpg/algo-trader` is **PUBLIC** (confirmed via `gh repo view --json visibility`).
+`github.com/minhlongs/algo-trader` is **PUBLIC** (confirmed via `gh repo view --json visibility`).
 
 A prior suntzu audit (`.orchestrate/latest/plan-verdict.md`, from an earlier "bootstrap→ship" pass
 that predates this memory) already flagged this as P0 and specified the fix: `git checkout --` or

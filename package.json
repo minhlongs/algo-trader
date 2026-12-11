@@ -13,7 +13,8 @@
   ],
   "bin": {
     "algo-trader": "./dist/index.js",
-    "cashclaw": "./dist/desk/cli/cashclaw-cli.js"
+    "cashclaw": "./dist/desk/cli/cashclaw-cli.js",
+    "polykit-metal": "./scripts/polykit-metal/polykit-metal.mjs"
   },
   "scripts": {
     "prepublishOnly": "npm run build && npm test",
@@ -66,7 +67,8 @@
     "kpi:poly": "node --import tsx scripts/kpi-poly.ts",
     "poly:governance": "node --import tsx scripts/poly-governance-audit.ts",
     "poly:sidecars": "node --import tsx scripts/poly-sidecars.ts",
-    "test:load:smoke": "k6 run -e TARGET_RPS=50 -e DURATION=30s tests/load/api-gateway-load-test.js"
+    "test:load:smoke": "k6 run -e TARGET_RPS=50 -e DURATION=30s tests/load/api-gateway-load-test.js",
+    "polykit:metal": "node scripts/polykit-metal/polykit-metal.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.17",
@@ -136,12 +138,12 @@
   "module": "CommonJS",
   "repository": {
     "type": "git",
-    "url": "https://github.com/longtho638-jpg/algo-trader.git"
+    "url": "https://github.com/minhlongs/algo-trader.git"
   },
   "bugs": {
-    "url": "https://github.com/longtho638-jpg/algo-trader/issues"
+    "url": "https://github.com/minhlongs/algo-trader/issues"
   },
-  "homepage": "https://github.com/longtho638-jpg/algo-trader#readme",
+  "homepage": "https://github.com/minhlongs/algo-trader#readme",
   "keywords": [
     "algorithmic-trading",
     "crypto-trading",

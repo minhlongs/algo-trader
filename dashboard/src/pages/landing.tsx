@@ -145,7 +145,7 @@ export function LandingSoloQuant() {
             {t.ctaManifestoBtn}
           </Link>
           <a
-            href="https://github.com/longtho638-jpg/algo-trader"
+            href="https://github.com/minhlongs/algo-trader"
             target="_blank"
             rel="noopener noreferrer"
             className="font-semibold px-6 py-3 rounded transition-colors text-sm min-h-touch inline-flex items-center"

@@ -150,7 +150,7 @@ curl http://localhost:11434/api/tags
           <p className="text-sm text-white mb-2">
             <span className="text-primary font-bold">B3.</span> Clone & Build CashClaw
           </p>
-          <CopyBlock code={`git clone https://github.com/longtho638-jpg/algo-trader.git
+          <CopyBlock code={`git clone https://github.com/minhlongs/algo-trader.git
 cd algo-trader
 pnpm install --ignore-scripts
 npx tsc

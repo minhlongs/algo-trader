@@ -57,8 +57,8 @@ All credentials stay in password manager + 2FA mandatory on every handle.
 
 | Field | Value |
 |---|---|
-| Repo | https://github.com/longtho638-jpg/algo-trader |
-| Org/User | longtho638-jpg |
+| Repo | https://github.com/minhlongs/algo-trader |
+| Org/User | minhlongs |
 | Status | Active |
 
 ---

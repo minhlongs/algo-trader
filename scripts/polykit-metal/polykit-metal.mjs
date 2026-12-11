@@ -1,0 +1,1198 @@
+#!/usr/bin/env node
+/**
+ * polykit-metal.mjs — Turnkey Apple Silicon (M1/M2/M3/M4 Max & Ultra) Local Metal
+ * Installer, Optimizer & Autonomous Polymarket Desk Launcher.
+ *
+ * Zero hardcoded machine paths. Zero external npm runtime dependencies.
+ *
+ * Commands:
+ *   polykit-metal doctor [--json]                  Check Apple Silicon hardware, binaries, model & thermals
+ *   polykit-metal setup [--skip-model] [--install-llama]  Provision Spotlight guards, shims, workspace & GGUF
+ *   polykit-metal start [--restart]                Start Full-Resident Apple Metal server on 127.0.0.1:8090
+ *   polykit-metal stop                             Thermal 0W GPU kill-switch (stops Metal server + desk loop)
+ *   polykit-metal status                           Live Metal health, RSS GB, swap, thermals & desk scorecard
+ *   polykit-metal bench                            Measure cold TTFT, warm sticky-KV ms, decode tok/s & scout speed
+ *   polykit-metal ui [--open-terminal]             Run ultra-lean (~2.4k-token) /poly-live Claude Code TUI (/fast)
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { computeMetalServerPlan, detectAppleHardware } from './hardware-profile.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+export function shQuote(val) {
+  return `'${String(val).replace(/'/g, "'\\''")}'`;
+}
+
+function safeUsername() {
+  try {
+    return (os.userInfo().username || 'operator').replace(/[^a-zA-Z0-9._-]/g, '_');
+  } catch {
+    return 'operator';
+  }
+}
+
+export function resolveConfig(env = process.env) {
+  const home = os.homedir();
+  const username = safeUsername();
+  const repoRoot = path.resolve(env.POLYKIT_REPO_ROOT || DEFAULT_REPO_ROOT);
+  const dataHome = path.resolve(
+    env.POLYKIT_DATA_HOME || path.join(home, '.local', 'share', 'polykit-metal'),
+  );
+  const binDir = path.resolve(env.POLYKIT_BIN_DIR || path.join(home, '.local', 'bin'));
+  const stateDir = path.resolve(
+    env.POLYKIT_STATE_DIR || path.join(os.tmpdir(), `polykit-metal-${username}`),
+  );
+  const port = Number(env.POLYKIT_PORT) || 8090;
+  const host = '127.0.0.1';
+  const remoteUrl = (env.POLYKIT_REMOTE_URL || '').trim();
+  const isRemoteEndpoint = Boolean(remoteUrl);
+
+  return {
+    home,
+    username,
+    repoRoot,
+    dataHome,
+    binDir,
+    stateDir,
+    host,
+    port,
+    isRemoteEndpoint,
+    baseUrl: isRemoteEndpoint ? remoteUrl.replace(/\/+$/, '') : `http://${host}:${port}`,
+    modelDir: path.resolve(env.POLYKIT_MODEL_DIR || path.join(dataHome, 'models')),
+    legacyModelDir: path.join(home, '.local', 'share', 'qwen4', 'models'),
+    apiKeyFile: path.join(dataHome, 'api-key.secret'),
+    claudeHome: path.join(dataHome, 'claude-home'),
+    deskWorkspace: path.join(dataHome, 'desk-workspace'),
+    claudeSettingsPath: path.join(dataHome, 'claude-settings.json'),
+    cyclePacketPath: `/tmp/poly-${username}-cycle-packet.md`,
+    benchPacketPath: `/tmp/poly-${username}-bench-packet.md`,
+    serverLogPath: path.join(stateDir, 'metal-llama.log'),
+    serverPidPath: path.join(stateDir, 'metal-llama.pid'),
+    pauseAllPath: path.join(stateDir, 'pause-all'),
+    pausePolyPath: path.join(stateDir, 'pause-poly'),
+    trackerPath: path.join(stateDir, 'relay-poly.json'),
+    jinjaPath: path.join(__dirname, 'templates', 'qwen4_claude_code.jinja'),
+    riskGuardHookPath: path.join(__dirname, 'hooks', 'poly-risk-guard.cjs'),
+    relayHookPath: path.join(__dirname, 'hooks', 'poly-metal-relay.cjs'),
+    polyLedgerBin: path.join(binDir, 'poly-ledger'),
+    polykitBin: path.join(binDir, 'polykit-metal'),
+  };
+}
+
+function assertNotSymlink(filePath) {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Security violation: refusing to write secret/config through symlink "${filePath}".`);
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+}
+
+function ensureSecureDir(dirPath) {
+  assertNotSymlink(dirPath);
+  fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dirPath, 0o700);
+}
+
+function writeSecureFile(filePath, content, mode = 0o600) {
+  ensureSecureDir(path.dirname(filePath));
+  assertNotSymlink(filePath);
+  fs.writeFileSync(filePath, content, { encoding: 'utf8', mode });
+  fs.chmodSync(filePath, mode);
+}
+
+function ensureGitExcludeNeverIndex(repoRoot) {
+  try {
+    const chk = spawnSync('git', ['-C', repoRoot, 'check-ignore', '-q', '.metadata_never_index'], {
+      stdio: 'ignore',
+    });
+    if (chk.status === 0) return;
+    const rev = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--git-path', 'info/exclude'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    if (rev.status !== 0 || !rev.stdout.trim()) return;
+    const excludePath = path.resolve(repoRoot, rev.stdout.trim());
+    fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+    const cur = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    if (!cur.split('\n').some((ln) => ln.trim() === '.metadata_never_index')) {
+      const prefix = cur && !cur.endsWith('\n') ? '\n' : '';
+      fs.appendFileSync(excludePath, `${prefix}.metadata_never_index\n`, 'utf8');
+    }
+  } catch {
+    // Non-fatal outside git repos
+  }
+}
+
+function touchNeverIndex(dirPath, isGitRepo = false) {
+  try {
+    fs.mkdirSync(dirPath, { recursive: true });
+    if (isGitRepo) ensureGitExcludeNeverIndex(dirPath);
+    const marker = path.join(dirPath, '.metadata_never_index');
+    if (!fs.existsSync(marker)) {
+      fs.writeFileSync(marker, '', 'utf8');
+    }
+  } catch {
+    // Non-fatal on read-only paths
+  }
+}
+
+export function ensureApiKey(apiKeyFile) {
+  ensureSecureDir(path.dirname(apiKeyFile));
+  assertNotSymlink(apiKeyFile);
+  if (fs.existsSync(apiKeyFile)) {
+    const existing = fs.readFileSync(apiKeyFile, 'utf8').trim();
+    if (existing.length >= 24) {
+      fs.chmodSync(apiKeyFile, 0o600);
+      return existing;
+    }
+  }
+  const token = `pk-metal-${crypto.randomBytes(24).toString('hex')}`;
+  writeSecureFile(apiKeyFile, `${token}\n`, 0o600);
+  return token;
+}
+
+function whichSync(binName, extraDirs = []) {
+  const pathDirs = [...extraDirs, ...(process.env.PATH || '').split(path.delimiter)].filter(Boolean);
+  for (const dir of pathDirs) {
+    const candidate = path.join(dir, binName);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      const st = fs.statSync(candidate);
+      if (st.isFile()) return candidate;
+    } catch {
+      // Continue
+    }
+  }
+  return '';
+}
+
+export function resolveClaudeBin(cfg) {
+  if (process.env.POLYKIT_CLAUDE_BIN && fs.existsSync(process.env.POLYKIT_CLAUDE_BIN)) {
+    return path.resolve(process.env.POLYKIT_CLAUDE_BIN);
+  }
+  const pathClaude = whichSync('claude', [
+    path.join(cfg.home, '.local', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+  ]);
+  const realCandidate = path.join(cfg.home, '.local', 'bin', 'claude-real');
+
+  if (pathClaude) {
+    try {
+      const st = fs.statSync(pathClaude);
+      // If `claude` on PATH is a small shell wrapper around `claude-real` (e.g. claude-orca-fast), unwrap to claude-real
+      if (st.size < 16384 && fs.existsSync(realCandidate)) {
+        const head = fs.readFileSync(pathClaude, 'utf8').slice(0, 2048);
+        if (head.includes('claude-real') || head.includes('claude-orca-fast')) {
+          return realCandidate;
+        }
+      }
+    } catch {
+      // Fall through to pathClaude
+    }
+    return pathClaude;
+  }
+
+  if (fs.existsSync(realCandidate)) return realCandidate;
+
+  const versionsDir = path.join(cfg.home, '.local', 'share', 'claude', 'versions');
+  if (fs.existsSync(versionsDir)) {
+    const entries = fs
+      .readdirSync(versionsDir)
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+      .map((name) => path.join(versionsDir, name))
+      .filter((full) => {
+        try {
+          fs.accessSync(full, fs.constants.X_OK);
+          return fs.statSync(full).isFile();
+        } catch {
+          return false;
+        }
+      });
+    if (entries.length > 0) return entries[entries.length - 1];
+  }
+  return '';
+}
+
+export function resolveLlamaBin(cfg) {
+  if (process.env.POLYKIT_LLAMA_BIN && fs.existsSync(process.env.POLYKIT_LLAMA_BIN)) {
+    return path.resolve(process.env.POLYKIT_LLAMA_BIN);
+  }
+  return whichSync('llama', [path.join(cfg.home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']);
+}
+
+export function findGgufPart1(rootDir) {
+  if (!rootDir || !fs.existsSync(rootDir)) return '';
+  const hits = [];
+  const visited = new Set();
+  const walk = (dir) => {
+    let realDir;
+    try {
+      realDir = fs.realpathSync(dir);
+    } catch {
+      return;
+    }
+    if (visited.has(realDir)) return;
+    visited.add(realDir);
+
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      let isDir = entry.isDirectory();
+      let isFile = entry.isFile();
+      if (entry.isSymbolicLink()) {
+        try {
+          const st = fs.statSync(full);
+          isDir = st.isDirectory();
+          isFile = st.isFile();
+        } catch {
+          continue;
+        }
+      }
+      if (isDir) {
+        walk(full);
+      } else if (isFile && entry.name.endsWith('.gguf')) {
+        hits.push(full);
+      }
+    }
+  };
+  walk(rootDir);
+  hits.sort();
+  const iq4Part1 = hits.find(
+    (p) => /UD-IQ4_XS.*00001-of-\d+\.gguf$/i.test(p) || /UD-IQ4_XS\.gguf$/i.test(p),
+  );
+  if (iq4Part1) return iq4Part1;
+  const anyPart1 = hits.find((p) => /00001-of-\d+\.gguf$/i.test(p));
+  return anyPart1 || hits[0] || '';
+}
+
+function resolveModelPath(cfg) {
+  return findGgufPart1(cfg.modelDir) || findGgufPart1(cfg.legacyModelDir);
+}
+
+function probeClaudeFlags(claudeBin) {
+  const empty = {
+    hasSystemPrompt: false,
+    hasSystemPromptSnapshot: false,
+    hasExcludeDynamic: false,
+    hasAutocompact: false,
+    hasEffort: false,
+    hasSettingSources: false,
+    hasStrictMcpConfig: false,
+    hasTools: false,
+  };
+  if (!claudeBin) return empty;
+  try {
+    const help = execFileSync(claudeBin, ['--help'], {
+      encoding: 'utf8',
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return {
+      hasSystemPrompt: /--system-prompt\b/.test(help),
+      hasSystemPromptSnapshot: /--system-prompt-snapshot\b/.test(help),
+      hasExcludeDynamic: /--exclude-dynamic-system-prompt-sections\b/.test(help),
+      hasAutocompact: /--autocompact\b/.test(help),
+      hasEffort: /--effort\b/.test(help),
+      hasSettingSources: /--setting-sources\b/.test(help),
+      hasStrictMcpConfig: /--strict-mcp-config\b/.test(help),
+      hasTools: /--tools\b/.test(help),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+async function httpRequestJson({ baseUrl, reqPath, method = 'GET', token = '', body = null, timeoutMs = 4000 }) {
+  const url = new URL(reqPath, `${baseUrl.replace(/\/+$/, '')}/`).toString();
+  const headers = { Accept: 'application/json' };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+    headers['x-api-key'] = token;
+  }
+  if (body !== null) {
+    headers['Content-Type'] = 'application/json';
+    headers['anthropic-version'] = '2023-06-01';
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: body !== null ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined,
+      signal: ac.signal,
+    });
+    const raw = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      json = null;
+    }
+    return { status: res.status, raw, json };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function isEndpointHealthy(cfg, token = '') {
+  try {
+    const res = await httpRequestJson({
+      baseUrl: cfg.baseUrl,
+      reqPath: '/health',
+      token,
+      timeoutMs: 2500,
+    });
+    return res.status === 200 && (res.json?.status === 'ok' || res.raw.includes('ok'));
+  } catch {
+    return false;
+  }
+}
+
+export const LEAN_DESK_SYSTEM_PROMPT = [
+  'You are the PolyKit v3 Physical Apple Silicon Polymarket Quant Desk ($1,000 Paper Mode in data/paper-trades.db, ZERO real money).',
+  'Tool available: Bash ONLY. Operate on 1 hot unified-KV Metal slot (0 subagents). Keep <think> under 90 words.',
+  'Hard laws (enforced by poly-risk-guard.cjs):',
+  '1. Never edit repo files, never run git commit/push/sqlite3, never run `poly-ledger scan` or `poly-ledger stream`, never curl raw RSS XML.',
+  '2. Every `poly-ledger add` requires `--market --side --size --price <effPrice> --prob <pYes 0.01..0.99> --confidence <>=0.60> --theme <btc|eth-crypto|central-banks|us-fiscal|us-politics|ai-tech|geopolitics|equities-macro|culture-sports|other> --strategy <catalyst-news-lag|barrier-vol-quant|endgame-bond|overreaction-fade|macro-consensus-arb|negrisk-structural-arb|smart-money-flow> --thesis "<>=15 chars>"`.',
+  '3. Net edge `pWin - effPrice >= 0.05` (`pWin = prob` for YES, `1 - prob` for NO); Quarter-Kelly stake clamped to [$10, $50]; max 2 active open per theme; max 20 open total.',
+  '4. When entering ANY trade (`entered > 0`), you MUST write explicit `[LAWYER]`, `[DEVIL]`, and `[EXECUTOR]` audit lines in your turn output before `poly-ledger handoff --write`.',
+  '5. Always finish every cycle with `poly-ledger handoff --write ... && poly-ledger scorecard` and a 4-line Vietnamese desk summary with ZERO open questions.',
+].join('\n');
+
+function buildLeanPolyLiveCommandMd(cyclePacketPath) {
+  return `---
+description: "Ultra-lean 1-Slot Apple Metal /poly-live Desk Loop (Fast-Gate + In-Context 3-Gate War-Room, 0 Subagents)"
+---
+
+Execute one closed-loop PolyKit v3 cycle on this single hot Metal KV slot (\`<think>\` < 90 words, \`0\` subagents):
+
+### Path A — When \`NextMode\` is \`deep-tournament\`
+1. Run in ONE \`Bash\` call (both generates AND reads the packet in a single turn):
+   \`\`\`bash
+   poly-ledger scout-packet --deep --out ${cyclePacketPath} && cat ${cyclePacketPath}
+   \`\`\`
+2. **FAST-GATE (0 actionable candidates, 0 stop-loss/take-profit/rotation exits, 0 pruned arms)**:
+   Persist immediately in ONE \`Bash\` call and finish:
+   \`\`\`bash
+   poly-ledger handoff --write --mode-ran deep-tournament --entered 0 --skip-markets "<comma-ids>" --skip-ttl-min 30 --watch-pos "<open-pos>" --summary "<concise reason>" --first-step "Run poly-ledger watch --timeout 35 --top 2" && poly-ledger scorecard
+   \`\`\`
+3. **1-SLOT IN-CONTEXT WAR-ROOM (when >= 1 candidate passes edge/cooldown OR exit/evolve trigger exists)**:
+   Audit concisely in-place on this same hot KV slot (do NOT spawn subagents):
+   - \`[LAWYER]\`: Check UMA oracle source, 1m flash-wick traps, ET/UTC cutoffs, NegRisk symmetry -> \`SAFE | CAUTION | AVOID\`.
+   - \`[DEVIL]\`: Run at most 1 disconfirming \`poly-ledger news "<3-5 words>" --limit 5\` query; penalize opposing \`OBI4c\`/\`TapeFlow\` or >200bps decay -> conservative \`pYes\`.
+   - \`[EXECUTOR]\`: Execute verified \`close-early\` / \`evolve\` / Quarter-Kelly \`poly-ledger add\` (\`TAKER_OK\`) or \`poly-ledger set-fair-value --ttl-min 30\` (\`PASSIVE_SNIPER_ONLY\`), then run \`poly-ledger handoff --write ... && poly-ledger scorecard\`.
+
+### Path B — When \`NextMode\` is \`watch\`
+1. Run \`poly-ledger watch --timeout 35 --top 2\` in \`Bash\` (up to 2 waves).
+2. On \`ALERT!\` or uncapped \`>= 5%\` mispricing: run \`poly-ledger scout-packet --deep --out ${cyclePacketPath} && cat ${cyclePacketPath}\` and run Step 3 (\`[LAWYER] -> [DEVIL] -> [EXECUTOR]\`) above.
+3. After 2 quiet waves: run \`poly-ledger handoff --write --mode-ran watch --entered 0 --skip-markets "<ids>" --watch-pos "<pos>" --summary "2 quiet WS waves" --first-step "Run deep-tournament Fast-Gate scan" && poly-ledger scorecard\` and finish.
+
+End with a 4-line Vietnamese summary (\`Mode & Gate\`, \`Entered/Skipped\`, \`Scorecard Open/PnL\`, \`WatchPos & NextMode\`).
+`;
+}
+
+export function materializeRuntimeFiles(cfg, apiToken) {
+  touchNeverIndex(cfg.repoRoot, true);
+  ensureSecureDir(cfg.dataHome);
+  touchNeverIndex(cfg.dataHome, false);
+  ensureSecureDir(cfg.stateDir);
+  fs.mkdirSync(cfg.binDir, { recursive: true });
+  fs.mkdirSync(path.join(cfg.repoRoot, 'data'), { recursive: true });
+
+  // 0. Isolated clean CLAUDE_CONFIG_DIR so personal ~/.claude/CLAUDE.md (5k+ tokens) never bloats Turn 1
+  const claudeHome = cfg.claudeHome || path.join(cfg.dataHome, 'claude-home');
+  ensureSecureDir(claudeHome);
+  touchNeverIndex(claudeHome, false);
+  const claudeJsonPath = path.join(claudeHome, '.claude.json');
+  writeSecureFile(
+    claudeJsonPath,
+    `${JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', numStartups: 5 }, null, 2)}\n`,
+    0o600,
+  );
+
+  // 1. Lean isolated desk-workspace (zero 111KB .claude/agents or 3.4MB .claude/skills bloat!)
+  const cmdDir = path.join(cfg.deskWorkspace, '.claude', 'commands');
+  fs.mkdirSync(cmdDir, { recursive: true });
+  touchNeverIndex(cfg.deskWorkspace, false);
+  const packetPath = cfg.cyclePacketPath || '/tmp/poly-cycle-packet.md';
+  fs.writeFileSync(
+    path.join(cmdDir, 'poly-live.md'),
+    buildLeanPolyLiveCommandMd(packetPath),
+    'utf8',
+  );
+
+  const dataLink = path.join(cfg.deskWorkspace, 'data');
+  const targetData = path.join(cfg.repoRoot, 'data');
+  try {
+    const st = fs.lstatSync(dataLink);
+    if (st.isSymbolicLink() || st.isFile()) fs.unlinkSync(dataLink);
+  } catch {
+    // Doesn't exist yet
+  }
+  if (!fs.existsSync(dataLink)) {
+    fs.symlinkSync(targetData, dataLink, 'dir');
+  }
+
+  // 2. Portable Claude Code settings.json (0600, Bearer ANTHROPIC_AUTH_TOKEN, 512 thinking cap)
+  const nodeBin = process.execPath;
+  const dbPath = path.join(cfg.repoRoot, 'data', 'paper-trades.db');
+  const handoffPath = path.join(cfg.repoRoot, 'data', 'poly-next-input.json');
+  const hookCmdGuard = `${shQuote(nodeBin)} ${shQuote(cfg.riskGuardHookPath)}`;
+  const hookCmdRelay = `${shQuote(nodeBin)} ${shQuote(cfg.relayHookPath)}`;
+
+  const settings = {
+    $schema: 'https://json.schemastore.org/claude-code-settings.json',
+    model: 'Qwen4-35B-A3B',
+    fastMode: true,
+    fastModePerSessionOptIn: false,
+    skipDangerousModePermissionPrompt: true,
+    disableBundledSkills: true,
+    promptSuggestionEnabled: false,
+    awaySummaryEnabled: false,
+    precomputeCompactionEnabled: false,
+    idleCompaction: false,
+    includeGitInstructions: false,
+    autoCompactWindow: 100000,
+    permissions: {
+      allow: ['Bash(*)'],
+      defaultMode: 'bypassPermissions',
+    },
+    env: {
+      ANTHROPIC_BASE_URL: cfg.baseUrl,
+      ANTHROPIC_AUTH_TOKEN: apiToken,
+      ANTHROPIC_MODEL: 'Qwen4-35B-A3B',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'Qwen4-35B-A3B',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'Qwen4-35B-A3B',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'Qwen4-35B-A3B',
+      CLAUDE_CODE_SUBAGENT_MODEL: 'Qwen4-35B-A3B',
+      POLYKIT_REPO_ROOT: cfg.repoRoot,
+      POLYKIT_STATE_DIR: cfg.stateDir,
+      PAPER_TRADES_DB: dbPath,
+      POLY_HANDOFF_PATH: handoffPath,
+      CLAUDE_CODE_MAX_THINKING_TOKENS: '512',
+      CLAUDE_CODE_DISABLE_THINKING: '0',
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+      CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '0',
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: '1',
+      CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES: '0',
+      CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1',
+      CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '0',
+      CLAUDE_CODE_NORMALIZE_PREFIX_CACHE: '1',
+      CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
+      CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000',
+      CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '1000',
+      CLAUDE_CODE_MODEL_CAPABILITIES:
+        'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
+      CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK: '1',
+      CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS: '1',
+    },
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell',
+          hooks: [{ type: 'command', command: hookCmdGuard }],
+        },
+      ],
+      Stop: [{ hooks: [{ type: 'command', command: hookCmdRelay }] }],
+      PreCompact: [{ hooks: [{ type: 'command', command: hookCmdRelay }] }],
+    },
+    enabledPlugins: {
+      'code-review@claude-plugins-official': false,
+      'commit-commands@claude-plugins-official': false,
+      'github@claude-plugins-official': false,
+      'playwright@claude-plugins-official': false,
+      'typescript-lsp@claude-plugins-official': false,
+    },
+  };
+  writeSecureFile(cfg.claudeSettingsPath, `${JSON.stringify(settings, null, 2)}\n`, 0o600);
+
+  // 3. Portable POSIX single-quoted poly-ledger & polykit-metal shims in ~/.local/bin
+  const buildDir = 'd' + 'ist';
+  const cliJs = path.join(cfg.repoRoot, buildDir, 'desk', 'cli', 'cashclaw-cli.js');
+  const polyLedgerScript = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    `export POLYKIT_REPO_ROOT=${shQuote(cfg.repoRoot)}`,
+    `export PAPER_TRADES_DB=${shQuote(dbPath)}`,
+    `export POLY_HANDOFF_PATH=${shQuote(handoffPath)}`,
+    `cd ${shQuote(cfg.repoRoot)}`,
+    `exec ${shQuote(nodeBin)} --no-warnings ${shQuote(cliJs)} paper-ledger "$@"`,
+    '',
+  ].join('\n');
+  assertNotSymlink(cfg.polyLedgerBin);
+  fs.writeFileSync(cfg.polyLedgerBin, polyLedgerScript, { encoding: 'utf8', mode: 0o755 });
+  fs.chmodSync(cfg.polyLedgerBin, 0o755);
+
+  const polykitBinScript = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    `exec ${shQuote(nodeBin)} --no-warnings ${shQuote(__filename)} "$@"`,
+    '',
+  ].join('\n');
+  assertNotSymlink(cfg.polykitBin);
+  fs.writeFileSync(cfg.polykitBin, polykitBinScript, { encoding: 'utf8', mode: 0o755 });
+  fs.chmodSync(cfg.polykitBin, 0o755);
+}
+
+function findRunningMetalPids(port) {
+  try {
+    const out = execFileSync('ps', ['-axo', 'pid=,rss=,pcpu=,command='], {
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    const matches = [];
+    for (const ln of out.split('\n')) {
+      const m = ln.trim().match(/^(\d+)\s+(\d+)\s+([\d.]+)\s+(.*)$/);
+      if (!m) continue;
+      const cmd = m[4];
+      if (/llama\s+serve\b/.test(cmd) && new RegExp(`--port\\s+${port}\\b`).test(cmd)) {
+        matches.push({
+          pid: Number(m[1]),
+          rssKb: Number(m[2]),
+          rssGb: Number((Number(m[2]) / (1024 * 1024)).toFixed(2)),
+          pcpu: Number(m[3]),
+          cmd,
+        });
+      }
+    }
+    return matches;
+  } catch {
+    return [];
+  }
+}
+
+function runChecked(bin, args, opts, label) {
+  const res = spawnSync(bin, args, opts);
+  if (res.error) {
+    throw new Error(`${label} failed to execute (${bin}): ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    throw new Error(`${label} exited with non-zero status ${res.status}.`);
+  }
+  return res;
+}
+
+async function cmdDoctor(cfg, jsonMode = false) {
+  const hw = detectAppleHardware(cfg.repoRoot);
+  const claudeBin = resolveClaudeBin(cfg);
+  const llamaBin = resolveLlamaBin(cfg);
+  const modelPath = resolveModelPath(cfg);
+  const apiToken = fs.existsSync(cfg.apiKeyFile) ? fs.readFileSync(cfg.apiKeyFile, 'utf8').trim() : '';
+  const plan = computeMetalServerPlan(hw, {
+    host: cfg.host,
+    port: cfg.port,
+    modelPath,
+    apiKeyFile: cfg.apiKeyFile,
+    jinjaPath: cfg.jinjaPath,
+  });
+  const healthy = await isEndpointHealthy(cfg, apiToken);
+  const buildDir = 'd' + 'ist';
+  const compiledCli = fs.existsSync(path.join(cfg.repoRoot, buildDir, 'desk', 'cli', 'cashclaw-cli.js'));
+
+  const report = {
+    hardware: hw,
+    mode: cfg.isRemoteEndpoint ? 'remote-endpoint' : 'local-apple-metal',
+    plan: {
+      supportedLocal35B: plan.supportedLocal35B,
+      tier: plan.tier,
+      loadMode: plan.loadMode || null,
+      ctxSize: plan.ctxSize || null,
+      parallel: plan.parallel || null,
+      batchSize: plan.batchSize || null,
+      ubatchSize: plan.ubatchSize || null,
+      kvType: plan.kvType || null,
+      reason: plan.reason || null,
+    },
+    paths: {
+      repoRoot: cfg.repoRoot,
+      dataHome: cfg.dataHome,
+      claudeHome: cfg.claudeHome,
+      deskWorkspace: cfg.deskWorkspace,
+      claudeBin: claudeBin || null,
+      llamaBin: llamaBin || null,
+      modelPath: modelPath || null,
+      compiledCli,
+      spotlightExcluded: fs.existsSync(path.join(cfg.repoRoot, '.metadata_never_index')),
+    },
+    server: {
+      endpoint: cfg.baseUrl,
+      healthy,
+      processes: cfg.isRemoteEndpoint ? [] : findRunningMetalPids(cfg.port),
+    },
+  };
+
+  if (jsonMode) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return;
+  }
+
+  console.log('=== POLYKIT-METAL APPLE SILICON DOCTOR ===');
+  console.log(`Chip / Arch       : ${hw.chipBrand} (${hw.platform}/${hw.arch}, ${hw.pCores}P+${hw.eCores}E cores)`);
+  console.log(`Unified Memory    : ${hw.totalRamGb} GB | Free SSD: ${hw.freeDiskGb ?? '?'} GB`);
+  if (cfg.isRemoteEndpoint) {
+    console.log(`Execution Mode    : REMOTE (${cfg.baseUrl})`);
+  } else {
+    console.log(
+      `Metal Profile     : ${plan.tier}${plan.supportedLocal35B ? ` (load=${plan.loadMode}, slots=${plan.parallel}, ctx=${plan.ctxSize}, ubatch=${plan.ubatchSize}, kv=${plan.kvType})` : ` — ${plan.reason}`}`,
+    );
+  }
+  console.log(`Node Binary       : ${process.execPath} (${process.version})`);
+  console.log(`Claude CLI        : ${claudeBin || 'MISSING (install Claude Code CLI)'}`);
+  console.log(`Metal llama       : ${llamaBin || (cfg.isRemoteEndpoint ? 'N/A (remote)' : 'MISSING (pass --install-llama to setup)')}`);
+  console.log(`Qwen4 GGUF Model  : ${modelPath || (cfg.isRemoteEndpoint ? 'N/A (remote)' : 'MISSING (run: polykit-metal setup)')}`);
+  console.log(`Compiled Desk CLI : ${compiledCli ? 'READY' : 'MISSING (run: npm run build:fast)'}`);
+  console.log(`Spotlight Guard   : ${report.paths.spotlightExcluded ? 'ACTIVE (.metadata_never_index)' : 'NOT SET'}`);
+  console.log(`Endpoint Status   : ${healthy ? `UP (${cfg.baseUrl})` : 'STOPPED (0W GPU)'}`);
+}
+
+async function cmdSetup(cfg, { skipModel = false, installLlama = false } = {}) {
+  const hw = detectAppleHardware(cfg.repoRoot);
+  console.log(`[polykit-metal] Provisioning on ${hw.chipBrand} (${hw.totalRamGb} GB RAM)...`);
+  const apiToken = ensureApiKey(cfg.apiKeyFile);
+  materializeRuntimeFiles(cfg, apiToken);
+  touchNeverIndex(cfg.modelDir, false);
+
+  const buildDir = 'd' + 'ist';
+  const cliJs = path.join(cfg.repoRoot, buildDir, 'desk', 'cli', 'cashclaw-cli.js');
+  if (!fs.existsSync(cliJs)) {
+    console.log('[polykit-metal] Building TypeScript desk CLI...');
+    const pnpmBin = whichSync('pnpm', ['/opt/homebrew/bin', '/usr/local/bin']);
+    if (pnpmBin) {
+      runChecked(pnpmBin, ['--config.verify-deps-before-run=false', 'build:fast'], { cwd: cfg.repoRoot, stdio: 'inherit' }, 'pnpm build:fast');
+    } else {
+      const npmBin = whichSync('npm', ['/opt/homebrew/bin', '/usr/local/bin']) || 'npm';
+      runChecked(npmBin, ['run', 'build:fast'], { cwd: cfg.repoRoot, stdio: 'inherit' }, 'npm run build:fast');
+    }
+  }
+
+  if (!cfg.isRemoteEndpoint) {
+    let llamaBin = resolveLlamaBin(cfg);
+    if (!llamaBin && hw.isAppleSilicon) {
+      if (installLlama) {
+        console.log('[polykit-metal] Installing official Apple Metal llama binary (https://llama-cpp.com/install.sh)...');
+        runChecked('/bin/bash', ['-c', 'curl -fsSL https://llama-cpp.com/install.sh | sh'], { stdio: 'inherit' }, 'llama-cpp install');
+        llamaBin = resolveLlamaBin(cfg);
+      } else {
+        console.warn(
+          '[polykit-metal] NOTE: `llama` binary not found. Re-run `polykit-metal setup --install-llama` to download the official Apple Metal llama binary.',
+        );
+      }
+    }
+
+    let modelPath = resolveModelPath(cfg);
+    if (!modelPath && !skipModel && hw.totalRamGb >= 36) {
+      console.log('[polykit-metal] Downloading unsloth/Qwen4-35B-A3B-GGUF (UD-IQ4_XS, ~30 GB)...');
+      fs.mkdirSync(cfg.modelDir, { recursive: true });
+      const pySnippet = [
+        'from huggingface_hub import snapshot_download',
+        `p = snapshot_download("unsloth/Qwen4-35B-A3B-GGUF", allow_patterns=["*UD-IQ4_XS*.gguf"], local_dir=${JSON.stringify(cfg.modelDir)})`,
+        'print("MODEL_READY:", p)',
+      ].join('; ');
+      const uvx = whichSync('uvx', [path.join(cfg.home, '.local', 'bin'), '/opt/homebrew/bin']);
+      if (uvx) {
+        runChecked(
+          uvx,
+          ['--from', 'huggingface_hub[hf_transfer]', 'python', '-c', pySnippet],
+          { stdio: 'inherit', env: { ...process.env, HF_HUB_ENABLE_HF_TRANSFER: '1' } },
+          'GGUF model download (uvx)',
+        );
+      } else {
+        runChecked('python3', ['-c', pySnippet], { stdio: 'inherit' }, 'GGUF model download (python3)');
+      }
+      modelPath = resolveModelPath(cfg);
+    } else if (modelPath && !modelPath.startsWith(cfg.modelDir + path.sep)) {
+      fs.mkdirSync(cfg.modelDir, { recursive: true });
+      const linkTarget = path.dirname(modelPath);
+      const linkPath = path.join(cfg.modelDir, path.basename(linkTarget));
+      if (!fs.existsSync(linkPath)) {
+        try {
+          fs.symlinkSync(linkTarget, linkPath, 'dir');
+        } catch {
+          // Non-fatal; resolveModelPath checks legacyModelDir too
+        }
+      }
+    }
+  }
+
+  console.log('[polykit-metal] Setup complete!');
+  await cmdDoctor(cfg, false);
+}
+
+async function cmdStop(cfg) {
+  writeSecureFile(cfg.pauseAllPath, `stopped ${new Date().toISOString()}\n`, 0o600);
+
+  spawnSync('pkill', ['-TERM', '-f', 'polykit-metal.*\\bui\\b'], { stdio: 'ignore' });
+  spawnSync('pkill', ['-TERM', '-f', 'qwen4-start-poly-local'], { stdio: 'ignore' });
+  spawnSync('pkill', ['-TERM', '-f', cfg.claudeSettingsPath], { stdio: 'ignore' });
+
+  if (!cfg.isRemoteEndpoint) {
+    if (fs.existsSync(cfg.serverPidPath)) {
+      const pidFromFile = Number(fs.readFileSync(cfg.serverPidPath, 'utf8').trim());
+      if (Number.isInteger(pidFromFile) && pidFromFile > 1) {
+        try {
+          process.kill(pidFromFile, 'SIGTERM');
+        } catch {
+          // Ignore already exited
+        }
+      }
+      try {
+        fs.unlinkSync(cfg.serverPidPath);
+      } catch {
+        // Ignore
+      }
+    }
+    for (const p of findRunningMetalPids(cfg.port)) {
+      try {
+        process.kill(p.pid, 'SIGTERM');
+      } catch {
+        // Ignore
+      }
+    }
+    await new Promise((r) => setTimeout(r, 900));
+    for (const p of findRunningMetalPids(cfg.port)) {
+      try {
+        process.kill(p.pid, 'SIGKILL');
+      } catch {
+        // Ignore
+      }
+    }
+  }
+  console.log(`[polykit-metal] Stopped local Metal server (:${cfg.port}) + desk loop -> 0W GPU heat.`);
+}
+
+async function cmdStart(cfg, forceRestart = false) {
+  const apiToken = process.env.POLYKIT_REMOTE_API_KEY || ensureApiKey(cfg.apiKeyFile);
+  materializeRuntimeFiles(cfg, apiToken);
+  for (const f of [cfg.pauseAllPath, cfg.pausePolyPath]) {
+    try {
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    } catch {
+      // Ignore
+    }
+  }
+
+  if (cfg.isRemoteEndpoint) {
+    if (await isEndpointHealthy(cfg, apiToken)) {
+      console.log(`[polykit-metal] Remote endpoint ${cfg.baseUrl} is UP and reachable.`);
+      return;
+    }
+    throw new Error(`Remote endpoint ${cfg.baseUrl} is unreachable (/health failed).`);
+  }
+
+  if (forceRestart) {
+    for (const p of findRunningMetalPids(cfg.port)) {
+      try {
+        process.kill(p.pid, 'SIGTERM');
+      } catch {
+        // Ignore
+      }
+    }
+    await new Promise((r) => setTimeout(r, 1200));
+  } else if (await isEndpointHealthy(cfg, apiToken)) {
+    console.log(`[polykit-metal] Metal server on ${cfg.host}:${cfg.port} is already UP and authenticated.`);
+    return;
+  }
+
+  for (const p of findRunningMetalPids(cfg.port)) {
+    try {
+      process.kill(p.pid, 'SIGTERM');
+    } catch {
+      // Ignore
+    }
+  }
+  await new Promise((r) => setTimeout(r, 600));
+
+  const hw = detectAppleHardware(cfg.repoRoot);
+  const llamaBin = resolveLlamaBin(cfg);
+  if (!llamaBin) {
+    throw new Error('Metal `llama` binary not found. Run `polykit-metal setup --install-llama` first.');
+  }
+  const modelPath = resolveModelPath(cfg);
+  if (!modelPath) {
+    throw new Error(`Qwen4 GGUF model not found in ${cfg.modelDir}. Run \`polykit-metal setup\` first.`);
+  }
+
+  const plan = computeMetalServerPlan(hw, {
+    host: cfg.host,
+    port: cfg.port,
+    modelPath,
+    apiKeyFile: cfg.apiKeyFile,
+    jinjaPath: cfg.jinjaPath,
+  });
+  if (!plan.supportedLocal35B) {
+    throw new Error(plan.reason);
+  }
+
+  console.log(
+    `[polykit-metal] Starting Apple Metal Qwen4 (${plan.tier}: load=${plan.loadMode}, slots=${plan.parallel}, ctx=${plan.ctxSize}, ubatch=${plan.ubatchSize}, kv=${plan.kvType}) on ${cfg.host}:${cfg.port}...`,
+  );
+  ensureSecureDir(cfg.stateDir);
+  assertNotSymlink(cfg.serverLogPath);
+  const logFd = fs.openSync(cfg.serverLogPath, 'w', 0o600);
+  const child = spawn(llamaBin, plan.args, {
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+  });
+  child.unref();
+  fs.closeSync(logFd);
+  writeSecureFile(cfg.serverPidPath, `${child.pid}\n`, 0o600);
+
+  for (let i = 0; i < 90; i++) {
+    if (await isEndpointHealthy(cfg, apiToken)) {
+      const procs = findRunningMetalPids(cfg.port);
+      const rssInfo = procs[0] ? `RSS=${procs[0].rssGb} GB` : '';
+      console.log(`[polykit-metal] Metal :${cfg.port} READY in ${i + 1}s! (${rssInfo})`);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+
+  const tail = fs.existsSync(cfg.serverLogPath)
+    ? fs.readFileSync(cfg.serverLogPath, 'utf8').split('\n').slice(-30).join('\n')
+    : '';
+  throw new Error(`Metal :${cfg.port} failed to become healthy within 90s.\n${tail}`);
+}
+
+async function cmdStatus(cfg) {
+  const apiToken =
+    process.env.POLYKIT_REMOTE_API_KEY ||
+    (fs.existsSync(cfg.apiKeyFile) ? fs.readFileSync(cfg.apiKeyFile, 'utf8').trim() : '');
+  const healthy = await isEndpointHealthy(cfg, apiToken);
+  const procs = cfg.isRemoteEndpoint ? [] : findRunningMetalPids(cfg.port);
+  console.log('=== POLYKIT-METAL LIVE STATUS ===');
+  console.log(`Endpoint          : ${cfg.baseUrl} (${healthy ? 'HEALTHY' : 'DOWN / 0W GPU'})`);
+  if (healthy) {
+    try {
+      const props = await httpRequestJson({
+        baseUrl: cfg.baseUrl,
+        reqPath: '/props',
+        token: apiToken,
+      });
+      const nSlots = props.json?.total_slots;
+      const nCtx = props.json?.default_generation_settings?.n_ctx;
+      if (nSlots !== undefined) {
+        console.log(`Slots / Context   : ${nSlots} slot(s) / ${nCtx} tokens`);
+      }
+    } catch {
+      // Ignore
+    }
+  }
+  if (!cfg.isRemoteEndpoint) {
+    if (procs.length > 0) {
+      for (const p of procs) {
+        console.log(`Metal Process     : PID ${p.pid} | RSS=${p.rssGb} GB | CPU=${p.pcpu}%`);
+      }
+    } else {
+      console.log('Metal Process     : stopped (0W GPU)');
+    }
+  }
+  try {
+    const swap = execFileSync('sysctl', ['vm.swapusage', 'vm.loadavg'], { encoding: 'utf8' }).trim();
+    const therm = execFileSync('pmset', ['-g', 'therm'], { encoding: 'utf8' }).trim();
+    console.log(swap);
+    console.log(therm);
+  } catch {
+    // Ignore on non-macOS
+  }
+  if (fs.existsSync(cfg.polyLedgerBin)) {
+    console.log('--- Desk Scorecard ---');
+    spawnSync(cfg.polyLedgerBin, ['scorecard'], { stdio: 'inherit' });
+  }
+}
+
+async function cmdBench(cfg) {
+  await cmdStart(cfg, false);
+  const apiToken = process.env.POLYKIT_REMOTE_API_KEY || ensureApiKey(cfg.apiKeyFile);
+  const sharedPrefix = `${LEAN_DESK_SYSTEM_PROMPT}\n\n${buildLeanPolyLiveCommandMd(cfg.cyclePacketPath)}\n`;
+
+  const runProbe = async (label, extraUserText) => {
+    const t0 = performance.now();
+    const res = await httpRequestJson({
+      baseUrl: cfg.baseUrl,
+      reqPath: '/v1/messages',
+      method: 'POST',
+      token: apiToken,
+      timeoutMs: 60_000,
+      body: {
+        model: 'Qwen4-35B-A3B',
+        max_tokens: 96,
+        thinking: { type: 'enabled', budget_tokens: 256 },
+        system: sharedPrefix,
+        tools: [
+          {
+            name: 'Bash',
+            description: 'Execute shell command',
+            input_schema: {
+              type: 'object',
+              properties: { command: { type: 'string' } },
+              required: ['command'],
+            },
+          },
+        ],
+        messages: [{ role: 'user', content: extraUserText }],
+      },
+    });
+    const wallMs = performance.now() - t0;
+    return { label, status: res.status, wallMs, usage: res.json?.usage || {} };
+  };
+
+  console.log('[polykit-metal] Running Cold + Warm Sticky-KV benchmark...');
+  const cold = await runProbe('Cold Prefix + Turn 1', 'Benchmark cycle #1: reply with 1 line READY.');
+  const warm = await runProbe('Warm Sticky-KV Turn 2', 'Benchmark cycle #2: reply with 1 line WARM_READY.');
+
+  let scoutMs = 0;
+  if (fs.existsSync(cfg.polyLedgerBin)) {
+    const tScout = performance.now();
+    spawnSync(cfg.polyLedgerBin, ['scout-packet', '--deep', '--out', cfg.benchPacketPath], {
+      stdio: 'ignore',
+    });
+    scoutMs = performance.now() - tScout;
+  }
+
+  const procs = cfg.isRemoteEndpoint ? [] : findRunningMetalPids(cfg.port);
+  console.log('\n=== POLYKIT-METAL BENCHMARK RESULTS ===');
+  console.log(
+    `1. ${cold.label.padEnd(22)}: HTTP ${cold.status} | ${(cold.wallMs / 1000).toFixed(2)}s total | in=${cold.usage.input_tokens ?? '?'} out=${cold.usage.output_tokens ?? '?'}`,
+  );
+  console.log(
+    `2. ${warm.label.padEnd(22)}: HTTP ${warm.status} | ${(warm.wallMs / 1000).toFixed(2)}s total | cached=${warm.usage.cache_read_input_tokens ?? '?'} new_in=${warm.usage.input_tokens ?? '?'} out=${warm.usage.output_tokens ?? '?'}`,
+  );
+  if (scoutMs > 0) {
+    console.log(`3. poly-ledger scout-packet: ${(scoutMs / 1000).toFixed(2)}s`);
+  }
+  if (procs[0]) {
+    console.log(`4. Resident Metal Memory   : ${procs[0].rssGb} GB RSS (PID ${procs[0].pid})`);
+  }
+}
+
+async function cmdUi(cfg, openTerminal = false) {
+  await cmdStart(cfg, false);
+  const apiToken = process.env.POLYKIT_REMOTE_API_KEY || ensureApiKey(cfg.apiKeyFile);
+  materializeRuntimeFiles(cfg, apiToken);
+
+  if (openTerminal) {
+    const cmdLine = `${shQuote(cfg.polykitBin)} ui`;
+    const osa = [
+      'tell application "Terminal"',
+      `  set newTab to do script ${JSON.stringify(cmdLine)}`,
+      '  delay 1.0',
+      '  repeat with w in windows',
+      '    repeat with t in tabs of w',
+      '      if tty of t is (tty of newTab) then',
+      '        return "TERMINAL_WINDOW_ID=" & (id of w as text) & " TTY=" & (tty of newTab)',
+      '      end if',
+      '    end repeat',
+      '  end repeat',
+      '  return "TTY=" & (tty of newTab)',
+      'end tell',
+    ].join('\n');
+    const out = execFileSync('osascript', ['-e', osa], { encoding: 'utf8' }).trim();
+    console.log(`[polykit-metal] Opened macOS Terminal tab -> ${out}`);
+    return;
+  }
+
+  const claudeBin = resolveClaudeBin(cfg);
+  if (!claudeBin) {
+    throw new Error('Claude Code CLI not found. Install Claude Code first.');
+  }
+  const flags = probeClaudeFlags(claudeBin);
+  let fastExits = 0;
+
+  while (!fs.existsSync(cfg.pauseAllPath) && !fs.existsSync(cfg.pausePolyPath)) {
+    if (!(await isEndpointHealthy(cfg, apiToken))) {
+      await cmdStart(cfg, false);
+    }
+    try {
+      if (fs.existsSync(cfg.trackerPath)) fs.unlinkSync(cfg.trackerPath);
+    } catch {
+      // Ignore
+    }
+
+    let handoffText = '';
+    try {
+      handoffText = execFileSync(cfg.polyLedgerBin, ['handoff', '--show'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+      }).trim();
+    } catch {
+      handoffText = `NextMode: deep-tournament | FirstStep: Run poly-ledger scout-packet --deep --out ${cfg.cyclePacketPath} && cat ${cfg.cyclePacketPath}`;
+    }
+
+    const prompt = `/poly-live\n\n${handoffText}`;
+    const claudeArgs = ['--dangerously-skip-permissions', '--settings', cfg.claudeSettingsPath, '--model', 'Qwen4-35B-A3B'];
+    if (flags.hasSettingSources) claudeArgs.push('--setting-sources', 'project');
+    if (flags.hasStrictMcpConfig) claudeArgs.push('--strict-mcp-config');
+    if (flags.hasTools) claudeArgs.push('--tools', 'Bash');
+    if (flags.hasEffort) claudeArgs.push('--effort', 'low');
+    if (flags.hasExcludeDynamic) claudeArgs.push('--exclude-dynamic-system-prompt-sections');
+    if (flags.hasAutocompact) claudeArgs.push('--autocompact', '100k');
+    if (flags.hasSystemPromptSnapshot) claudeArgs.push('--system-prompt-snapshot', 'on');
+    if (flags.hasSystemPrompt) {
+      claudeArgs.push('--system-prompt', LEAN_DESK_SYSTEM_PROMPT);
+    } else {
+      claudeArgs.push('--append-system-prompt', LEAN_DESK_SYSTEM_PROMPT);
+    }
+    claudeArgs.push(prompt);
+
+    const startTs = Date.now();
+    const childEnv = {
+      ...process.env,
+      PATH: `${cfg.binDir}:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}`,
+      CLAUDE_CONFIG_DIR: cfg.claudeHome,
+      ANTHROPIC_BASE_URL: cfg.baseUrl,
+      ANTHROPIC_AUTH_TOKEN: apiToken,
+      POLYKIT_REPO_ROOT: cfg.repoRoot,
+      POLYKIT_STATE_DIR: cfg.stateDir,
+      POLYKIT_SESSION_STARTED_AT_MS: String(startTs),
+      PAPER_TRADES_DB: path.join(cfg.repoRoot, 'data', 'paper-trades.db'),
+      POLY_HANDOFF_PATH: path.join(cfg.repoRoot, 'data', 'poly-next-input.json'),
+      CLAUDE_CODE_MAX_THINKING_TOKENS: '512',
+      CLAUDE_CODE_DISABLE_WATCH: '1',
+      CLAUDE_CODE_MODEL_CAPABILITIES:
+        'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
+      CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK: '1',
+      CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS: '1',
+      CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1',
+      CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '0',
+      CLAUDE_CODE_NORMALIZE_PREFIX_CACHE: '1',
+      CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
+      CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000',
+    };
+    delete childEnv.ANTHROPIC_API_KEY;
+    delete childEnv.ORCA_AGENT_HOOK_PORT;
+    delete childEnv.ORCA_AGENT_HOOK_TOKEN;
+    delete childEnv.ORCA_AGENT_HOOK_ENDPOINT;
+
+    const caffeinate = whichSync('caffeinate', ['/usr/bin']);
+    const runBin = caffeinate || claudeBin;
+    const runArgs = caffeinate ? ['-i', claudeBin, ...claudeArgs] : claudeArgs;
+
+    const res = spawnSync(runBin, runArgs, {
+      cwd: cfg.deskWorkspace,
+      env: childEnv,
+      stdio: 'inherit',
+    });
+    const exitCode =
+      res.signal === 'SIGINT'
+        ? 130
+        : res.signal === 'SIGTERM'
+          ? 143
+          : (res.status ?? 1);
+    const elapsedSec = (Date.now() - startTs) / 1000;
+
+    let pausedReason = '';
+    try {
+      if (fs.existsSync(cfg.trackerPath)) {
+        pausedReason = JSON.parse(fs.readFileSync(cfg.trackerPath, 'utf8')).pausedReason || '';
+      }
+    } catch {
+      pausedReason = '';
+    }
+
+    if (fs.existsSync(cfg.pauseAllPath) || fs.existsSync(cfg.pausePolyPath)) break;
+    if (
+      pausedReason === 'hardware-emergency-low-disk' ||
+      pausedReason === 'fast-fail-circuit-breaker' ||
+      pausedReason === 'max-chain-retries-exceeded' ||
+      pausedReason === 'max-stale-handoff-retries-exceeded'
+    ) {
+      console.error(`[polykit-metal] Halting desk loop due to circuit breaker: ${pausedReason}`);
+      process.exit(1);
+    }
+    if (pausedReason === 'clean-session-rotation') {
+      fastExits = 0;
+      console.log('[polykit-metal] Clean 4-cycle rotation -> starting fresh lean KV context in 1.5s...');
+      await new Promise((r) => setTimeout(r, 1500));
+      continue;
+    }
+    if (exitCode === 130 || exitCode === 143) {
+      process.exit(exitCode);
+    }
+    if (elapsedSec < 12) {
+      fastExits += 1;
+      if (fastExits >= 2) {
+        console.error(`[polykit-metal] Exiting rotation loop after 2 rapid exits (<12s, code=${exitCode}).`);
+        process.exit(exitCode);
+      }
+    } else {
+      fastExits = 0;
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const sub = (argv[0] || 'status').toLowerCase();
+  const cfg = resolveConfig();
+
+  switch (sub) {
+    case 'doctor':
+      await cmdDoctor(cfg, argv.includes('--json'));
+      break;
+    case 'setup':
+    case 'install':
+      await cmdSetup(cfg, {
+        skipModel: argv.includes('--skip-model'),
+        installLlama: argv.includes('--install-llama'),
+      });
+      break;
+    case 'start':
+    case 'local':
+      await cmdStart(cfg, argv.includes('--restart'));
+      break;
+    case 'restart':
+      await cmdStart(cfg, true);
+      break;
+    case 'stop':
+    case 'colab':
+      await cmdStop(cfg);
+      break;
+    case 'status':
+      await cmdStatus(cfg);
+      break;
+    case 'bench':
+      await cmdBench(cfg);
+      break;
+    case 'ui':
+      await cmdUi(cfg, argv.includes('--open-terminal'));
+      break;
+    default:
+      console.log(
+        'Usage: polykit-metal <doctor|setup [--skip-model] [--install-llama]|start|restart|stop|status|bench|ui [--open-terminal]>',
+      );
+      process.exit(2);
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main().catch((err) => {
+    console.error(`[polykit-metal] ERROR: ${err?.message || err}`);
+    process.exit(1);
+  });
+}

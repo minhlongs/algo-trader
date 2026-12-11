@@ -36,7 +36,7 @@
  *      bans Vercel (Cloudflare Pages only).
  *   7. **License + repository coherence** — `license === "MIT"`;
  *      `repository.type === "git"` AND url points to a reachable-by-URL
- *      GitHub path (longtho638-jpg/algo-trader).
+ *      GitHub path (minhlongs/algo-trader).
  *
  * Novel invariants locked (family #21):
  *   - **Supply-chain denylist enforcement** — PayPal + Vercel bans are
@@ -86,7 +86,7 @@ const PACKAGE_JSON_PATH = resolve(REPO_ROOT, 'package.json');
 
 const EXPECTED_NAME = '@mekong/algo-trader';
 const EXPECTED_LICENSE = 'MIT';
-const EXPECTED_REPO_URL_SUBSTR = 'longtho638-jpg/algo-trader';
+const EXPECTED_REPO_URL_SUBSTR = 'minhlongs/algo-trader';
 const REQUIRED_SCRIPTS = ['build', 'test', 'prepare'] as const;
 const REQUIRED_BIN_ENTRIES = ['algo-trader', 'cashclaw'] as const;
 const TEST_HARNESS_PATTERN = /\b(vitest|jest)\b/i;
@@ -241,7 +241,7 @@ describe('package.json manifest discipline — 37th edge (HEPTATRIACONTAGON)', (
     ).toBe(EXPECTED_LICENSE);
   });
 
-  it('`repository.type === "git"` AND url resolves to longtho638-jpg/algo-trader (source identity)', () => {
+  it('`repository.type === "git"` AND url resolves to minhlongs/algo-trader (source identity)', () => {
     const repo = pkg.repository as { type?: unknown; url?: unknown } | string | undefined;
     expect(repo, 'package.json.repository missing — npm metadata surface incomplete').toBeTruthy();
     if (typeof repo === 'string') {
