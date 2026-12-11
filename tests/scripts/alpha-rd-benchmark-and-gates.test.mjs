@@ -9,6 +9,10 @@ import { createRequire } from 'node:module';
 import { runAlphaRdBenchmark, verifyRuntimeSafetyInvariants } from '../../scripts/alpha-rd-benchmark.mjs';
 import { evaluateScenarioFold, scoreAlphaBenchmark } from '../../scripts/alpha-rd-benchmark-scoring.mjs';
 import { evaluateAlphaRdBacklog } from '../../scripts/core-opt-metrics.mjs';
+import {
+  evaluateExtendedAlphaMissions,
+  discoverEvergreenMissions,
+} from '../../scripts/core-opt-evergreen-queue.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const SAFETY_GUARD_PATH = path.join(REPO_ROOT, 'scripts/core-auto/hooks/core-safety-guard.cjs');
@@ -251,6 +255,7 @@ test('cross-venue OOS benchmark passes cleanly and enforces all 3 hard cross-ven
 
 test('core-safety-guard blocks mutations to benchmark/fixtures/evaluators while allowing mutable quant alpha files', () => {
   const lockedPaths = [
+    'scripts/core-opt-evergreen-queue.mjs',
     'scripts/alpha-rd-benchmark.mjs',
     'scripts/ALPHA-RD-BENCHMARK.MJS',
     'scripts/alpha-rd-benchmark-scoring.mjs',
@@ -291,5 +296,47 @@ test('core-safety-guard blocks mutations to benchmark/fixtures/evaluators while 
   for (const p of allowedPaths) {
     const res = runSafetyGuard({ tool_name: 'Edit', tool_input: { file_path: p } });
     assert.equal(res.status, 0, `Expected Edit to mutable alpha file ${p} to be allowed (exit 0)`);
+  }
+});
+
+test('never-idle evergreen queue surfaces ALPHA-06..08 and cascades through TEST -> MOD -> TYPE missions', () => {
+  const ext = evaluateExtendedAlphaMissions(REPO_ROOT);
+  const extIds = ext.findings.map((f) => f.id);
+  assert.ok(extIds.includes('ALPHA-06') && extIds.includes('ALPHA-07') && extIds.includes('ALPHA-08'));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'evergreen-queue-test-'));
+  const prDir = path.join(tmpDir, 'src/desk/paper-recorder');
+  const testsDir = path.join(prDir, '__tests__');
+  fs.mkdirSync(testsDir, { recursive: true });
+  try {
+    // 0. Pure type-only file (`*-types.ts`) must be skipped by Priority 1
+    fs.writeFileSync(path.join(prDir, 'alpha-types.ts'), 'export interface Foo { a: number; }\n');
+    assert.deepEqual(discoverEvergreenMissions(tmpDir), []);
+
+    // 1. Untested runtime module triggers EVERGREEN-TEST-*, and sibling substring import must NOT mask it
+    fs.writeFileSync(path.join(prDir, 'alpha-sample.ts'), 'export const x = 1;\n');
+    fs.writeFileSync(path.join(testsDir, 'alpha-sample-extra.test.ts'), "import '../alpha-sample-extra';\n");
+    const m1 = discoverEvergreenMissions(tmpDir);
+    assert.equal(m1.length, 1);
+    assert.equal(m1[0].id, 'EVERGREEN-TEST-ALPHA-SAMPLE');
+
+    // 2. Once tested, oversized module (>320 LOC) triggers EVERGREEN-MOD-* with proportional weight
+    fs.writeFileSync(path.join(testsDir, 'alpha-sample.test.ts'), "import '../alpha-sample';\n");
+    fs.writeFileSync(path.join(prDir, 'alpha-sample.ts'), `${'export const a = 1;\n'.repeat(550)}`);
+    const m2 = discoverEvergreenMissions(tmpDir);
+    assert.equal(m2.length, 1);
+    assert.equal(m2[0].id, 'EVERGREEN-MOD-ALPHA-SAMPLE');
+    assert.ok(m2[0].weight > 12, `Expected proportional weight > 12, got ${m2[0].weight}`);
+
+    // 3. Once under 320 LOC, executable `: any` triggers EVERGREEN-TYPE-*, while comment `zero : any` does NOT
+    fs.writeFileSync(path.join(prDir, 'alpha-sample.ts'), 'export function f(v: any) { return v; }\n');
+    const m3 = discoverEvergreenMissions(tmpDir);
+    assert.equal(m3.length, 1);
+    assert.equal(m3[0].id, 'EVERGREEN-TYPE-ALPHA-SAMPLE');
+
+    fs.writeFileSync(path.join(prDir, 'alpha-sample.ts'), '/** Strictly typed, zero `: any` */\nexport function f(v: number): number { return v; }\n');
+    assert.deepEqual(discoverEvergreenMissions(tmpDir), []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

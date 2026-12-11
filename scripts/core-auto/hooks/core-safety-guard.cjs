@@ -25,6 +25,7 @@ const PROTECTED_EDIT_BASENAMES = new Set([
   'paper-trades.db-journal',
   'poly-risk-guard.cjs',
   'core-opt-metrics.mjs',
+  'core-opt-evergreen-queue.mjs',
   'alpha-rd-benchmark.mjs',
   'alpha-rd-benchmark-scoring.mjs',
   'alpha-rd-cross-venue-scoring.mjs',
@@ -313,6 +314,7 @@ function checkBashCommand(cmd) {
   for (const locked of [
     'poly-risk-guard.cjs',
     'core-opt-metrics.mjs',
+    'core-opt-evergreen-queue.mjs',
     'alpha-rd-benchmark.mjs',
     'alpha-rd-benchmark-scoring.mjs',
     'alpha-rd-cross-venue-scoring.mjs',
