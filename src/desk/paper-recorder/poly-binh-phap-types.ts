@@ -70,6 +70,8 @@ export interface FiveSpiesInput {
   newsCount: number;
   umaRiskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
   umaCodes: string[];
+  /** Side-aligned Kalshi−Polymarket mid gap in bps (positive = other venue agrees with side). */
+  crossVenueGapBps?: number | null;
 }
 
 export interface FiveSpiesReport {
@@ -98,6 +100,7 @@ export type TacticalWeapon =
   | 'HOA_CONG_TAKER'
   | 'PHUC_KICH_MAKER'
   | 'KY_CHINH_BASKET'
+  | 'SHADOW_PROBE'
   | 'BAT_CHIEN';
 
 export interface TacticalPrescription {

@@ -12,10 +12,10 @@ description: "Load before choosing tactical weapon, sizing, or Đổi Quân swap
 - `AN_BINH` (`buffer <= $5`): `$0` active entries; harvest/trim or `--mode shadow --size 25` only.
 
 ## 2. Địa Hình (`Terrain`) -> Vũ Khí (`Weapon`)
-- `TUYET_DIA` (`UMA=HIGH`, `SUBJECTIVE_WORDING`, `<1h`) & `QUAI_DIA` (`>14d`, `<45bps/d`): **BẤT_CHIẾN** (vetoed).
-- `AI_DIA` (`spread > 2.2c` / `PASSIVE_SNIPER_ONLY`) or `<3/5` spies: **`PHỤC_KÍCH_MAKER`** (0%-fee resting bid `< bestAsk`).
-- `THONG_DIA` / `TRANH_DIA` with `>=3/5` spies: **`HỎA_CÔNG_TAKER`**.
-- Coupled 2-leg NegRisk with `terrain.allowTaker`: **`KỲ_CHÍNH_BASKET`** (`CHINH` + `KY` <= `maxStake` and `2/2` theme cap).
+- `TUYET_DIA` (`UMA=HIGH`/`SUBJECTIVE`/`<1h`) & `QUAI_DIA` (`>14d`,`<45bps/d`): **BẤT_CHIẾN**.
+- `AI_DIA` (`spread>2.2c` / `PASSIVE_SNIPER_ONLY`) or `<3/5` spies: **`PHỤC_KÍCH_MAKER`** (0%-fee `< bestAsk`).
+- `THONG_DIA` / `TRANH_DIA` (`>=3/5` spies): **`HỎA_CÔNG_TAKER`**.
+- Coupled 2-leg NegRisk (`allowTaker`): **`KỲ_CHÍNH_BASKET`** (`CHINH`+`KY` <= `maxStake`, `2/2` theme).
 
 ## 3. Dụng Gián (`Five Spies` 0..5) & Anti-Decoy
 - `HUONG_GIAN` (NegRisk / `>=120bps/d`), `NOI_GIAN` (`SMART_MONEY`), `PHAN_GIAN` (`sideObi >= 0.12` / `microLead >= 12bps`), `SANH_GIAN` (tape `>=0.15` / news `>=2`), `TU_GIAN_CLEAN` (`LOW` UMA, CLEAN).
@@ -30,4 +30,4 @@ poly-ledger ambushes --sweep
 poly-ledger add-basket --theme <slug> --strategy <arm> --confidence <n> --thesis "<text>" --legs '[{"marketId":"...","side":"YES","sizeUsd":9,"entryPrice":0.42,"estProbYes":0.52,"role":"CHINH"},{"marketId":"...","side":"NO","sizeUsd":6,"entryPrice":0.88,"estProbYes":0.04,"role":"KY"}]'
 poly-ledger add --mode <active|shadow> --market <id> --side <YES|NO> --size <usd> --price <effPrice> --prob <pYes> --confidence <n> --strategy <arm> --theme <slug> --fee <r> --slippage-bps <bps> --source qwen --thesis "<text>"
 ```
-Before active `add`/`ambush`/`add-basket`, run `poly-ledger devil --market <id> --side <YES|NO> --prob <pYes> --size <usd>` and honor `KILL` blocks.
+Active `add`/`ambush`/`add-basket`: run `poly-ledger devil --market <id> --side <YES|NO> --prob <pYes> --size <usd>` & honor `KILL`. `AN_BINH`: `SHADOW_PROBE` allows 1 `add --mode shadow --size 25`. `Intel:` Kalshi gap `>=300bps` adds `SANH_GIAN`.

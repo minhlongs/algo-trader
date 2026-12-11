@@ -542,6 +542,7 @@ Execute one closed-loop PolyKit v4 Sun Tzu cycle on this single hot Metal KV slo
      * Thin book (\`ÁI_ĐỊA\`) or \`<3/5\` spies -> \`poly-ledger ambush ...\` (0%-fee resting Maker bid below \`bestAsk\`).
      * Coupled 2-leg NegRisk event -> \`poly-ledger add-basket ...\` (\`CHINH\` + \`KY\` within \`maxStake\`).
      * \`>=3/5\` spies on \`THÔNG_ĐỊA\`/\`TRANH_ĐỊA\` -> \`poly-ledger add ...\` (\`HỎA_CÔNG_TAKER\`).
+     * \`SHADOW_PROBE\` (\`AN_BINH\`) -> at most 1 \`poly-ledger add --mode shadow --size 25 ...\` per cycle ($0-risk learning, no devil needed).
      * Finish with \`poly-ledger handoff --write ... && poly-ledger scorecard\`.
 
 ### Path B — When \`NextMode\` is \`watch\`

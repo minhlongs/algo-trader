@@ -165,7 +165,7 @@ export function evaluateFiveSpies(input: FiveSpiesInput): FiveSpiesReport {
   if (sideObi >= 0.12 || sideMicroLead >= 12) spies.push('PHAN_GIAN');
   const tapeAligned =
     input.tapeDominantSide === input.side && input.tapeImbalance !== null && Math.abs(input.tapeImbalance) >= 0.15;
-  if (tapeAligned || input.newsCount >= 2) spies.push('SANH_GIAN');
+  if (tapeAligned || input.newsCount >= 2 || (input.crossVenueGapBps ?? 0) >= 300) spies.push('SANH_GIAN');
   if (input.umaRiskLevel === 'LOW' && input.umaCodes.length === 0) spies.push('TU_GIAN_CLEAN');
 
   const tapeDistributingAgainstWhale =

@@ -164,4 +164,35 @@ describe('PolyKit v4 Sun Tzu Quant Warfare Engine (poly-binh-phap-engine & tacti
     expect(swaps[0].candidateId).toBe('0xfast-btc');
     expect(swaps[0].velocityRatio).toBeGreaterThanOrEqual(2.5);
   });
+
+  it('routes AN_BINH to SHADOW_PROBE when edge >= 5%, keeps BAT_CHIEN on decoy/thin edge, and credits Kalshi >=300bps to SANH_GIAN', () => {
+    const freeze = computeWarPosture({ dailyRealizedPnl: -55, openMtmPnl: 0, maxDailyDrawdownUsd: 50 });
+    const terrain = classifyMarketTerrain({
+      umaRiskLevel: 'LOW', umaFlags: [], hoursToExpiry: 48, spread: 0.01,
+      sufficientDepth: true, executionRegime: 'TIGHT', velocityBpsPerDay: 150, allowMediumUma: false,
+    });
+    const gapSpies = evaluateFiveSpies({
+      side: 'YES', velocityBpsPerDay: 80, sideObi4c: 0, sideMicroLeadBps: 0,
+      tapeImbalance: 0, tapeDominantSide: 'NEUTRAL', newsCount: 0, umaRiskLevel: 'LOW', umaCodes: [],
+      crossVenueGapBps: 350,
+    });
+    expect(gapSpies.spiesAligned).toContain('SANH_GIAN');
+
+    const shadow = prescribeTacticalOrder({
+      posture: freeze, terrain, spies: gapSpies, side: 'YES', pWin: 0.62, effPrice: 0.55, bestBid: 0.53, bestAsk: 0.55,
+    });
+    expect(shadow.weapon).toBe('SHADOW_PROBE');
+    expect(shadow.recommendedStakeUsd).toBe(25);
+
+    const lowEdge = prescribeTacticalOrder({
+      posture: freeze, terrain, spies: gapSpies, side: 'YES', pWin: 0.57, effPrice: 0.55, bestBid: 0.53, bestAsk: 0.55,
+    });
+    expect(lowEdge.weapon).toBe('BAT_CHIEN');
+
+    const decoy = prescribeTacticalOrder({
+      posture: freeze, terrain, spies: { ...gapSpies, decoyTrapDetected: true, decoyReason: 'TỬ_GIÁN' },
+      side: 'YES', pWin: 0.70, effPrice: 0.55, bestBid: 0.53, bestAsk: 0.55,
+    });
+    expect(decoy.weapon).toBe('BAT_CHIEN');
+  });
 });

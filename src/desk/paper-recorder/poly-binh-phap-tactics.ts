@@ -104,17 +104,26 @@ export function prescribeTacticalOrder(opts: {
   isMultiLegEvent?: boolean;
 }): TacticalPrescription {
   const { posture, terrain, spies, side, pWin, effPrice, bestBid, bestAsk } = opts;
-  if (posture.mode === 'AN_BINH' || !terrain.tradeable || spies.decoyTrapDetected) {
+  if (!terrain.tradeable || spies.decoyTrapDetected) {
     return {
       weapon: 'BAT_CHIEN',
       side,
       recommendedStakeUsd: 0,
       makerLimitPrice: null,
-      summary: spies.decoyReason ?? (!terrain.tradeable ? terrain.reason : posture.rationale),
+      summary: spies.decoyReason ?? terrain.reason,
     };
   }
 
   const netTakerEdge = pWin - effPrice;
+  if (posture.mode === 'AN_BINH') {
+    if (netTakerEdge >= 0.05 - 1e-6) {
+      return {
+        weapon: 'SHADOW_PROBE', side, recommendedStakeUsd: 25, makerLimitPrice: null,
+        summary: `SHADOW_PROBE ($0 risk: add --mode shadow --size 25, edge=${(netTakerEdge * 100).toFixed(1)}%)`,
+      };
+    }
+    return { weapon: 'BAT_CHIEN', side, recommendedStakeUsd: 0, makerLimitPrice: null, summary: posture.rationale };
+  }
   const rawKellyUsd = 1000 * 0.25 * Math.max(0, netTakerEdge / Math.max(0.05, 1 - effPrice));
   const stake = r2(Math.min(posture.maxStakeUsd, Math.max(10, rawKellyUsd || 10)));
 
