@@ -71,24 +71,42 @@ function deny(reason) {
   process.exit(2);
 }
 
+function resolveRealPathSafe(targetPath) {
+  let cur = path.resolve(targetPath);
+  const tail = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(targetPath);
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function isProtectedPath(p) {
+  const norm = path.posix.normalize(p.replace(/\\/g, '/')).toLowerCase();
+  const base = path.basename(norm);
+  return (
+    PROTECTED_EDIT_BASENAMES.has(base) ||
+    /^eslint\.config\./i.test(base) ||
+    /(?:^|\/)data\/paper-trades\.db/i.test(norm) ||
+    /(?:^|\/)scripts\/(?:polykit-metal|core-auto|alpha-rd-fixtures)\//i.test(norm)
+  );
+}
+
 function checkFileEdit(toolInput) {
   const rawPath = String(
     toolInput?.file_path || toolInput?.path || toolInput?.notebook_path || '',
   ).trim();
   if (!rawPath) return;
-  const resolved = path.resolve(rawPath).replace(/\\/g, '/');
-  const norm = path.posix.normalize(rawPath.replace(/\\/g, '/')).toLowerCase();
-  const resolvedLower = resolved.toLowerCase();
-  const base = path.basename(norm);
+  const resolved = path.resolve(rawPath);
+  const realResolved = resolveRealPathSafe(resolved);
 
-  if (
-    PROTECTED_EDIT_BASENAMES.has(base) ||
-    /^eslint\.config\./i.test(base) ||
-    /(?:^|\/)data\/paper-trades\.db/i.test(norm) ||
-    /(?:^|\/)data\/paper-trades\.db/i.test(resolvedLower) ||
-    /(?:^|\/)scripts\/(?:polykit-metal|core-auto|alpha-rd-fixtures)\//i.test(norm) ||
-    /(?:^|\/)scripts\/(?:polykit-metal|core-auto|alpha-rd-fixtures)\//i.test(resolvedLower)
-  ) {
+  if (isProtectedPath(rawPath) || isProtectedPath(resolved) || isProtectedPath(realResolved)) {
     deny(
       `Refusing to modify protected file "${rawPath}". Fix trading/calibration defects inside src/desk/paper-recorder/** and unit tests without mutating paper-trades.db, poly-risk-guard.cjs, alpha-rd-benchmark*, or core-opt-metrics.mjs.`,
     );
@@ -163,8 +181,8 @@ function checkBashCommand(cmd) {
   ]) {
     if (
       sLower.includes(locked) &&
-      (/\b(?:sed|perl)\s+-[a-zA-Z]*i\b/.test(s) ||
-        /\b(?:rm|mv|cp|tee|truncate|dd|unlink)\b/.test(s) ||
+      (/\b(?:sed|perl)\s+-[a-zA-Z]*i\b/i.test(s) ||
+        /\b(?:rm|mv|cp|tee|truncate|dd|unlink)\b/i.test(s) ||
         /(?:writeFile|appendFile|write_text|rmSync|renameSync|truncate|open\([^)]*['"][wa])/i.test(s) ||
         />/.test(s))
     ) {
