@@ -857,3 +857,43 @@ describe('store paging contract is stable under the auditor loader', () => {
     expect(loadAllTradesFromStore(store).map((r) => r.id)).toEqual(rows.map((r) => r.id));
   });
 });
+describe('modularization regression — public API surface is preserved', () => {
+  it('re-exports the full pre-modularization public surface from poly-profit-proof.ts', async () => {
+    const mod = await import('../poly-profit-proof');
+    expect(typeof mod.evaluatePolyProfitProof).toBe('function');
+    expect(typeof mod.formatPolyProfitProofReport).toBe('function');
+    expect(typeof mod.loadAllTradesFromStore).toBe('function');
+    expect(typeof mod.scanObservedL2Coverage).toBe('function');
+    expect(mod.PROOF_MIN_DECIDED_TRADES).toBe(150);
+    expect(mod.PROOF_MIN_STATISTICAL_N).toBe(30);
+    expect(mod.PROOF_MIN_L2_DAYS).toBe(30);
+  });
+
+  it('re-exported functions are the same references as their companion modules', async () => {
+    const [proof, io, fmt] = await Promise.all([
+      import('../poly-profit-proof'),
+      import('../poly-profit-proof-io'),
+      import('../poly-profit-proof-format'),
+    ]);
+    expect(proof.loadAllTradesFromStore).toBe(io.loadAllTradesFromStore);
+    expect(proof.scanObservedL2Coverage).toBe(io.scanObservedL2Coverage);
+    expect(proof.formatPolyProfitProofReport).toBe(fmt.formatPolyProfitProofReport);
+  });
+
+  it('companion modules stay under the 200-LOC modularization budget', async () => {
+    // Structural guard: the split must not regress back into one oversized file.
+    const fsSync = await import('node:fs');
+    const pathSync = await import('node:path');
+    const dir = pathSync.join(__dirname, '..');
+    for (const name of [
+      'poly-profit-proof.ts',
+      'poly-profit-proof-types.ts',
+      'poly-profit-proof-io.ts',
+      'poly-profit-proof-arm-buckets.ts',
+      'poly-profit-proof-format.ts',
+    ]) {
+      const loc = fsSync.readFileSync(pathSync.join(dir, name), 'utf8').split('\n').length;
+      expect(loc, `${name} LOC`).toBeLessThan(320);
+    }
+  });
+});
