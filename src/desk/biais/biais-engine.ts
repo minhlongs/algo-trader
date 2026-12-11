@@ -59,7 +59,6 @@ export class BiaisOrderFlowEngine {
       probability: row[type],
     })).sort((a, b) => b.probability - a.probability);
 
-    const selfProb = row[currentEvent];
     const clustering = analysis.diagonalClustering.find(
       (c) => c.eventType === currentEvent
     );

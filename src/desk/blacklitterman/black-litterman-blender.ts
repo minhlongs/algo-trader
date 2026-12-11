@@ -17,7 +17,7 @@ export class BlackLittermanBlender {
     views: InvestorView[],
     tau = 0.05
   ): BlackLittermanResult {
-    const { assetSymbols, covarianceMatrix, riskAversionLambda } = inputs;
+    const { assetSymbols, covarianceMatrix } = inputs;
     const N = assetSymbols.length;
 
     const { marketWeights, impliedPriorReturns: Pi } =
