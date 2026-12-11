@@ -31,12 +31,10 @@ export class QueueStuffingDetector {
 
     let cancelCount = 0;
     let tradeCount = 0;
-    let newCount = 0;
 
     for (const e of this.events) {
       if (e.eventType === 'CANCEL') cancelCount++;
       else if (e.eventType === 'TRADE') tradeCount++;
-      else if (e.eventType === 'NEW' || e.eventType === 'REPLACE') newCount++;
     }
 
     // Cancel-to-trade ratio (smoothed to avoid division by zero)

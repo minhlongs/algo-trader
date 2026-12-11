@@ -72,7 +72,7 @@ export class CexVelocityDetector {
     this.tickHistory = this.tickHistory.filter((t) => t.timestampMs >= cutoff);
   }
 
-  public analyzeFlow(nowMs?: number): ToxicFlowAnalysis {
+  public analyzeFlow(_nowMs?: number): ToxicFlowAnalysis {
     if (this.tickHistory.length < 2) {
       return {
         velocity: 0,
