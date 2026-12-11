@@ -12,6 +12,10 @@ export interface CrossVenueIntel {
     title: string;
     score: number;
     yesMid: number;
+    /** Top-of-book YES bid (null when the public REST payload omits it). */
+    yesBid: number | null;
+    /** Top-of-book YES ask (null when the public REST payload omits it). */
+    yesAsk: number | null;
     closeTime: string | null;
   } | null;
   news: NewsVelocity | null;
@@ -56,6 +60,8 @@ export async function fetchCrossVenueIntel(
         title: matched.market.title,
         score: matched.score,
         yesMid: matched.market.yesMid,
+        yesBid: matched.market.yesBid ?? null,
+        yesAsk: matched.market.yesAsk ?? null,
         closeTime: matched.market.closeTime,
       };
     }

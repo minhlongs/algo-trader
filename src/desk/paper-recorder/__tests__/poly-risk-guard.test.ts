@@ -110,18 +110,33 @@ describe('poly-risk-guard PreToolUse hook', () => {
       ).code,
     ).toBe('P3_KELLY_OVERSIZE');
 
-    // Valid NO trade (even with `;` and `>` inside quoted --thesis!): prob(YES)=0.70 => pWin(NO)=0.30 vs price=0.2084 => netEdge=9.16%, quarterKelly=$28.92 => size $28 allowed
+    // Valid NO trade (even with `;` and `>` inside quoted --thesis!): prob(YES)=0.70 => pWin(NO)=0.30 vs price=0.2084 => netEdge=9.16%, quarterKelly=$28.92.
+    // Price < 0.25 sits in the long-shot tail band => P3_TAIL_RISK_STAKE_CAP = $17.50 (50 * 0.35), so size $17 is the largest allowed stake.
     const ok = evaluateToolCall(
       {
         tool_name: 'Bash',
         tool_input: {
           command:
-            'poly-ledger add --market 0xboe --side NO --size 28 --price 0.2084 --prob 0.70 --confidence 0.72 --theme central-banks --thesis "MPC split vote > 3 dissenters makes 25bps hike overpriced at 80%; risk: wage surprise"',
+            'poly-ledger add --market 0xboe --side NO --size 17 --price 0.2084 --prob 0.70 --confidence 0.72 --theme central-banks --thesis "MPC split vote > 3 dissenters makes 25bps hike overpriced at 80%; risk: wage surprise"',
         },
       },
       { dbPath, now },
     );
     expect(ok.blocked).toBe(false);
+
+    // Same trade at $28 breaches the long-shot tail cap ($17.50) -> blocked with P3_TAIL_RISK_STAKE_CAP
+    expect(
+      evaluateToolCall(
+        {
+          tool_name: 'Bash',
+          tool_input: {
+            command:
+              'poly-ledger add --market 0xboe --side NO --size 28 --price 0.2084 --prob 0.70 --confidence 0.72 --theme central-banks --thesis "Oversized vs long-shot tail cap at price 0.2084"',
+          },
+        },
+        { dbPath, now },
+      ).code,
+    ).toBe('P3_TAIL_RISK_STAKE_CAP');
   });
 
   it('blocks duplicate market, theme >= 2 correlation cap, and -5% daily drawdown circuit breaker', () => {

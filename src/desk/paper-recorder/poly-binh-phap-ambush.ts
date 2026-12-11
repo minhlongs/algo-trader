@@ -1,13 +1,21 @@
 /**
- * poly-binh-phap-ambush.ts — Honest 0%-Fee Resting Maker Ambush Engine (<200 LOC).
+ * poly-binh-phap-ambush.ts — Honest 0%-Fee Resting Maker Ambush Engine.
  * Ch. 3 & 6 (Mưu Công / Hư Thực): Fills ONLY when live CLOB bestAsk or post-placement print <= limit_price.
+ * ALPHA-04: optional Engine C maintenance hook — CANCEL_ADVERSE pulls the bid before fill
+ * evaluation, REPRICE lowers limit_price so the fill check uses the fresh edge. The live
+ * probe factory (makeAmbushMaintenanceProbe + makeSweepSnapshotCache) lives here so the
+ * ambush engine owns its own maintenance evaluation end-to-end.
  */
 
 import { DatabaseSync } from 'node:sqlite';
 import type { PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
 import { computeWarPosture } from './poly-binh-phap-engine';
 import { validateThesisSideConsistency } from './poly-realtime-streamer';
+import { inspectMarketLive, type MarketInspectionReport } from './poly-desk-inspector';
+import { evaluateMakerQuoteMaintenance } from './poly-cross-venue-transfer-engine';
+import { computeMicrostructureToxicity } from './poly-cross-venue-microprice';
 import type { MakerAmbushRow, WarPostureState } from './poly-binh-phap-types';
+import type { MakerMaintenanceReport, PolymarketTargetBook } from './poly-cross-venue-types';
 
 function ensureAmbushTable(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS poly_maker_ambushes (
@@ -130,25 +138,128 @@ export function listMakerAmbushes(
   }
 }
 
+function cancelRestingAmbush(store: SqlitePaperStore, id: string): boolean {
+  const db = new DatabaseSync(store.dbPath);
+  try {
+    db.exec('PRAGMA busy_timeout = 3000;');
+    const res = db.prepare("UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE id = ? AND status = 'resting'").run(id);
+    return Number(res.changes ?? 0) === 1;
+  } finally { db.close(); }
+}
+
+function repriceRestingAmbush(store: SqlitePaperStore, id: string, newLimitPrice: number): boolean {
+  const db = new DatabaseSync(store.dbPath);
+  try {
+    db.exec('PRAGMA busy_timeout = 3000;');
+    const res = db.prepare("UPDATE poly_maker_ambushes SET limit_price = ? WHERE id = ? AND status = 'resting'").run(newLimitPrice, id);
+    return Number(res.changes ?? 0) === 1;
+  } finally { db.close(); }
+}
+
+// ─── ALPHA-04: Engine C maker-quote maintenance probe (best-effort) ───────────
+// Sweep call sites pass this to sweepAndFillMakerAmbushes: each resting bid is
+// re-checked against the live Polymarket book. CANCEL_ADVERSE pulls the bid BEFORE
+// fill evaluation; REPRICE lowers limit_price so the fill check uses the fresh edge.
+// A throwing probe is fail-open (bid kept as-is) — maintenance must never block fills.
+
+/** Memoizes inspectMarketLive per conditionId+size within ONE sweep (bounds extra fetches). */
+export function makeSweepSnapshotCache(): (conditionId: string, sizeUsd: number) => Promise<MarketInspectionReport | null> {
+  const cache = new Map<string, Promise<MarketInspectionReport | null>>();
+  return (conditionId, sizeUsd) => {
+    const key = `${conditionId}:${sizeUsd}`;
+    let pending = cache.get(key);
+    if (!pending) {
+      pending = inspectMarketLive(conditionId, { sizeUsd, includeTape: false }).catch(() => null);
+      cache.set(key, pending);
+    }
+    return pending;
+  };
+}
+
+export function makeAmbushMaintenanceProbe(
+  fetchSnap: (conditionId: string, sizeUsd: number) => Promise<MarketInspectionReport | null>,
+): (amb: MakerAmbushRow) => Promise<MakerMaintenanceReport | null> {
+  return async (amb) => {
+    const snap = await fetchSnap(amb.condition_id, amb.size_usd);
+    if (!snap) return null;
+    const sideSnap = amb.side === 'YES' ? snap.yes : snap.no;
+    const sideFair = sideSnap.microPrice ?? sideSnap.vwapPrice ?? null;
+    if (sideFair === null || !Number.isFinite(sideFair)) return null;
+    const fairYes = amb.side === 'YES' ? sideFair : 1 - sideFair;
+    const pWinSide = amb.side === 'YES' ? amb.est_prob_yes : 1 - amb.est_prob_yes;
+    const initialEdgeBps = Math.max(0, Math.round((pWinSide - amb.limit_price) * 10_000));
+    const book: PolymarketTargetBook = {
+      conditionId: snap.conditionId,
+      title: snap.question,
+      yesBid: snap.yes.bestBid ?? snap.yes.bestAsk ?? 0,
+      yesAsk: snap.yes.bestAsk ?? snap.yes.bestBid ?? 0,
+      yesBidSizeUsd: snap.yes.bidDepthWithin4cUsd,
+      yesAskSizeUsd: snap.yes.depthWithin4cUsd,
+      closeTimeMs: null,
+      oracleClass: 'UMA_OBJECTIVE',
+      yesObi4c: snap.yes.obi4c,
+      tapeImbalance: snap.tape?.tapeImbalance ?? null,
+      tapeDominantSide: snap.tape?.dominantSide ?? null,
+      observedAtMs: Date.now(),
+    };
+    const tox = computeMicrostructureToxicity(book, amb.side, 0);
+    return evaluateMakerQuoteMaintenance({
+      side: amb.side,
+      restingLimitPrice: amb.limit_price,
+      initialEdgeBps,
+      currentFairProbYes: fairYes,
+      basisBufferBps: 20,
+      refQuoteAgeMs: 0,
+      toxicityScore: tox.toxicityScore,
+    });
+  };
+}
+
 export async function sweepAndFillMakerAmbushes(
   store: SqlitePaperStore,
   opts: {
     nowMs?: number;
     quoteProbe?: (ambush: MakerAmbushRow) => Promise<{ bestAsk: number | null; lowestPrintSincePlacement: number | null }>;
+    /**
+     * ALPHA-04 Engine C maker-quote maintenance (best-effort). CANCEL_ADVERSE cancels the
+     * resting bid BEFORE fill evaluation; REPRICE lowers limit_price so the fill check uses
+     * the fresh edge. A throwing probe is fail-open (bid kept as-is).
+     */
+    maintenanceProbe?: (ambush: MakerAmbushRow) => Promise<MakerMaintenanceReport | null>;
   } = {},
 ): Promise<PaperTradeRow[]> {
   const now = opts.nowMs ?? Date.now();
   const resting = listMakerAmbushes(store, { restingOnly: true, nowMs: now });
-  if (resting.length === 0 || !opts.quoteProbe) return [];
+  if (resting.length === 0 || (!opts.quoteProbe && !opts.maintenanceProbe)) return [];
 
   const filled: PaperTradeRow[] = [];
   for (const amb of resting) {
-    const quote = await opts.quoteProbe(amb);
-    const crossedByAsk = quote.bestAsk !== null && quote.bestAsk > 0 && quote.bestAsk <= amb.limit_price + 1e-6;
+    let current = amb;
+    if (opts.maintenanceProbe) {
+      let maint: MakerMaintenanceReport | null = null;
+      try {
+        maint = await opts.maintenanceProbe(amb);
+      } catch {
+        maint = null; // Fail-open: a broken maintenance probe must never cancel or reprice a resting bid
+      }
+      if (maint?.decision === 'CANCEL_ADVERSE') {
+        cancelRestingAmbush(store, amb.id);
+        continue;
+      }
+      if (maint?.decision === 'REPRICE' && maint.suggestedLimitPrice !== null && Number.isFinite(maint.suggestedLimitPrice)) {
+        const newLimit = Math.min(Math.max(maint.suggestedLimitPrice, 0.02), 0.96);
+        if (newLimit < current.limit_price && repriceRestingAmbush(store, amb.id, newLimit)) {
+          current = { ...current, limit_price: newLimit };
+        }
+      }
+    }
+    if (!opts.quoteProbe) continue;
+    const quote = await opts.quoteProbe(current);
+    const crossedByAsk = quote.bestAsk !== null && quote.bestAsk > 0 && quote.bestAsk <= current.limit_price + 1e-6;
     const crossedByPrint =
       quote.lowestPrintSincePlacement !== null &&
       quote.lowestPrintSincePlacement > 0 &&
-      quote.lowestPrintSincePlacement <= amb.limit_price + 1e-6;
+      quote.lowestPrintSincePlacement <= current.limit_price + 1e-6;
     if (!crossedByAsk && !crossedByPrint) continue;
 
     const posture = currentPostureForStore(store, now);
@@ -179,7 +290,7 @@ export async function sweepAndFillMakerAmbushes(
     try {
       store.record({
         id: tradeId, marketId: amb.condition_id, side: amb.side,
-        sizeUsd: Math.min(amb.size_usd, posture.maxStakeUsd), entryPrice: amb.limit_price,
+        sizeUsd: Math.min(amb.size_usd, posture.maxStakeUsd), entryPrice: current.limit_price,
         strategy: amb.strategy_arm, source: 'binh-phap-maker', confidence: amb.confidence,
         estProb: amb.est_prob_yes, thesis: `[PHỤC_KÍCH_MAKER 0%-fee] ${amb.thesis}`,
         theme: amb.theme, takerFee: 0, slippageBps: 0, mode: 'active', createdAt: now,

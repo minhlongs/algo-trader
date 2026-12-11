@@ -25,6 +25,7 @@ import {
   writePolySessionHandoff,
   type BatchBooksFetcher,
 } from '../poly-realtime-streamer';
+import { evaluateLongshotCalibrationGuard } from '../poly-longshot-guard';
 
 describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
   let tmpDir: string;
@@ -1175,6 +1176,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(extremeResult.entered).toBe(false);
     expect(extremeResult.entered === false && extremeResult.reason).toContain('EXTREME_LONGSHOT_YES');
     expect(extremeResult.entered === false && extremeResult.reason).toContain('blocked');
+    // The gate reason must carry the Jon-Becker guard action itself (BLOCK_TAKER_LONGSHOT)
+    expect(extremeResult.entered === false && extremeResult.reason).toContain('BLOCK_TAKER_LONGSHOT');
 
     // RETAIL_LONGSHOT_YES: YES @ 0.20 (< 0.25) — Taker requires >=8% adjusted edge
     // pYes=0.30 vs effPrice~0.20 -> raw edge 10% clears floor, haircut 3% -> 7% < 8% hurdle
@@ -1212,6 +1215,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     });
     expect(retailResult.entered).toBe(false);
     expect(retailResult.entered === false && retailResult.reason).toContain('RETAIL_LONGSHOT_YES');
+    // Adjusted edge 7% < 8% hurdle -> guard demands passive maker flow (PASSIVE_MAKER_ONLY)
+    expect(retailResult.entered === false && retailResult.reason).toContain('PASSIVE_MAKER_ONLY');
 
     // Oracle-exempt: YES @ 0.12 with primary-source oracle — Taker allowed
     // pYes=0.22 vs effPrice~0.12 -> raw edge 10%, no haircut with oracle -> clears
@@ -1275,5 +1280,27 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       batchBooksFetcher: retailPositiveBooks,
     });
     expect(retailPositiveResult.entered).toBe(true);
+
+    // Direct evaluateLongshotCalibrationGuard unit assertions — same math the entry gate uses:
+    // EXTREME (YES < 0.15) Taker without oracle -> BLOCK_TAKER_LONGSHOT
+    expect(
+      evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.12,
+        rawNetEdge: 0.10,
+        executionStyle: 'TAKER',
+        hasPrimarySourceOracle: false,
+      }).action,
+    ).toBe('BLOCK_TAKER_LONGSHOT');
+    // RETAIL (YES < 0.25) Taker: 10% raw edge - 3% haircut = 7% < 8% hurdle -> PASSIVE_MAKER_ONLY
+    expect(
+      evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.20,
+        rawNetEdge: 0.10,
+        executionStyle: 'TAKER',
+        hasPrimarySourceOracle: false,
+      }).action,
+    ).toBe('PASSIVE_MAKER_ONLY');
   });
 });
