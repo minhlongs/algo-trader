@@ -129,6 +129,70 @@ describe('SqlitePaperStore', () => {
     expect(store.get('ok-est-hi')!.est_prob).toBe(0.999);
   });
 
+  it('rejects invalid side and blank market_id at record() boundary', () => {
+    // side drives every payout branch (computeResolution throws on anything
+    // but YES/NO), so a casing-drifted side would strand the row open forever
+    // while still counting toward exposure.
+    expect(() => store.record(makeTrade({ id: 'bad-side-cs', side: 'Yes' as 'YES' }))).toThrow(/side/);
+    expect(() => store.record(makeTrade({ id: 'bad-side-empty', side: '' as 'YES' }))).toThrow(/side/);
+    expect(store.get('bad-side-cs')).toBeNull();
+    // market_id is the resolution join key — blank ids can never resolve and
+    // would zombie-lock capital.
+    expect(() => store.record(makeTrade({ id: 'bad-mid-empty', marketId: '' }))).toThrow(/market_id/);
+    expect(() => store.record(makeTrade({ id: 'bad-mid-ws', marketId: '   ' }))).toThrow(/market_id/);
+    expect(store.get('bad-mid-empty')).toBeNull();
+    // valid side/market still insert
+    store.record(makeTrade({ id: 'ok-side-no', side: 'NO' }));
+    expect(store.get('ok-side-no')!.side).toBe('NO');
+  });
+
+  it('markResolved rejects corrupted settlement payloads instead of binding NULLs', () => {
+    store.record(makeTrade({ id: 'res-guard' }));
+    const base = {
+      exitPrice: 1, pnl: 150, outcome: 'YES' as const,
+      resolutionSource: 'clob-api', resolvedAt: 5000,
+    };
+    // SQLite binds NaN/Infinity as NULL — a corrupted payload would close the
+    // row with no economics, poisoning stats and the Brier scorecard.
+    expect(() => store.markResolved('res-guard', { ...base, exitPrice: NaN })).toThrow(/exit_price/);
+    expect(() => store.markResolved('res-guard', { ...base, exitPrice: 1.5 })).toThrow(/exit_price/);
+    expect(() => store.markResolved('res-guard', { ...base, pnl: Infinity })).toThrow(/pnl/);
+    expect(() => store.markResolved('res-guard', { ...base, resolvedAt: 0 })).toThrow(/resolvedAt/);
+    expect(() => store.markResolved('res-guard', { ...base, outcome: 'MAYBE' as 'YES' })).toThrow(/outcome/);
+    // row untouched by every rejected attempt
+    const row = store.get('res-guard')!;
+    expect(row.status).toBe('open');
+    expect(row.pnl).toBeNull();
+    // valid settlement still applies
+    expect(store.markResolved('res-guard', base)).toBe(true);
+    expect(store.get('res-guard')!.pnl).toBe(150);
+    // exitPrice 0 is a VALID losing settlement (computeResolution pays $0) —
+    // the [0,1] inclusive lower bound must not be tightened by refactor.
+    store.record(makeTrade({ id: 'res-guard-lose' }));
+    expect(
+      store.markResolved('res-guard-lose', { ...base, exitPrice: 0, pnl: -100, outcome: 'NO' }),
+    ).toBe(true);
+    expect(store.get('res-guard-lose')!.exit_price).toBe(0);
+  });
+
+  it('closeEarly rejects non-finite or out-of-range exit prices and pnl', () => {
+    store.record(makeTrade({ id: 'early-guard' }));
+    const base = { exitPrice: 0.95, pnl: 137.5, reason: 'manual-early-exit', closedAt: 7000 };
+    expect(() => store.closeEarly('early-guard', { ...base, exitPrice: NaN })).toThrow(/exit price/);
+    expect(() => store.closeEarly('early-guard', { ...base, exitPrice: 0 })).toThrow(/exit price/);
+    expect(() => store.closeEarly('early-guard', { ...base, exitPrice: 1 })).toThrow(/exit price/);
+    expect(() => store.closeEarly('early-guard', { ...base, pnl: NaN })).toThrow(/pnl/);
+    expect(() => store.closeEarly('early-guard', { ...base, closedAt: -1 })).toThrow(/closedAt/);
+    expect(() => store.closeEarly('early-guard', { ...base, closedAt: 0 })).toThrow(/closedAt/);
+    const row = store.get('early-guard')!;
+    expect(row.status).toBe('open');
+    expect(store.closeEarly('early-guard', base)).toBe(true);
+    const closed = store.get('early-guard')!;
+    expect(closed.status).toBe('closed');
+    expect(closed.exit_price).toBe(0.95);
+    expect(closed.pnl).toBe(137.5);
+  });
+
   it('insert is idempotent on id (INSERT OR IGNORE)', () => {
     store.record(makeTrade({ id: 'paper-dup' }));
     store.record(makeTrade({ id: 'paper-dup', sizeUsd: 999 }));

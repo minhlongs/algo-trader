@@ -287,6 +287,23 @@ export class SqlitePaperStore {
    * shares = size_usd / entry_price downstream.
    */
   record(trade: PaperTradeRecordInput): void {
+    // side drives every downstream payout branch (computeResolution, MTM,
+    // close-early token lookup). A non-YES/NO value (e.g. 'Yes ' casing drift
+    // or a mislabelled string) would silently strand the row: resolution
+    // throws on it forever while the position still counts toward exposure.
+    if (trade.side !== 'YES' && trade.side !== 'NO') {
+      throw new Error(
+        `Invalid side ${String(trade.side)} for trade "${trade.id}" — must be exactly 'YES' or 'NO'`,
+      );
+    }
+    // market_id is the resolution join key (resolveOpenPaperTrades looks the
+    // market up by it) and the theme-lockout grouping field. Empty/whitespace
+    // ids can never resolve and would zombie-lock capital indefinitely.
+    if (typeof trade.marketId !== 'string' || !trade.marketId.trim()) {
+      throw new Error(
+        `Invalid market_id for trade "${trade.id}" — must be a non-empty condition id`,
+      );
+    }
     // Exclusive upper bound: entryPrice === 1 is unresolvable (computeResolution
     // and the CLI both reject >= 1), so accepting it would strand the row open.
     // Guard intentionally precedes INSERT OR IGNORE — invalid economics on a
@@ -556,6 +573,27 @@ export class SqlitePaperStore {
    * is unknown or already closed (resolution is idempotent).
    */
   markResolved(id: string, res: PaperTradeResolution): boolean {
+    // Fail-fast settlement guard (mirror of closeTradeEarlyLive wave-27 guard):
+    // a corrupted payload — non-finite exit_price/pnl, resolvedAt <= 0, or an
+    // outcome outside YES/NO — must never overwrite the ledger. SQLite binds
+    // NaN/Infinity as NULL and would silently null out exit_price/pnl,
+    // stranding the row 'closed' with no economics for stats/scorecard.
+    if (!Number.isFinite(res.exitPrice) || res.exitPrice < 0 || res.exitPrice > 1) {
+      throw new Error(
+        `Invalid resolution exit_price ${String(res.exitPrice)} for "${id}" — must be a finite number in [0, 1]`,
+      );
+    }
+    if (!Number.isFinite(res.pnl)) {
+      throw new Error(`Invalid resolution pnl ${String(res.pnl)} for "${id}" — must be a finite number`);
+    }
+    if (!Number.isFinite(res.resolvedAt) || res.resolvedAt <= 0) {
+      throw new Error(
+        `Invalid resolution resolvedAt ${String(res.resolvedAt)} for "${id}" — must be a positive epoch ms`,
+      );
+    }
+    if (res.outcome !== 'YES' && res.outcome !== 'NO') {
+      throw new Error(`Invalid resolution outcome ${String(res.outcome)} for "${id}" — must be 'YES' or 'NO'`);
+    }
     const result = this.db
       .prepare(
         `UPDATE paper_trades_v3
@@ -587,6 +625,23 @@ export class SqlitePaperStore {
     id: string,
     payload: { exitPrice: number; pnl: number; reason: string; closedAt: number },
   ): boolean {
+    // Fail-fast early-exit guard (mirror of the markResolved guard above):
+    // non-finite exit_price/pnl would bind as NULL in SQLite and close the
+    // row with no economics; exit_price outside (0, 1) is not a real CLOB
+    // fill price and would corrupt realized-P&L aggregates.
+    if (!Number.isFinite(payload.exitPrice) || payload.exitPrice <= 0 || payload.exitPrice >= 1) {
+      throw new Error(
+        `Invalid early-exit price ${String(payload.exitPrice)} for "${id}" — must be a finite number in (0, 1) exclusive`,
+      );
+    }
+    if (!Number.isFinite(payload.pnl)) {
+      throw new Error(`Invalid early-exit pnl ${String(payload.pnl)} for "${id}" — must be a finite number`);
+    }
+    if (!Number.isFinite(payload.closedAt) || payload.closedAt <= 0) {
+      throw new Error(
+        `Invalid early-exit closedAt ${String(payload.closedAt)} for "${id}" — must be a positive epoch ms`,
+      );
+    }
     const result = this.db
       .prepare(
         `UPDATE paper_trades_v3
