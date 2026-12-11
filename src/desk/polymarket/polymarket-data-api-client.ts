@@ -4,10 +4,10 @@
  * Endpoints — verified live 2026-11-12, do not "improve" from memory:
  * - Data API v2 trades:  GET https://data-api.polymarket.com/v2/trades?condition=<conditionId>
  *                        (filter by wallet with `user=`; `offset=` is rejected — pages are cursor-only)
- * - CLOB prices history: GET https://clob.polymarket.com/prices-history?market=<tokenId>&interval=..&fidelity=..
+ * - Data API v2 history: GET https://data-api.polymarket.com/v2/prices-history?token_id=<tokenId>&interval=..&bucket_seconds=..
  * - Data API v2 positions: GET https://data-api.polymarket.com/v2/positions?user=<wallet>
  *
- * The v1 `/trades` and `/positions` routes are RETIRED (HTTP 410) and must not be called.
+ * The CLOB `/prices-history` and v1 `/trades` / `/positions` routes are RETIRED (HTTP 410).
  *
  * Every parsed row carries a `source` label from `l2/l2-source-labels` so the KPI layer
  * can tell retroactive data from self-recorded L2 data.
@@ -22,13 +22,16 @@ import {
 import {
   positionSchema,
   positionsEnvelopeSchema,
+  pricesHistoryLegacyPointSchema,
   pricesHistorySchema,
+  pricesHistoryV2PointSchema,
   tradeSchema,
   tradesEnvelopeSchema,
 } from './polymarket-data-api-schemas';
 
 export const DATA_API_BASE = 'https://data-api.polymarket.com';
-export const CLOB_BASE = 'https://clob.polymarket.com';
+const MAX_HISTORY_PAGES = 20;
+const MS_EPOCH_THRESHOLD = 1e12;
 
 export class PolymarketDataApiError extends Error {
   readonly status: number;
@@ -66,10 +69,14 @@ export interface FetchTradesResult {
 
 export interface FetchPricesHistoryParams {
   tokenId: string;
-  /** CLOB interval, e.g. `1d`, `1w`, `max`. Defaults to `1d`. */
+  /** Interval, e.g. `1d`, `1w`, `max`. Defaults to `1d`. */
   interval?: string;
-  /** Resolution in minutes. Defaults to `1`. */
+  /** Resolution in minutes (mapped to `bucket_seconds = fidelity * 60` unless `bucketSeconds` is set). Defaults to `1`. */
   fidelity?: number;
+  /** Explicit resolution bucket in seconds for `/v2/prices-history`. */
+  bucketSeconds?: number;
+  /** Optional point limit for `/v2/prices-history`. */
+  limit?: number;
 }
 
 export interface RealPosition {
@@ -97,11 +104,37 @@ function buildTradesUrl(params: FetchTradesParams): string {
   return url.toString();
 }
 
-function buildPricesHistoryUrl(params: FetchPricesHistoryParams): string {
-  const url = new URL(`${CLOB_BASE}/prices-history`);
-  url.searchParams.set('market', params.tokenId);
+function buildPricesHistoryUrl(params: FetchPricesHistoryParams, cursor?: string): string {
+  const url = new URL(`${DATA_API_BASE}/v2/prices-history`);
+  url.searchParams.set('token_id', params.tokenId);
   url.searchParams.set('interval', params.interval ?? '1d');
-  url.searchParams.set('fidelity', String(params.fidelity ?? 1));
+
+  let bucketSeconds: number;
+  if (params.bucketSeconds !== undefined) {
+    if (!Number.isFinite(params.bucketSeconds) || params.bucketSeconds <= 0) {
+      throw new RangeError(`bucketSeconds must be a finite positive number, got ${String(params.bucketSeconds)}`);
+    }
+    bucketSeconds = Math.max(1, Math.round(params.bucketSeconds));
+  } else if (params.fidelity !== undefined) {
+    if (!Number.isFinite(params.fidelity) || params.fidelity <= 0) {
+      throw new RangeError(`fidelity must be a finite positive number, got ${String(params.fidelity)}`);
+    }
+    bucketSeconds = Math.max(60, Math.round(params.fidelity * 60));
+  } else {
+    bucketSeconds = 60;
+  }
+  url.searchParams.set('bucket_seconds', String(bucketSeconds));
+
+  if (params.limit !== undefined) {
+    if (!Number.isFinite(params.limit) || Math.floor(params.limit) < 1) {
+      throw new RangeError(`limit must be a finite integer >= 1, got ${String(params.limit)}`);
+    }
+    url.searchParams.set('limit', String(Math.floor(params.limit)));
+  }
+
+  if (cursor) {
+    url.searchParams.set('cursor', cursor);
+  }
   return url.toString();
 }
 
@@ -161,11 +194,44 @@ export function createPolymarketDataApiClient(options: PolymarketDataApiClientOp
     },
 
     async fetchPricesHistory(params: FetchPricesHistoryParams): Promise<PricesHistoryRow[]> {
-      const parsed = pricesHistorySchema.safeParse(await getJson(buildPricesHistoryUrl(params)));
-      if (!parsed.success) throw new Error(`Unexpected prices-history payload: ${parsed.error.message}`);
-      return parsed.data.history
-        .map((point) => makePricesHistoryRow({ t: point.t * 1000, tokenId: params.tokenId, price: point.p }))
-        .sort((a, b) => a.t - b.t);
+      const collected: PricesHistoryRow[] = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+
+      for (let page = 0; page < MAX_HISTORY_PAGES; page++) {
+        const parsed = pricesHistorySchema.safeParse(await getJson(buildPricesHistoryUrl(params, cursor)));
+        if (!parsed.success) throw new Error(`Unexpected prices-history payload: ${parsed.error.message}`);
+
+        if ('data' in parsed.data) {
+          for (const raw of parsed.data.data) {
+            const point = pricesHistoryV2PointSchema.safeParse(raw);
+            if (!point.success || point.data.timestamp <= 0) continue;
+            const tMs =
+              point.data.timestamp >= MS_EPOCH_THRESHOLD
+                ? point.data.timestamp
+                : point.data.timestamp * 1000;
+            collected.push(makePricesHistoryRow({ t: tMs, tokenId: params.tokenId, price: point.data.price }));
+          }
+
+          const pag = parsed.data.pagination;
+          const nextCursor = pag?.has_more && pag.next_cursor ? pag.next_cursor : null;
+          if (!nextCursor || params.limit !== undefined || seenCursors.has(nextCursor)) {
+            break;
+          }
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
+        } else {
+          for (const raw of parsed.data.history) {
+            const point = pricesHistoryLegacyPointSchema.safeParse(raw);
+            if (!point.success || point.data.t <= 0) continue;
+            const tMs = point.data.t >= MS_EPOCH_THRESHOLD ? point.data.t : point.data.t * 1000;
+            collected.push(makePricesHistoryRow({ t: tMs, tokenId: params.tokenId, price: point.data.p }));
+          }
+          break;
+        }
+      }
+
+      return collected.sort((a, b) => a.t - b.t);
     },
 
     async fetchPositions(wallet: string): Promise<RealPosition[]> {

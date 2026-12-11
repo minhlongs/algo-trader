@@ -3,12 +3,9 @@
  */
 
 import { vi } from 'vitest';
-import {
-  CLOB_BASE,
-  DATA_API_BASE,
-} from '../../../src/desk/polymarket/polymarket-data-api-client';
+import { DATA_API_BASE } from '../../../src/desk/polymarket/polymarket-data-api-client';
 
-export { CLOB_BASE, DATA_API_BASE };
+export { DATA_API_BASE };
 
 export const CONDITION = '0x835acf3bffe67dcfb5e5f97aba52414739b6f5ff1970195b52d97bb374796155';
 export const TOKEN = '94592567375755535402382514854858851873438883868449100686326493803085500123190';

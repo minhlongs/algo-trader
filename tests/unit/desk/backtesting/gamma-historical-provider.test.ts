@@ -77,7 +77,8 @@ function mockRoutedFetch(options: {
       return jsonResponse(options.markets ?? [baseMarket()], options.marketStatus ?? 200);
     }
     if (url.includes('/prices-history')) {
-      const token = new URL(url).searchParams.get('market') ?? '';
+      const parsed = new URL(url);
+      const token = parsed.searchParams.get('token_id') ?? parsed.searchParams.get('market') ?? '';
       const override = options.historyByToken?.[token];
       if (override instanceof Error) throw override;
       return jsonResponse(override ?? defaultHistory());

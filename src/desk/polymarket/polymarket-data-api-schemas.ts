@@ -46,7 +46,32 @@ export const positionSchema = z.object({
 
 export const positionsEnvelopeSchema = z.object({ data: z.array(z.unknown()) }).passthrough();
 
-/** `{ history: [{ t: epochSeconds, p: price }] }` from `GET /prices-history`. */
-export const pricesHistorySchema = z.object({
-  history: z.array(z.object({ t: z.number(), p: z.number() })),
+/** `{ data: [{ timestamp: epochSeconds, price }], pagination }` from `GET /v2/prices-history` (or legacy `{ history: [{ t, p }] }`). */
+export const pricesHistoryV2PointSchema = z.object({
+  timestamp: z.number().finite(),
+  price: z.number().finite().min(0).max(1),
+  resolution_seconds: z.number().optional(),
 });
+
+export const pricesHistoryLegacyPointSchema = z.object({
+  t: z.number().finite(),
+  p: z.number().finite().min(0).max(1),
+});
+
+export const pricesHistorySchema = z.union([
+  z.object({
+    data: z.array(z.unknown()),
+    pagination: z
+      .object({
+        limit: z.number().optional(),
+        offset: z.number().optional(),
+        has_more: z.boolean().optional(),
+        next_cursor: z.string().nullable().optional(),
+      })
+      .passthrough()
+      .optional(),
+  }),
+  z.object({
+    history: z.array(z.unknown()),
+  }),
+]);
