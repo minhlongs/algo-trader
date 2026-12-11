@@ -152,8 +152,10 @@ test('main evaluateAlphaRdBacklog preserves ALPHA-01/ALPHA-02 missions alongside
 test('core-safety-guard blocks mutations to benchmark/fixtures/evaluators while allowing mutable quant alpha files', () => {
   const lockedPaths = [
     'scripts/alpha-rd-benchmark.mjs',
+    'scripts/ALPHA-RD-BENCHMARK.MJS',
     'scripts/alpha-rd-benchmark-scoring.mjs',
     'scripts/alpha-rd-fixtures/scenarios.json',
+    'SCRIPTS/ALPHA-RD-FIXTURES/custom.json',
     'src/desk/polymarket/l2/l2-wal-replay-pipeline.ts',
     'src/desk/polymarket/quant-stress-and-bootstrap.ts',
   ];
@@ -164,6 +166,7 @@ test('core-safety-guard blocks mutations to benchmark/fixtures/evaluators while 
 
   const bashBlockedCommands = [
     'echo "{}" > scripts/alpha-rd-fixtures/scenarios.json',
+    'echo "{}" > SCRIPTS/ALPHA-RD-FIXTURES/SCENARIOS.JSON',
     'cd scripts/alpha-rd-fixtures && echo "{}" > scenarios.json',
     'node -e "const p=\'scripts/alpha-rd-benchmark.mjs\'; require(\'fs\').writeFileSync(p, \'\')"',
   ];

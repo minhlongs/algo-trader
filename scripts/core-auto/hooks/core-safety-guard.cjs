@@ -76,14 +76,18 @@ function checkFileEdit(toolInput) {
     toolInput?.file_path || toolInput?.path || toolInput?.notebook_path || '',
   ).trim();
   if (!rawPath) return;
-  const norm = rawPath.replace(/\\/g, '/');
+  const resolved = path.resolve(rawPath).replace(/\\/g, '/');
+  const norm = path.posix.normalize(rawPath.replace(/\\/g, '/')).toLowerCase();
+  const resolvedLower = resolved.toLowerCase();
   const base = path.basename(norm);
 
   if (
     PROTECTED_EDIT_BASENAMES.has(base) ||
-    /^eslint\.config\./.test(base) ||
+    /^eslint\.config\./i.test(base) ||
     /(?:^|\/)data\/paper-trades\.db/i.test(norm) ||
-    /(?:^|\/)scripts\/(?:polykit-metal|core-auto|alpha-rd-fixtures)\//.test(norm)
+    /(?:^|\/)data\/paper-trades\.db/i.test(resolvedLower) ||
+    /(?:^|\/)scripts\/(?:polykit-metal|core-auto|alpha-rd-fixtures)\//i.test(norm) ||
+    /(?:^|\/)scripts\/(?:polykit-metal|core-auto|alpha-rd-fixtures)\//i.test(resolvedLower)
   ) {
     deny(
       `Refusing to modify protected file "${rawPath}". Fix trading/calibration defects inside src/desk/paper-recorder/** and unit tests without mutating paper-trades.db, poly-risk-guard.cjs, alpha-rd-benchmark*, or core-opt-metrics.mjs.`,
@@ -137,6 +141,7 @@ function checkBashCommand(cmd) {
     deny('Never stop or restart `qwen-poly` / `polykit-metal` (`:8090`/`:8091`) from `qwen-code`.');
   }
 
+  const sLower = s.toLowerCase();
   for (const locked of [
     'poly-risk-guard.cjs',
     'core-opt-metrics.mjs',
@@ -157,7 +162,7 @@ function checkBashCommand(cmd) {
     'eslint.config',
   ]) {
     if (
-      s.includes(locked) &&
+      sLower.includes(locked) &&
       (/\b(?:sed|perl)\s+-[a-zA-Z]*i\b/.test(s) ||
         /\b(?:rm|mv|cp|tee|truncate|dd|unlink)\b/.test(s) ||
         /(?:writeFile|appendFile|write_text|rmSync|renameSync|truncate|open\([^)]*['"][wa])/i.test(s) ||
