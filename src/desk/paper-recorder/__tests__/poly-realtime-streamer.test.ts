@@ -28,6 +28,8 @@ import {
   SHORT_HORIZON_BARRIER_MAX_USD,
   validateThesisSideConsistency,
   writePolySessionHandoff,
+  evaluateLongshotCalibrationGuard as barrelEvaluateLongshotCalibrationGuard,
+  formatLongshotCalibrationLine as barrelFormatLongshotCalibrationLine,
   type BatchBooksFetcher,
 } from '../poly-realtime-streamer';
 // Companion-module imports (EVERGREEN-MOD-POLY-REALTIME-STREAMER wave 43): every
@@ -71,7 +73,10 @@ import {
   PolyRealtimeStreamer as enginePolyRealtimeStreamer,
   runRealtimeWatchSensor as engineRunRealtimeWatchSensor,
 } from '../poly-realtime-streamer-engine';
-import { evaluateLongshotCalibrationGuard } from '../poly-longshot-guard';
+import {
+  evaluateLongshotCalibrationGuard,
+  formatLongshotCalibrationLine,
+} from '../poly-longshot-guard';
 
 describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
   let tmpDir: string;
@@ -1349,6 +1354,49 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       }).action,
     ).toBe('PASSIVE_MAKER_ONLY');
   });
+
+  it('ALPHA-02 regression: barrel-exported guard blocks unverified Taker YES < 0.15 at the entry gate', async () => {
+    // Wave 47: the barrel re-exports the Jon-Becker guard itself. The entry gate
+    // must keep enforcing it (BLOCK_TAKER_LONGSHOT) for unverified Taker YES < 0.15,
+    // and the same math via the barrel export blocks a direct pre-screen call.
+    const end = '2026-12-12T08:00:00Z';
+    const books: BatchBooksFetcher = async () => {
+      const m = new Map();
+      m.set('tok-yes-reg', { bids: [{ price: 0.09, size: 1000 }], asks: [{ price: 0.1, size: 500 }] });
+      m.set('tok-no-reg', { bids: [{ price: 0.9, size: 1000 }], asks: [{ price: 0.91, size: 500 }] });
+      return m;
+    };
+    const candidate = {
+      conditionId: '0xreg-alpha02',
+      question: 'Will BTC reach $150k?',
+      description: 'Resolves Yes if Binance 1m hits $150k',
+      endDateIso: end,
+      yesTokenId: 'tok-yes-reg',
+      noTokenId: 'tok-no-reg',
+      pYes: 0.18,
+      confidence: 0.7,
+      strategyArm: 'catalyst-news-lag',
+      thesis: 'BTC momentum burst',
+      triggerSource: 'ws-fair-value',
+      hasPrimarySourceOracle: false,
+    };
+    const gate = await attemptLiveOrderbookEntry(store, candidate, {
+      now: t0,
+      batchBooksFetcher: books,
+    });
+    expect(gate.entered).toBe(false);
+    expect(gate.entered === false && gate.reason).toContain('BLOCK_TAKER_LONGSHOT');
+    // Direct pre-screen via the barrel export: same verdict the gate applies.
+    const preScreen = barrelEvaluateLongshotCalibrationGuard({
+      side: 'YES',
+      entryPrice: 0.1,
+      rawNetEdge: 0.08,
+      executionStyle: 'TAKER',
+      hasPrimarySourceOracle: false,
+    });
+    expect(preScreen.allowTaker).toBe(false);
+    expect(barrelFormatLongshotCalibrationLine(preScreen)).toContain('BLOCK_TAKER_LONGSHOT');
+  });
 });
 
 describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () => {
@@ -1386,6 +1434,9 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     expect(armMarketFairValue).toBe(fairValueArmMarketFairValue);
     expect(PolyRealtimeStreamer).toBe(enginePolyRealtimeStreamer);
     expect(runRealtimeWatchSensor).toBe(engineRunRealtimeWatchSensor);
+    // longshot-guard companion (ALPHA-02 barrel surface, wave 47)
+    expect(barrelEvaluateLongshotCalibrationGuard).toBe(evaluateLongshotCalibrationGuard);
+    expect(barrelFormatLongshotCalibrationLine).toBe(formatLongshotCalibrationLine);
   });
 
   it('quant companion: normCdf, barrier spec parsing and PM-03 guard math are pure', () => {

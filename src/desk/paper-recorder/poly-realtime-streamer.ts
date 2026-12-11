@@ -93,6 +93,15 @@ export {
 // ── Atomic L2-verified entry gate ────────────────────────────────────────────
 export { attemptLiveOrderbookEntry } from './poly-realtime-streamer-entry-gate';
 
+// ── ALPHA-02: Jon-Becker favorite-longshot calibration guard ─────────────────
+// Enforced inside `attemptLiveOrderbookEntry` (entry-gate companion, wave 44+).
+// Re-exported here so the barrel surface exposes the guard itself (callers can
+// pre-screen candidates before invoking the entry gate; detector parity).
+export {
+  evaluateLongshotCalibrationGuard,
+  formatLongshotCalibrationLine,
+} from './poly-longshot-guard';
+
 // ── Cross-session handoff contract ───────────────────────────────────────────
 export {
   DEFAULT_POLY_HANDOFF_PATH,
