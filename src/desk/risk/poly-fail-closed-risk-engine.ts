@@ -9,8 +9,6 @@
 
 import {
   type PolyOrderIntent,
-  type PolyPortfolioKellyRiskState,
-  type PolyRiskBlockReason,
   type PolyRiskBudgetState,
   type PolyRiskState,
   type PolyRiskVerdict,

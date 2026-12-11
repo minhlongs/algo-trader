@@ -1,4 +1,4 @@
-import { SabrEvaluationRequest, SabrImpliedVolResult, SabrParameters } from './sabr-types';
+import { SabrEvaluationRequest, SabrImpliedVolResult } from './sabr-types';
 
 export class SabrVolatilityEngine {
   public calculateImpliedVolatility(request: SabrEvaluationRequest): SabrImpliedVolResult {
@@ -50,7 +50,6 @@ export class SabrVolatilityEngine {
     const fkSqrt = Math.sqrt(fkProduct);
     const oneMinusBeta = 1.0 - beta;
 
-    const denomZ = alpha * Math.pow(fkSqrt, oneMinusBeta);
     const z = (nu / alpha) * Math.pow(fkSqrt, oneMinusBeta) * logFK;
 
     const sqrtTerm = Math.sqrt(1.0 - 2.0 * rho * z + z * z);
