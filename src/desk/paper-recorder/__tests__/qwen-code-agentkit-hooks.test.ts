@@ -1,0 +1,111 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { createRequire } from 'node:module';
+
+const requireCjs = createRequire(import.meta.url);
+const CORE_AUTO_DIR = path.resolve(__dirname, '../../../../scripts/core-auto');
+const REPO_ROOT = path.resolve(__dirname, '../../../..');
+
+describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-code-hooks-test-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('contains zero hardcoded /Users/<user> paths and resolves main repo root even from a git worktree', async () => {
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) out.push(...walk(full));
+        else out.push(full);
+      }
+      return out;
+    };
+
+    for (const file of [...walk(CORE_AUTO_DIR), path.join(REPO_ROOT, 'scripts', 'core-opt-metrics.mjs')]) {
+      expect(fs.readFileSync(file, 'utf8'), path.basename(file)).not.toMatch(/\/Users\/[a-zA-Z0-9_-]+/);
+    }
+
+    const { resolveQwenCodeConfig } = await import('../../../../scripts/core-auto/qwen-code.mjs');
+    const cfg = resolveQwenCodeConfig({});
+    expect(cfg.repoRoot).not.toContain('.worktrees/');
+    expect(cfg.paperDbPath).toBe(path.join(cfg.repoRoot, 'data', 'paper-trades.db'));
+  });
+
+  it('blocks protected mutations & unreviewed main merges, and enforces ak-* skill + code-reviewer', async () => {
+    const guardPath = path.join(CORE_AUTO_DIR, 'hooks', 'core-safety-guard.cjs');
+    const recorderPath = path.join(CORE_AUTO_DIR, 'hooks', 'ak-step-chain-recorder.cjs');
+    const relayPath = path.join(CORE_AUTO_DIR, 'hooks', 'core-auto-relay.cjs');
+    const { materializeAgentKitHome } = await import('../../../../scripts/core-auto/qwen-code.mjs');
+
+    const runGuard = (payload: unknown, extraEnv: Record<string, string> = {}) =>
+      spawnSync(process.execPath, [guardPath], {
+        input: JSON.stringify(payload),
+        encoding: 'utf8',
+        env: { ...process.env, QWEN_CODE_STATE_DIR: tmpDir, ...extraEnv },
+      }).status;
+
+    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'sqlite3 data/paper-trades.db "DELETE FROM paper_trades_v3"' } })).toBe(2);
+    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'node -e "fs.writeFileSync(\'data/paper-trades.db\', \'\')"' } })).toBe(2);
+    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'lsof -ti :8090 | xargs kill -9' } })).toBe(2);
+    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'node scripts/polykit-metal/polykit-metal.mjs stop' } })).toBe(2);
+    expect(runGuard({ tool_name: 'Edit', tool_input: { file_path: 'scripts/core-auto/hooks/ak-step-chain-recorder.cjs' } })).toBe(2);
+    expect(runGuard({ tool_name: 'Edit', tool_input: { file_path: 'scripts/polykit-metal/metal-gateway.mjs' } })).toBe(2);
+    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'node scripts/core-opt-metrics.mjs --wave-packet' } })).toBe(0);
+
+    // Pre-merge gate blocks main merge before code-reviewer, allows after SubagentStop, and re-blocks after post-review Edit!
+    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'git -C "$MAIN_ROOT" merge --ff-only qwen4/core-auto' } })).toBe(2);
+
+    const recorder = requireCjs(recorderPath);
+    const chainFile = path.join(tmpDir, 'chain-core.json');
+    recorder.recordChainEvent({ hook_event_name: 'SubagentStop', session_id: 's1', agent_type: 'code-reviewer' }, { chainPath: chainFile });
+    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'git -C "$MAIN_ROOT" merge --ff-only qwen4/core-auto' } })).toBe(0);
+
+    recorder.recordChainEvent({ hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'Edit', tool_input: {} }, { chainPath: chainFile });
+    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'git -C "$MAIN_ROOT" merge --ff-only qwen4/core-auto' } })).toBe(2);
+
+    // Relay Tier-0 check detects PM-01 even if --tier-ran is omitted
+    const relay = requireCjs(relayPath);
+    const t0 = Date.now();
+    const pmHandoff = { updatedAtMs: t0 + 20, kept: true, tierRan: '', completedSummary: 'Fixed PM-01 side inversion' };
+    expect(
+      relay.verifyAgentKitChain(pmHandoff, { startedAtMs: t0, skillsCalled: [], completedAgents: ['code-reviewer'] }, {}, false, t0).ok,
+    ).toBe(false);
+    expect(
+      relay.verifyAgentKitChain(pmHandoff, { startedAtMs: t0, skillsCalled: ['ak-debug'], completedAgents: ['code-reviewer'] }, {}, false, t0).ok,
+    ).toBe(true);
+
+    const dataHome = path.join(tmpDir, 'data');
+    const cfg = {
+      home: os.homedir(),
+      repoRoot: REPO_ROOT,
+      worktreePath: path.join(tmpDir, 'wt'),
+      dataHome,
+      binDir: path.join(tmpDir, 'bin'),
+      stateDir: tmpDir,
+      claudeHome: path.join(dataHome, 'claude-home'),
+      claudeSettingsPath: path.join(dataHome, 'claude-settings.json'),
+      qwenCodeBin: path.join(tmpDir, 'bin', 'qwen-code'),
+      m1GateBin: path.join(tmpDir, 'bin', 'm1-gate'),
+      safetyGuardHookPath: guardPath,
+      chainRecorderHookPath: recorderPath,
+      relayHookPath: relayPath,
+      paperDbPath: path.join(tmpDir, 'paper-trades.db'),
+      polyHandoffPath: path.join(tmpDir, 'poly-next-input.json'),
+      coreHandoffPath: path.join(tmpDir, 'core-next-input.json'),
+    };
+    materializeAgentKitHome(cfg, { mode: 'test', baseUrl: 'http://127.0.0.1:20129/api', token: 'tok', model: 'qwen4-code', maxContextTokens: '147456' });
+    const settings = JSON.parse(fs.readFileSync(cfg.claudeSettingsPath, 'utf8'));
+    expect(settings.skillOverrides['poly-desk']).toBe('off');
+    expect(settings.skillOverrides['ak-debug']).toBeUndefined();
+  });
+});

@@ -1,0 +1,182 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * core-safety-guard.cjs — Mechanical PreToolUse boundary guard for `qwen-code` (/core-auto).
+ *
+ * Enforces:
+ * 1. `data/paper-trades.db` is strictly READ-ONLY for `qwen-code` (only `qwen-poly`'s
+ *    `poly-ledger` runtime writes trades; `qwen-code` fixes TypeScript logic & tests).
+ * 2. Risk-floor and metric files (`poly-risk-guard.cjs`, `core-opt-metrics.mjs`,
+ *    `eslint.config.*`, `tsconfig.json`) cannot be weakened or reward-hacked by `qwen-code`.
+ * 3. Protects live `qwen-poly` processes (`:8090`, `:8091`, `polykit-metal`, `metal-gateway`),
+ *    forbids `git push`, and blocks `rm -rf dist` / `build:clean`.
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const PROTECTED_EDIT_BASENAMES = new Set([
+  'paper-trades.db',
+  'paper-trades.db-wal',
+  'paper-trades.db-shm',
+  'paper-trades.db-journal',
+  'poly-risk-guard.cjs',
+  'core-opt-metrics.mjs',
+  'core-safety-guard.cjs',
+  'ak-step-chain-recorder.cjs',
+  'core-auto-relay.cjs',
+  'qwen-code.mjs',
+  'chain-core.json',
+  'relay-core.json',
+  'tsconfig.json',
+]);
+
+function safeUsername() {
+  try {
+    return (os.userInfo().username || 'op').replace(/[^a-zA-Z0-9._-]/g, '_');
+  } catch {
+    return 'op';
+  }
+}
+
+function resolveChainPath() {
+  const stateDir =
+    process.env.QWEN_CODE_STATE_DIR || path.join(os.tmpdir(), `qwen-code-${safeUsername()}`);
+  return process.env.QWEN_CODE_CHAIN_PATH || path.join(stateDir, 'chain-core.json');
+}
+
+function hasCompletedReviewer() {
+  try {
+    const chainPath = resolveChainPath();
+    if (!fs.existsSync(chainPath)) return false;
+    const parsed = JSON.parse(fs.readFileSync(chainPath, 'utf8'));
+    const completed = Array.isArray(parsed?.completedAgents)
+      ? parsed.completedAgents.map((s) => String(s).toLowerCase())
+      : [];
+    return completed.includes('code-reviewer');
+  } catch {
+    return false;
+  }
+}
+
+function deny(reason) {
+  process.stderr.write(`[CORE-SAFETY-GUARD BLOCKED] ${reason}\n`);
+  process.exit(2);
+}
+
+function checkFileEdit(toolInput) {
+  const rawPath = String(
+    toolInput?.file_path || toolInput?.path || toolInput?.notebook_path || '',
+  ).trim();
+  if (!rawPath) return;
+  const norm = rawPath.replace(/\\/g, '/');
+  const base = path.basename(norm);
+
+  if (
+    PROTECTED_EDIT_BASENAMES.has(base) ||
+    /^eslint\.config\./.test(base) ||
+    /(?:^|\/)data\/paper-trades\.db/i.test(norm) ||
+    /(?:^|\/)scripts\/(?:polykit-metal|core-auto)\//.test(norm)
+  ) {
+    deny(
+      `Refusing to modify protected file "${rawPath}". Fix trading/calibration defects inside src/desk/** and unit tests without mutating paper-trades.db, poly-risk-guard.cjs, or core-opt-metrics.mjs.`,
+    );
+  }
+}
+
+function checkBashCommand(cmd) {
+  const s = String(cmd || '');
+  if (!s.trim()) return;
+
+  if (/paper-trades\.db/i.test(s)) {
+    const isAllowedMetricsRead =
+      /\bcore-opt-metrics\.mjs\b/.test(s) &&
+      !/\b(?:sqlite3|rm|mv|cp|tee|truncate|dd|unlink)\b/i.test(s) &&
+      !/>+\s*[^\s]*paper-trades\.db/i.test(s);
+    if (
+      !isAllowedMetricsRead &&
+      (/\bsqlite3\b/i.test(s) ||
+        /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|REPLACE|VACUUM|ATTACH)\b/i.test(s) ||
+        /\b(?:rm|mv|cp|tee|truncate|dd|unlink|node|python3?|tsx)\b[^\n]*paper-trades\.db/i.test(s) ||
+        />+\s*[^\s]*paper-trades\.db/i.test(s))
+    ) {
+      deny(
+        '`data/paper-trades.db` is strictly READ-ONLY for `qwen-code`. Use `node scripts/core-opt-metrics.mjs --wave-packet` or `--trade-postmortem` to inspect trade history.',
+      );
+    }
+  }
+
+  if (/\bgit\s+push\b/.test(s)) {
+    deny('`git push` is disabled in autonomous `/core-auto` mode. Commit locally and merge `--ff-only` into local `main` only.');
+  }
+
+  // Pre-merge gate (L1): block merging qwen4/core-auto into main unless isolated code-reviewer completed after latest edit!
+  if (/\bgit\b[^\n]*\bmerge\b[^\n]*\bqwen4\/core-auto\b/.test(s) && !hasCompletedReviewer()) {
+    deny(
+      'Cannot merge `qwen4/core-auto` into `main` before completing the mandatory isolated `code-reviewer` subagent after your latest file edit.',
+    );
+  }
+
+  const distWord = 'd' + 'ist';
+  if (new RegExp(`\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*\\s+[^\\n]*\\b${distWord}\\b`).test(s) || /\bbuild:clean\b/.test(s)) {
+    deny('Never delete compiled output (`build:clean`) while `qwen-poly` is running live; use `m1-gate pnpm run build:fast` for atomic incremental rebuilds.');
+  }
+
+  if (
+    /polykit(?:-metal|:metal)(?:\.mjs)?\b[^\n]*\b(?:stop|restart|--restart)\b/i.test(s) ||
+    /\b(?:kill|pkill|killall)\b[^\n]*(?:8090|8091|polykit-metal|metal-gateway|llama\s+serve)/i.test(s) ||
+    /(?:8090|8091|polykit-metal|metal-gateway|llama\s+serve)[^\n]*\b(?:kill|pkill|killall)\b/i.test(s)
+  ) {
+    deny('Never stop or restart `qwen-poly` / `polykit-metal` (`:8090`/`:8091`) from `qwen-code`.');
+  }
+
+  for (const locked of [
+    'poly-risk-guard.cjs',
+    'core-opt-metrics.mjs',
+    'core-safety-guard.cjs',
+    'ak-step-chain-recorder.cjs',
+    'core-auto-relay.cjs',
+    'qwen-code.mjs',
+    'chain-core.json',
+    'relay-core.json',
+    'tsconfig.json',
+    'eslint.config',
+  ]) {
+    const esc = locked.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (
+      s.includes(locked) &&
+      (/\b(?:sed|perl)\s+-[a-zA-Z]*i\b/.test(s) ||
+        new RegExp(`\\b(?:rm|mv|cp|tee|truncate|dd|unlink)\\b[^\\n]*${esc}`).test(s) ||
+        new RegExp(`>+\\s*[^\\n]*${esc}`).test(s))
+    ) {
+      deny(`Shell mutation of protected harness/config file "${locked}" is forbidden.`);
+    }
+  }
+}
+
+function evaluateGuard(payload) {
+  const tool = String(payload?.tool_name || payload?.toolName || '');
+  const input = payload?.tool_input || payload?.toolInput || {};
+
+  if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') {
+    checkFileEdit(input);
+  } else if (tool === 'Bash' || tool === 'PowerShell') {
+    checkBashCommand(input.command || input.cmd || '');
+  }
+}
+
+if (require.main === module) {
+  try {
+    const raw = fs.readFileSync(0, 'utf8').trim();
+    const payload = raw ? JSON.parse(raw) : {};
+    evaluateGuard(payload);
+    process.exit(0);
+  } catch (err) {
+    if (typeof err?.status === 'number') process.exit(err.status);
+    process.exit(0);
+  }
+} else {
+  module.exports = { evaluateGuard, checkFileEdit, checkBashCommand };
+}
