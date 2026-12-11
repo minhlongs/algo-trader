@@ -400,4 +400,63 @@ describe('poly-risk-guard PreToolUse hook', () => {
       }).code,
     ).toBe('P1_FS_WRITE');
   });
+
+  it('defeats quoted-subcommand, pipe flag-overwrite, and backslash-newline PreToolUse bypasses, and supports --legs= JSON', () => {
+    expect(
+      evaluateToolCall({ tool_name: 'Bash', tool_input: { command: 'git "commit" -m "sneaky"' } }).code,
+    ).toBe('P1_GIT_MUTATION');
+    expect(
+      evaluateToolCall({ tool_name: 'Bash', tool_input: { command: 'poly-ledger \'scan\' --once' } }).code,
+    ).toBe('P2_NO_NESTED_SCAN');
+    expect(
+      evaluateToolCall(
+        {
+          tool_name: 'Bash',
+          tool_input: { command: 'poly-ledger "add" --market 0xm1 --side YES --size 25 --price 0.40 --confidence 0.75' },
+        },
+        { dbPath, now },
+      ).code,
+    ).toBe('P3_MISSING_PROB');
+    expect(
+      evaluateToolCall(
+        {
+          tool_name: 'Bash',
+          tool_input: {
+            command:
+              'poly-ledger add --market 0xbad --side YES --size 999 --price 0.50 | echo --market 0xok --side YES --size 15 --price 0.35 --prob 0.45 --confidence 0.75 --theme btc --thesis "decoy flags after pipe"',
+          },
+        },
+        { dbPath, now },
+      ).code,
+    ).toBe('P3_MISSING_PROB');
+    expect(
+      evaluateToolCall(
+        {
+          tool_name: 'Bash',
+          tool_input: {
+            command: 'poly-ledger \\\n add --market \\\n 0xbad --side YES --size 20 --price 0.40 --confidence 0.8',
+          },
+        },
+        { dbPath, now },
+      ).code,
+    ).toBe('P3_MISSING_PROB');
+
+    // Supports --legs='[...]' with = assignment and enforces Bandit Kelly cap on add-basket
+    const legsJson = JSON.stringify([
+      { marketId: '0xbk1', side: 'YES', sizeUsd: 18, entryPrice: 0.4, estProbYes: 0.43, role: 'CHINH' },
+      { marketId: '0xbk2', side: 'NO', sizeUsd: 18, entryPrice: 0.4, estProbYes: 0.57, role: 'KY' },
+    ]);
+    // Each leg has 3% edge -> rawQuarterKelly = 2 * $12.50 = $25.00, weightedEdge = 3% < 5% -> P3_INSUFFICIENT_EDGE (not JSON parse error!)
+    expect(
+      evaluateToolCall(
+        {
+          tool_name: 'Bash',
+          tool_input: {
+            command: `poly-ledger add-basket --theme=btc --strategy=negrisk-structural-arb --confidence=0.75 --thesis="Testing equals-quoted flags" --legs='${legsJson}'`,
+          },
+        },
+        { dbPath, now },
+      ).code,
+    ).toBe('P3_INSUFFICIENT_EDGE');
+  });
 });

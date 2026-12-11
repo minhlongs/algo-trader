@@ -81,6 +81,8 @@ export interface MarketInspectionReport {
   category: PolymarketCategory;
   theme: string;
   targetSizeUsd: number;
+  yesTokenId?: string;
+  noTokenId?: string;
   yes: VwapSideSummary;
   no: VwapSideSummary;
   uma: UmaResolutionScan;
@@ -382,12 +384,14 @@ const defaultClobBookFetcher = async (tokenId: string) => {
 const defaultTapeFetcher = async (conditionId: string): Promise<RawDataApiTrade[]> => {
   try {
     const resp = await fetch(
-      `https://data-api.polymarket.com/v2/trades?condition_id=${encodeURIComponent(conditionId)}&limit=40`,
-      { headers: { 'User-Agent': 'algo-trader/3.1' }, signal: AbortSignal.timeout(5_000) },
+      `https://data-api.polymarket.com/v2/trades?condition=${encodeURIComponent(conditionId)}&limit=40`,
+      { headers: { 'User-Agent': 'algo-trader/4.0' }, signal: AbortSignal.timeout(5_000) },
     );
     if (!resp.ok) return [];
     const body = (await resp.json()) as { data?: RawDataApiTrade[] } | RawDataApiTrade[];
-    return Array.isArray(body) ? body : Array.isArray(body.data) ? body.data : [];
+    const list = Array.isArray(body) ? body : Array.isArray(body.data) ? body.data : [];
+    const norm = conditionId.trim().toLowerCase();
+    return list.filter((t) => !t.condition_id || String(t.condition_id).trim().toLowerCase() === norm);
   } catch {
     return [];
   }
@@ -526,6 +530,8 @@ export async function inspectMarketLive(
     category,
     theme: uma.theme,
     targetSizeUsd: sizeUsd,
+    yesTokenId: yesTok.token_id,
+    noTokenId: noTok.token_id,
     yes,
     no,
     uma,

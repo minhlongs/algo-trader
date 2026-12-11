@@ -1,11 +1,32 @@
 ---
 name: poly-desk
-description: "Operate the PolyKit v2 Evolutionary Multi-Strategy Polymarket Quant Desk on 1-slot Colab L4 (:8089). Covers 5-arm Bandit tournament allocation, 10-minute live-CLOB MTM/CLV fast pruning, early exits, shadow hypothesis resurrection, Karpathy autoresearch rule mutation, CLOB VWAP/fee inspection, UMA trap auditing, and Brier scorecard review. Triggers: poly-desk, poly-atoz, poly-cycle, poly-deep, poly-scorecard, Polymarket desk, paper-ledger, poly-ledger."
+description: "Operate the PolyKit v4 Sun Tzu Quantitative Warfare Polymarket Desk (1-slot Apple Metal / Colab L4). Covers 4-state WarPosture (TONG_CONG, CHINH_CHIEN, PHONG_NGU, AN_BINH), 5-Terrain swamp veto (TUYET_DIA/QUAI_DIA), 5-Spy convergence & anti-decoy whale filter (TỬ_GIÁN), QUÂN_TRANH 2.5x preemptive theme swaps, honest 0%-fee Maker Ambushes, atomic 2-leg Kỳ-Chính baskets, and 7-arm Bandit tournament. Triggers: poly-desk, poly-live, poly-atoz, poly-cycle, poly-ledger."
 ---
 
-# PolyKit v2 — Evolutionary Polymarket Quant Desk Playbook (1-Slot L4 Optimized)
+# PolyKit v4 — Sun Tzu Quantitative Warfare Desk Playbook ("Binh Pháp Định Lượng")
 
-Operate an evolutionary multi-strategy prediction-market desk against `data/paper-trades.db` via `poly-ledger`. Every CLI subcommand stays under `1.8KB` and **never** makes nested HTTP calls to `:8089`, keeping 95%+ of your prompt KV cache hot across 10-minute cycles.
+Operate a zero-bloat evolutionary prediction-market desk against `data/paper-trades.db` via `poly-ledger`. All Sun Tzu strategic computations run deterministically in `< 150ms` TypeScript inside `poly-ledger scout-packet --deep`, preserving sticky 1-slot KV cache.
+
+## Sun Tzu Strategic Command Layer (`Chiến Cục Binh Pháp`)
+
+1. **Ch. 1 & 4 (`WarPosture` / Chiến Thế — `poly-ledger posture`)**:
+   - `TONG_CONG` (`daily >= +$15`, `Brier <= 0.18`): `minEdge >= 5.0%`, `maxStake <= $50`.
+   - `CHINH_CHIEN` (standard): `minEdge >= 5.0%`, `maxStake <= $40`.
+   - `PHONG_NGU` (`daily <= -$25`, `buffer <= $20`, or heavy MTM drag): `minEdge >= 8.0%`, `maxStake <= $15`, `LOW` UMA only.
+   - `AN_BINH` (`buffer <= $5` before `-$50` daily halt): `maxStake = $0` — freeze new active entries; harvest/trim or run `$0`-risk `--mode shadow` only.
+2. **Ch. 10 & 11 (`Terrain` / Cửu Địa)**:
+   - `TUYET_DIA` (`UMA=HIGH`, `SUBJECTIVE_WORDING`, `<1h` expiry) & `QUAI_DIA` (`>14d` and `<45 bps/d` velocity) are hard-vetoed before LLM evaluation.
+   - `AI_DIA` (wide spread `>2.2c` or `PASSIVE_SNIPER_ONLY`) forbids taker crossing — use `poly-ledger ambush` (`0%` maker fee).
+   - `THONG_DIA` / `TRANH_DIA` allow `HỎA_CÔNG_TAKER` only when `>= 3/5` spies align.
+3. **Ch. 13 (`Five Spies` / Dụng Gián)**:
+   - Scores `0..5` across `HUONG_GIAN` (NegRisk/high velocity), `NOI_GIAN` (`SMART_MONEY`), `PHAN_GIAN` (L2 `OBI4c` / `microLeadBps`), `SANH_GIAN` (CLOB tape / news), and `TU_GIAN_CLEAN` (`LOW` UMA, `0` trap flags).
+   - Rejects `SMART_MONEY` whale snapshots when `TỬ_GIÁN` detects live L2/tape distributing against the whale side.
+4. **Ch. 7 (`QUÂN_TRANH` Preemptive Capped-Theme Swaps)**:
+   - When a `[2/2]` saturated theme receives a fresh candidate with `>= 2.5x` velocity (`>= 120 bps/d`) over the weakest open position in that theme, execute `poly-ledger close-early <weakId> --reason capital-rotation` followed by the higher-velocity entry.
+5. **Ch. 3, 5, 6, 12 (Tactical Weapons)**:
+   - `PHỤC_KÍCH_MAKER` (`poly-ledger ambush`): `0%`-fee resting limit bid below `bestAsk`; fills honestly via `poly-ledger ambushes --sweep` / `watch` / `scout-packet` only when real CLOB `bestAsk <= limitPrice` or post-placement print `<= limitPrice`.
+   - `KỲ_CHÍNH_BASKET` (`poly-ledger add-basket`): Atomic 2-leg (`CHINH` + `KY`) coupled basket bounded inside `WarPosture.maxStakeUsd` and `2/2` theme slots.
+   - `HỎA_CÔNG_TAKER` (`poly-ledger add`): Immediate taker fill (`>= 3/5` spies + liquid terrain).
 
 ## The 7 Competing Strategy Arms (`poly_strategies`)
 
@@ -53,6 +74,11 @@ Prefer **`/poly-live`** for continuous real-time interactive WebSocket trading i
 
 Key CLI commands:
 ```bash
+poly-ledger scout-packet --deep --out /tmp/poly-cycle-packet.md
+poly-ledger posture
+poly-ledger ambush --market <id> --side <YES|NO> --limit-price <bidBelowAsk> --size <usd> --prob <pYes> --confidence <conf> --strategy <arm> --theme <theme> --thesis "<text>"
+poly-ledger ambushes --sweep
+poly-ledger add-basket --theme <theme> --strategy <arm> --confidence <conf> --thesis "<text>" --legs '[{"marketId":"...","side":"YES","sizeUsd":10,"entryPrice":0.42,"estProbYes":0.52,"role":"CHINH"},{"marketId":"...","side":"NO","sizeUsd":5,"entryPrice":0.88,"estProbYes":0.04,"role":"KY"}]'
 poly-ledger watch --timeout 45 --top 2
 poly-ledger alpha --deep --top 8
 poly-ledger set-fair-value --market <id> --prob <pYes> --confidence <conf> --strategy <arm> --thesis "<text>" --ttl-min 30

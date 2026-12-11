@@ -40,6 +40,25 @@ import {
   writePolySessionHandoff,
   type PolyRunMode,
 } from '../paper-recorder/poly-realtime-streamer';
+import {
+  classifyMarketTerrain,
+  evaluateFiveSpies,
+  extractUmaFlagCodes,
+} from '../paper-recorder/poly-binh-phap-engine';
+import {
+  formatBinhPhapDirectiveLines,
+  identifyZombieTrimTargets,
+  planPreemptiveThemeSwaps,
+  prescribeTacticalOrder,
+} from '../paper-recorder/poly-binh-phap-tactics';
+import {
+  currentPostureForStore,
+  listMakerAmbushes,
+  placeMakerAmbush,
+  sweepAndFillMakerAmbushes,
+} from '../paper-recorder/poly-binh-phap-ambush';
+import { executeKyChinhBasket } from '../paper-recorder/poly-binh-phap-basket';
+import type { BasketLegInput } from '../paper-recorder/poly-binh-phap-types';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -53,6 +72,53 @@ function openStore(): SqlitePaperStore {
     return new SqlitePaperStore();
   } catch (err) {
     fail(`Failed to open paper ledger at ${getPaperDbPath()}: ${(err as Error).message}`);
+  }
+}
+
+async function probeLiveAmbushQuote(amb: {
+  condition_id: string;
+  token_id: string;
+  side: 'YES' | 'NO';
+  size_usd: number;
+  created_at: number;
+}): Promise<{ bestAsk: number | null; lowestPrintSincePlacement: number | null }> {
+  try {
+    const snap = await inspectMarketLive(amb.condition_id, { sizeUsd: amb.size_usd, includeTape: false });
+    const sideSnap = amb.side === 'YES' ? snap.yes : snap.no;
+    let lowestPrint: number | null = null;
+    try {
+      const resp = await fetch(
+        `https://data-api.polymarket.com/v2/trades?condition=${encodeURIComponent(amb.condition_id)}&limit=25`,
+        { headers: { 'User-Agent': 'algo-trader/4.0' }, signal: AbortSignal.timeout(3500) },
+      );
+      if (resp.ok) {
+        const body = (await resp.json()) as
+          | { data?: Array<{ condition_id?: string; outcome?: string; price?: number | string; timestamp?: number | string }> }
+          | Array<{ condition_id?: string; outcome?: string; price?: number | string; timestamp?: number | string }>;
+        const rows = Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : [];
+        const normCond = amb.condition_id.trim().toLowerCase();
+        for (const tr of rows) {
+          if (tr.condition_id && String(tr.condition_id).trim().toLowerCase() !== normCond) continue;
+          const numTs = Number(tr.timestamp);
+          const parsedIso = typeof tr.timestamp === 'string' && !Number.isFinite(numTs) ? Date.parse(tr.timestamp) : NaN;
+          const baseTs = Number.isFinite(numTs) && numTs > 0 ? numTs : parsedIso;
+          const tsMs = baseTs > 0 && baseTs < 1e12 ? baseTs * 1000 : baseTs;
+          if (!Number.isFinite(tsMs) || tsMs < amb.created_at) continue;
+          const out = String(tr.outcome ?? '').trim().toUpperCase();
+          const rawPx = Number(tr.price);
+          if (!Number.isFinite(rawPx) || rawPx <= 0 || rawPx >= 1) continue;
+          const sidePx = out === amb.side ? rawPx : out === (amb.side === 'YES' ? 'NO' : 'YES') ? 1 - rawPx : NaN;
+          if (Number.isFinite(sidePx)) {
+            lowestPrint = lowestPrint === null ? sidePx : Math.min(lowestPrint, sidePx);
+          }
+        }
+      }
+    } catch {
+      // Fall back to live orderbook bestAsk only
+    }
+    return { bestAsk: sideSnap.bestAsk, lowestPrintSincePlacement: lowestPrint };
+  } catch {
+    return { bestAsk: null, lowestPrintSincePlacement: null };
   }
 }
 
@@ -958,8 +1024,9 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           enableNews: opts.news !== false,
           noWs: opts.ws === false,
         });
+        const watchAmbushFills = await sweepAndFillMakerAmbushes(store, { quoteProbe: probeLiveAmbushQuote });
         if (opts.json) {
-          process.stdout.write(JSON.stringify({ dbPath: store.dbPath, ...rep }, null, 2) + '\n');
+          process.stdout.write(JSON.stringify({ dbPath: store.dbPath, ambushFills: watchAmbushFills, ...rep }, null, 2) + '\n');
           return;
         }
 
@@ -985,6 +1052,9 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
 
         if (rep.executions.length > 0) {
           lines.push(`AutoBots : ${rep.executions.map((e) => `${e.kind} ${e.tradeId}(${e.mode}/${e.strategy} ${e.side} @${e.price.toFixed(3)} $${e.amountUsd.toFixed(0)})`).join('; ')}`);
+        }
+        if (watchAmbushFills.length > 0) {
+          lines.push(`PhụcKích : FILLED 0%-fee Maker -> ${watchAmbushFills.map((f) => `${f.id}(${f.side}@${f.entry_price.toFixed(3)} $${f.size_usd.toFixed(0)})`).join('; ')}`);
         }
         if (rep.adverseAlerts.length > 0) {
           for (const a of rep.adverseAlerts.slice(0, 3)) {
@@ -1194,10 +1264,21 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
       try {
         const tick = await runTournamentTick(store, { autoExit: true });
         const strategies = evaluateStrategyTournament(store);
+        const filledAmbushes = await sweepAndFillMakerAmbushes(store, {
+          quoteProbe: probeLiveAmbushQuote,
+        });
+        const restingAmbushes = listMakerAmbushes(store, { restingOnly: true });
         const [alpha, radar] = await Promise.all([
           runWesternAlphaScan(store, { deep: Boolean(opts.deep), topK }),
           runMarketRadar(store, { topK: Math.max(topK, 10), enableNews: false }),
         ]);
+
+        const openTrades = store.list({ status: 'open', mode: 'active', limit: 100 });
+        const posture = currentPostureForStore(store);
+        const zombies = identifyZombieTrimTargets(openTrades);
+        const swaps = planPreemptiveThemeSwaps(openTrades, alpha.signals);
+        const swapCandidateIds = new Set(swaps.map((sw) => sw.candidateId));
+        const effectiveSizeUsd = Math.max(10, Math.min(sizeUsd, posture.maxStakeUsd || 15));
 
         const handoff = readPolySessionHandoff();
         const skipSet = new Set(Object.keys(handoff.skipMarkets ?? {}).map((k) => k.toLowerCase()));
@@ -1209,18 +1290,30 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           question: string;
           theme: string;
           sourceTag: string;
+          sourceKind?: string;
+          recommendedSide?: 'YES' | 'NO';
+          estimatedEdge?: number;
+          velocityBpsPerDay?: number;
           alphaSummary?: string;
         }>();
 
         for (const sig of alpha.signals) {
           if (selectedMap.size >= inspectTop) break;
-          if (sig.themeCapped || sig.onCooldown || sig.alreadyOpen) continue;
+          if (sig.onCooldown || sig.alreadyOpen) continue;
           if (skipSet.has(sig.conditionId.toLowerCase())) continue;
+          if (sig.hoursToExpiry > 336 && sig.velocityBpsPerDay < 45) continue; // Pre-veto QUAI_DIA >14d low-velocity traps
+          const isSwapTarget = swapCandidateIds.has(sig.conditionId);
+          if (sig.themeCapped && !isSwapTarget) continue;
+          const swapNote = isSwapTarget ? ' [QUÂN_TRANH_SWAP]' : '';
           selectedMap.set(sig.conditionId, {
             conditionId: sig.conditionId,
             question: sig.question,
             theme: sig.theme,
-            sourceTag: `${sig.kind}/${sig.strategyArm} (${(sig.estimatedEdge * 100).toFixed(1)}% edge, ${sig.velocityBpsPerDay}bps/d)`,
+            sourceTag: `${sig.kind}/${sig.strategyArm}${swapNote} (${(sig.estimatedEdge * 100).toFixed(1)}% edge, ${sig.velocityBpsPerDay}bps/d)`,
+            sourceKind: sig.kind,
+            recommendedSide: sig.recommendedSide,
+            estimatedEdge: sig.estimatedEdge,
+            velocityBpsPerDay: sig.velocityBpsPerDay,
             alphaSummary: sig.alphaSummary,
           });
         }
@@ -1234,6 +1327,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             question: c.question,
             theme: c.theme,
             sourceTag: `radar (catalyst=${c.catalystScore.toFixed(2)})`,
+            sourceKind: 'RADAR',
           });
         }
 
@@ -1250,6 +1344,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               question: shadowPick.question,
               theme: shadowPick.theme,
               sourceTag: 'shadow-gen2+',
+              sourceKind: 'SHADOW',
             });
           }
         }
@@ -1264,7 +1359,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               .slice(0, 4)
               .join(' ');
             const [inspRes, newsRes] = await Promise.allSettled([
-              inspectMarketLive(item.conditionId, { sizeUsd, includeTape: Boolean(opts.deep) }),
+              inspectMarketLive(item.conditionId, { sizeUsd: effectiveSizeUsd, includeTape: Boolean(opts.deep) }),
               qWords ? fetchCleanNewsDigest(qWords, { maxItems: 5 }) : Promise.resolve([]),
             ]);
             return {
@@ -1276,17 +1371,24 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           }),
         );
 
-        const openTrades = store.list({ status: 'open', mode: 'all', limit: 20 });
         const skippedList: string[] = [];
         for (const sig of alpha.signals) {
-          if (sig.themeCapped || sig.onCooldown || skipSet.has(sig.conditionId.toLowerCase())) {
+          if ((sig.themeCapped && !swapCandidateIds.has(sig.conditionId)) || sig.onCooldown || skipSet.has(sig.conditionId.toLowerCase())) {
             const reason = sig.themeCapped ? `THEME_CAPPED(${sig.theme})` : 'COOLDOWN';
             skippedList.push(`${sig.conditionId} ${sig.question.slice(0, 40)} [${reason}]`);
           }
         }
 
         const packetLines: string[] = [
-          `# PolyKit v3 Packet — seq=#${handoff.sessionSeq} (${tick.timestamp})`,
+          `# PolyKit v4 Binh Pháp Packet — seq=#${handoff.sessionSeq} (${tick.timestamp})`,
+          '',
+          ...formatBinhPhapDirectiveLines({
+            posture,
+            zombies,
+            swaps,
+            restingAmbushes,
+            filledAmbushIds: filledAmbushes.map((f) => f.id),
+          }),
           '',
           '## MTM / Alerts',
           `tick: checked=${tick.resolution.checked} resolved=${tick.resolution.resolved} marked=${tick.mtmMarked} autoExited=${tick.autoExited} | ALERTS=${tick.exitAlerts.length}`,
@@ -1314,6 +1416,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           `## Candidates (${inspected.length})`,
         );
 
+        let actionableCount = 0;
         if (inspected.length === 0) {
           packetLines.push('CANDIDATES: NONE — all top alpha hits capped/on-cooldown or no uncapped catalyst above floor.');
         } else {
@@ -1322,9 +1425,63 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               packetLines.push(`${idx + 1}. ${item.conditionId} "${item.question}" [${item.sourceTag}] -> inspect error: ${inspectError ?? 'unknown'}`);
               return;
             }
+            const umaCodes = extractUmaFlagCodes(inspect.uma.flags);
+            const prefSide: 'YES' | 'NO' =
+              item.recommendedSide ??
+              ((inspect.yes.effectiveCostWithFee ?? 0.5) <= (inspect.no.effectiveCostWithFee ?? 0.5) ? 'NO' : 'YES');
+            const sideSnap = prefSide === 'YES' ? inspect.yes : inspect.no;
+            const days = Math.max(0.25, (inspect.hoursToExpiry ?? 72) / 24);
+            const vel = item.velocityBpsPerDay ?? Math.round(((item.estimatedEdge ?? 0.06) * 10_000) / days);
+            const terrain = classifyMarketTerrain({
+              umaRiskLevel: inspect.uma.riskLevel,
+              umaFlags: inspect.uma.flags,
+              hoursToExpiry: inspect.hoursToExpiry,
+              spread: sideSnap.spread,
+              sufficientDepth: sideSnap.sufficientDepth,
+              executionRegime: sideSnap.executionRegime,
+              velocityBpsPerDay: vel,
+              isStructuralOrNegRisk: Boolean(item.sourceKind?.includes('NEGRISK') || item.sourceKind?.includes('MONOTONIC')),
+              allowMediumUma: posture.allowMediumUma,
+            });
+            if (!terrain.tradeable) {
+              packetLines.push(
+                `${idx + 1}. [VETO ${terrain.terrain}] ${inspect.conditionId} "${inspect.question}" -> ${terrain.reason} (DO NOT TRADE)`,
+              );
+              return;
+            }
+            actionableCount += 1;
+            const spies = evaluateFiveSpies({
+              side: prefSide,
+              sourceKind: item.sourceKind,
+              velocityBpsPerDay: vel,
+              sideObi4c: sideSnap.obi4c,
+              sideMicroLeadBps: sideSnap.microLeadBps,
+              tapeImbalance: inspect.tape?.tapeImbalance ?? null,
+              tapeDominantSide: inspect.tape?.dominantSide ?? null,
+              newsCount: news.length,
+              umaRiskLevel: inspect.uma.riskLevel,
+              umaCodes,
+            });
+            const effCost = sideSnap.effectiveCostWithFee ?? sideSnap.bestAsk ?? 0.5;
+            const estPWin = Math.min(0.97, effCost + (item.estimatedEdge ?? Math.max(posture.minNetEdge, 0.06)));
+            const order = prescribeTacticalOrder({
+              posture,
+              terrain,
+              spies,
+              side: prefSide,
+              pWin: estPWin,
+              effPrice: effCost,
+              bestBid: sideSnap.bestBid,
+              bestAsk: sideSnap.bestAsk,
+              isMultiLegEvent: Boolean(item.sourceKind?.includes('NEGRISK')),
+            });
+
             const hrs = inspect.hoursToExpiry !== null ? `${inspect.hoursToExpiry}h` : '?';
             const rules = inspect.description.replace(/\s+/g, ' ').trim().slice(0, 420);
             packetLines.push(`${idx + 1}. ${inspect.conditionId} "${inspect.question}" (${inspect.theme}, ${hrs}, ${item.sourceTag})`);
+            packetLines.push(
+              `   BinhPhap: [${terrain.terrain} | NgũGián=${spies.score}/5 (${spies.spiesAligned.join(',') || 'none'})] -> ${order.summary}`,
+            );
             if (item.alphaSummary) packetLines.push(`   Alpha: ${item.alphaSummary}`);
             if (inspect.yes.effectiveCostWithFee !== null) {
               packetLines.push(`   YES effPrice=${inspect.yes.effectiveCostWithFee.toFixed(4)} (VWAP=${inspect.yes.vwapPrice?.toFixed(4)}, ${inspect.yes.slippageBps}bps, fee=${(inspect.yes.takerFeeRate * 100).toFixed(2)}%, need>=${inspect.yes.minRequiredWinProb?.toFixed(4)}) OBI4c=${inspect.yes.obi4c.toFixed(2)} micro=${inspect.yes.microPrice?.toFixed(4) ?? '-'}(${inspect.yes.microLeadBps}bps) [${inspect.yes.executionRegime}]`);
@@ -1333,7 +1490,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               packetLines.push(`   NO effPrice=${inspect.no.effectiveCostWithFee.toFixed(4)} (VWAP=${inspect.no.vwapPrice?.toFixed(4)}, ${inspect.no.slippageBps}bps, fee=${(inspect.no.takerFeeRate * 100).toFixed(2)}%, need>=${inspect.no.minRequiredWinProb?.toFixed(4)}) OBI4c=${inspect.no.obi4c.toFixed(2)} micro=${inspect.no.microPrice?.toFixed(4) ?? '-'}(${inspect.no.microLeadBps}bps) [${inspect.no.executionRegime}]`);
             }
             const tapeStr = inspect.tape ? `Tape n=${inspect.tape.tradeCount} imb=${inspect.tape.tapeImbalance.toFixed(2)}(${inspect.tape.dominantSide})` : 'Tape=off';
-            packetLines.push(`   UMA=${inspect.uma.riskLevel} flags=[${inspect.uma.flags.join(',')}] | ${tapeStr}`);
+            packetLines.push(`   UMA=${inspect.uma.riskLevel} flags=[${umaCodes.join(',') || 'CLEAN'}] | ${tapeStr}`);
             if (rules) packetLines.push(`   Rules: ${rules}`);
             if (news.length > 0) {
               packetLines.push(`   News: ${news.slice(0, 4).map((n) => `[${n.source}] ${n.title}`).join(' ; ')}`);
@@ -1344,8 +1501,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         if (skippedList.length > 0) {
           packetLines.push('', '## Skipped (initial filter)', ...skippedList.slice(0, 8).map((s) => `- ${s}`));
         }
-        const validInspectedCount = inspected.filter((x) => x.inspect !== null).length;
-        packetLines.push('', '## Verdict', validInspectedCount > 0 ? `CANDIDATES: ${validInspectedCount}` : 'CANDIDATES: NONE');
+        packetLines.push('', '## Verdict', actionableCount > 0 ? `CANDIDATES: ${actionableCount}` : 'CANDIDATES: NONE');
 
         const packetText = packetLines.join('\n') + '\n';
         if (resolvedOut) {
@@ -1355,12 +1511,12 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         }
 
         if (opts.json) {
-          process.stdout.write(JSON.stringify({ out: resolvedOut, tick, strategies, alpha, radar, inspected }, null, 2) + '\n');
+          process.stdout.write(JSON.stringify({ out: resolvedOut, posture, swaps, filledAmbushes, tick, strategies, alpha, radar, inspected }, null, 2) + '\n');
           return;
         }
         if (resolvedOut) {
           process.stdout.write(
-            `Wrote packet -> ${resolvedOut} (${Buffer.byteLength(packetText, 'utf8')}B) | open=${radar.openCount}/${radar.maxOpenPositions} | alerts=${tick.exitAlerts.length} | pruned=${prunedArms.length} | candidates=${validInspectedCount}\n`,
+            `Wrote packet -> ${resolvedOut} (${Buffer.byteLength(packetText, 'utf8')}B) | posture=${posture.mode} | open=${radar.openCount}/${radar.maxOpenPositions} | alerts=${tick.exitAlerts.length} | swaps=${swaps.length} | candidates=${actionableCount}\n`,
           );
           return;
         }
@@ -1422,6 +1578,183 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           });
         }
         process.stdout.write(lines.join('\n') + '\n');
+      } finally {
+        store.close();
+      }
+    });
+
+  // ── PolyKit v4 Binh Pháp Subcommands: posture, ambush, ambushes, add-basket ──
+
+  ledgerCmd
+    .command('posture')
+    .description('Display current Sun Tzu WarPosture (Chiến Thế), drawdown buffer, stake cap, and trim targets')
+    .option('--json', 'Machine-readable JSON output')
+    .action((opts: { json?: boolean }) => {
+      const store = openStore();
+      try {
+        const posture = currentPostureForStore(store);
+        const openTrades = store.list({ status: 'open', mode: 'active', limit: 50 });
+        const zombies = identifyZombieTrimTargets(openTrades);
+        const resting = listMakerAmbushes(store, { restingOnly: true });
+        if (opts.json) {
+          process.stdout.write(JSON.stringify({ posture, zombies, resting }, null, 2) + '\n');
+          return;
+        }
+        process.stdout.write(
+          formatBinhPhapDirectiveLines({
+            posture,
+            zombies,
+            swaps: [],
+            restingAmbushes: resting,
+            filledAmbushIds: [],
+          }).join('\n') + '\n',
+        );
+      } finally {
+        store.close();
+      }
+    });
+
+  ledgerCmd
+    .command('ambush')
+    .description('Place a 0%-fee resting Passive Maker Ambush (Phục Kích Lệnh Chờ) below live CLOB bestAsk')
+    .requiredOption('--market <conditionId>', 'Polymarket condition id')
+    .requiredOption('--side <side>', 'Side to buy passively: YES or NO')
+    .requiredOption('--limit-price <price>', 'Passive maker limit bid price (0.02..0.97, below bestAsk)')
+    .requiredOption('--size <usd>', 'Target USDC notional')
+    .requiredOption('--prob <pYes>', 'Estimated YES probability (0.01..0.99)')
+    .requiredOption('--confidence <n>', 'Signal confidence (0.60..1.00)')
+    .requiredOption('--theme <slug>', 'Correlation theme bucket')
+    .requiredOption('--strategy <arm>', 'Strategy arm name')
+    .requiredOption('--thesis <text>', 'Entry thesis + risk (>=15 chars)')
+    .option('--ttl-min <minutes>', 'Resting ambush TTL in minutes', '45')
+    .option('--token-id <id>', 'Optional explicit CLOB tokenId (auto-fetched if omitted)')
+    .option('--question <text>', 'Optional question label')
+    .action(async (opts: {
+      market: string;
+      side: string;
+      limitPrice: string;
+      size: string;
+      prob: string;
+      confidence: string;
+      theme: string;
+      strategy: string;
+      thesis: string;
+      ttlMin: string;
+      tokenId?: string;
+      question?: string;
+    }) => {
+      const side = opts.side.trim().toUpperCase();
+      if (side !== 'YES' && side !== 'NO') fail(`--side must be YES or NO (got "${opts.side}")`);
+      const limitPrice = parseFloat(opts.limitPrice);
+      const sizeUsd = parseFloat(opts.size);
+      const estProbYes = parseFloat(opts.prob);
+      const confidence = parseFloat(opts.confidence);
+      const ttlMinutes = parseInt(opts.ttlMin, 10);
+
+      let tokenId = (opts.tokenId || '').trim();
+      let question = (opts.question || '').trim() || opts.market;
+      let currentBestAsk: number | null = null;
+      if (!tokenId) {
+        try {
+          const live = await inspectMarketLive(opts.market.trim(), { sizeUsd: Math.max(10, sizeUsd || 15) });
+          question = live.question || question;
+          tokenId = (side === 'YES' ? live.yesTokenId : live.noTokenId) ?? '';
+          currentBestAsk = side === 'YES' ? live.yes.bestAsk : live.no.bestAsk;
+        } catch (err) {
+          fail(`Failed to inspect live market for ambush: ${(err as Error).message}`);
+        }
+      }
+
+      const store = openStore();
+      try {
+        const row = placeMakerAmbush(store, {
+          conditionId: opts.market.trim(),
+          question,
+          tokenId: tokenId || `${opts.market.trim()}-${side}`,
+          side,
+          limitPrice,
+          currentBestAsk,
+          sizeUsd,
+          estProbYes,
+          confidence,
+          strategyArm: opts.strategy.trim(),
+          theme: opts.theme.trim(),
+          thesis: opts.thesis.trim(),
+          ttlMinutes: Number.isFinite(ttlMinutes) ? ttlMinutes : 45,
+        });
+        process.stdout.write(
+          `[PHỤC_KÍCH_MAKER ARMED] ${row.id} ${row.side}@${row.limit_price.toFixed(4)} $${row.size_usd.toFixed(2)} (0% maker fee, ttl=${opts.ttlMin}m) | ${row.question.slice(0, 70)}\n`,
+        );
+      } catch (err) {
+        fail((err as Error).message);
+      } finally {
+        store.close();
+      }
+    });
+
+  ledgerCmd
+    .command('ambushes')
+    .description('List resting/filled Maker Ambushes and optionally sweep live CLOB asks for honest 0%-fee fills')
+    .option('--sweep', 'Check live CLOB bestAsk against resting ambushes and record honest fills')
+    .option('--all', 'Include filled/expired/cancelled ambushes')
+    .option('--json', 'Machine-readable JSON output')
+    .action(async (opts: { sweep?: boolean; all?: boolean; json?: boolean }) => {
+      const store = openStore();
+      try {
+        const filled = opts.sweep
+          ? await sweepAndFillMakerAmbushes(store, { quoteProbe: probeLiveAmbushQuote })
+          : [];
+        const rows = listMakerAmbushes(store, { restingOnly: !opts.all });
+        if (opts.json) {
+          process.stdout.write(JSON.stringify({ filled, ambushes: rows }, null, 2) + '\n');
+          return;
+        }
+        if (filled.length > 0) {
+          process.stdout.write(`Filled ${filled.length} 0%-fee Maker Ambush(es): ${filled.map((f) => f.id).join(', ')}\n`);
+        }
+        if (rows.length === 0) {
+          process.stdout.write('No resting Maker Ambushes.\n');
+          return;
+        }
+        for (const r of rows) {
+          process.stdout.write(
+            `${r.id} [${r.status.toUpperCase()}] ${r.side}@${r.limit_price.toFixed(4)} $${r.size_usd.toFixed(2)} ${r.strategy_arm}/${r.theme} | ${r.question.slice(0, 64)}\n`,
+          );
+        }
+      } finally {
+        store.close();
+      }
+    });
+
+  ledgerCmd
+    .command('add-basket')
+    .description('Execute an atomic 2-leg Kỳ-Chính / NegRisk paired basket within WarPosture risk caps')
+    .requiredOption('--theme <slug>', 'Shared correlation theme bucket')
+    .requiredOption('--strategy <arm>', 'Strategy arm (e.g. negrisk-structural-arb)')
+    .requiredOption('--confidence <n>', 'Signal confidence (0.60..1.00)')
+    .requiredOption('--thesis <text>', 'Coupled basket thesis + edge math (>=15 chars)')
+    .requiredOption('--legs <json>', 'JSON array of 2 legs: [{"marketId","side","sizeUsd","entryPrice","estProbYes","role":"CHINH"|"KY"}]')
+    .action((opts: { theme: string; strategy: string; confidence: string; thesis: string; legs: string }) => {
+      let legs: BasketLegInput[];
+      try {
+        legs = JSON.parse(opts.legs) as BasketLegInput[];
+      } catch {
+        fail('Invalid --legs JSON array');
+      }
+      const store = openStore();
+      try {
+        const recorded = executeKyChinhBasket(store, {
+          theme: opts.theme,
+          strategyArm: opts.strategy,
+          confidence: parseFloat(opts.confidence),
+          thesis: opts.thesis,
+          legs,
+        });
+        process.stdout.write(
+          `[KỲ_CHÍNH BASKET RECORDED] ${recorded.map((r) => `${r.id}(${r.side}@${r.entry_price.toFixed(4)} $${r.size_usd.toFixed(2)})`).join(' + ')}\n`,
+        );
+      } catch (err) {
+        fail((err as Error).message);
       } finally {
         store.close();
       }

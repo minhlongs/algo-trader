@@ -31,17 +31,101 @@ function resolveDefaultDbPath() {
 }
 
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const GIT_MUTATION_SUBS = new Set(['commit', 'push', 'reset', 'checkout', 'rebase', 'merge', 'stash', 'clean', 'am', 'apply']);
+const FS_MUTATION_BINS = new Set(['rm', 'mv', 'cp', 'chmod', 'chown', 'dd', 'truncate', 'unlink', 'shred']);
+const SHELL_WRAPPERS = new Set(['command', 'env', 'nohup', 'time']);
+
+function foldLineContinuations(cmd) {
+  const s = String(cmd || '');
+  let out = '';
+  let inSingle = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "'") {
+      inSingle = !inSingle;
+      out += ch;
+      continue;
+    }
+    if (!inSingle && ch === '\\') {
+      if (s[i + 1] === '\n') {
+        i += 1;
+        continue;
+      }
+      if (s[i + 1] === '\r' && s[i + 2] === '\n') {
+        i += 2;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
 
 function tokenizeShellArgs(segment) {
+  const folded = foldLineContinuations(segment);
   const tokens = [];
-  const re = /"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(segment)) !== null) {
-    if (m[1] !== undefined) tokens.push(m[1].replace(/\\(["\\$`])/g, '$1'));
-    else if (m[2] !== undefined) tokens.push(m[2]);
-    else if (m[3] !== undefined) tokens.push(m[3]);
+  let cur = '';
+  let hasToken = false;
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < folded.length; i++) {
+    const ch = folded[i];
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      else cur += ch;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"') {
+        inDouble = false;
+      } else if (ch === '\\' && i + 1 < folded.length && '"\\$`\n'.includes(folded[i + 1])) {
+        cur += folded[++i];
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < folded.length) {
+      cur += folded[++i];
+      hasToken = true;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        if (!/^\d*(?:>>?|>&\d+)(?:\/dev\/null)?$/.test(cur)) tokens.push(cur);
+        cur = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
   }
+  if (hasToken && !/^\d*(?:>>?|>&\d+)(?:\/dev\/null)?$/.test(cur)) tokens.push(cur);
   return tokens;
+}
+
+function unwrapCommandTokens(tokens) {
+  let idx = 0;
+  while (idx < tokens.length) {
+    const t = tokens[idx];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || SHELL_WRAPPERS.has(path.basename(t))) {
+      idx++;
+      continue;
+    }
+    break;
+  }
+  return tokens.slice(idx);
 }
 
 function parseAddFlags(tokens) {
@@ -71,7 +155,8 @@ function stripQuotedStrings(cmd) {
   return cmd.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""');
 }
 
-function splitUnquotedShellSegments(cmd) {
+function splitUnquotedShellSegments(rawCmd) {
+  const cmd = foldLineContinuations(rawCmd);
   const segments = [];
   let cur = '';
   let inSingle = false;
@@ -93,7 +178,7 @@ function splitUnquotedShellSegments(cmd) {
       continue;
     }
     if (!inSingle && !inDouble) {
-      if (ch === ';' || ch === '\n') {
+      if (ch === ';' || ch === '\n' || ch === '(' || ch === ')' || ch === '`') {
         if (cur.trim()) segments.push(cur.trim());
         cur = '';
         continue;
@@ -102,6 +187,16 @@ function splitUnquotedShellSegments(cmd) {
         if (cur.trim()) segments.push(cur.trim());
         cur = '';
         i++;
+        continue;
+      }
+      if (ch === '|') {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = '';
+        continue;
+      }
+      if (ch === '&' && cmd[i - 1] !== '>' && cmd[i + 1] !== '>') {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = '';
         continue;
       }
     }
@@ -140,19 +235,75 @@ function stripHarmlessRedirects(cmd) {
     .replace(/(^|[\s;|&()])\d*>&\d+(?=\s|[;|&()]|$)/g, '$1');
 }
 
-function validateAddSegment(segment, opts) {
+function computeDynamicPostureLimits(dailyPnl, openMtmPnl, maxDailyLoss, baseMinEdge, baseMaxStake, brierScore = null) {
+  const maxLoss = Math.abs(maxDailyLoss ?? 50);
+  const daily = Math.round(Number(dailyPnl || 0) * 100) / 100;
+  const openMtm = Math.round(Number(openMtmPnl || 0) * 100) / 100;
+  const buffer = Math.round((maxLoss + daily) * 100) / 100;
+  if (buffer <= 5 || daily <= -maxLoss) {
+    return { mode: 'AN_BINH', buffer: Math.max(0, buffer), minEdge: 1.0, maxStake: 0 };
+  }
+  if (daily <= -25 || buffer <= 20 || daily + Math.min(0, openMtm * 0.4) <= -32) {
+    return {
+      mode: 'PHONG_NGU',
+      buffer,
+      minEdge: Math.max(baseMinEdge, 0.08),
+      maxStake: Math.min(baseMaxStake, 15),
+    };
+  }
+  if (daily >= 15 && (brierScore === null || brierScore === undefined || brierScore <= 0.18)) {
+    return { mode: 'TONG_CONG', buffer, minEdge: baseMinEdge, maxStake: baseMaxStake };
+  }
+  return {
+    mode: 'CHINH_CHIEN',
+    buffer,
+    minEdge: baseMinEdge,
+    maxStake: Math.min(baseMaxStake, 40),
+  };
+}
+
+function queryActiveBrierAndAmbushes(db, cols, activeSql, nowMs) {
+  let brierScore = null;
+  if (cols.has('est_prob') && cols.has('resolved_outcome')) {
+    const brRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt,
+                AVG((est_prob - CASE WHEN resolved_outcome = 'YES' THEN 1.0 ELSE 0.0 END) *
+                    (est_prob - CASE WHEN resolved_outcome = 'YES' THEN 1.0 ELSE 0.0 END)) AS brier
+           FROM paper_trades_v3
+          WHERE status = 'closed' AND est_prob IS NOT NULL AND resolved_outcome IN ('YES', 'NO')${activeSql}`,
+      )
+      .get();
+    if (Number(brRow?.cnt ?? 0) > 0 && Number.isFinite(Number(brRow?.brier))) {
+      brierScore = Number(brRow.brier);
+    }
+  }
+  let restingAmbushes = [];
+  const hasAmbushTable = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'poly_maker_ambushes'").get(),
+  );
+  if (hasAmbushTable) {
+    restingAmbushes = db
+      .prepare("SELECT id, condition_id, LOWER(theme) AS theme FROM poly_maker_ambushes WHERE status = 'resting' AND expires_at > ?")
+      .all(nowMs);
+  }
+  return { brierScore, restingAmbushes };
+}
+
+function validateAddSegment(segment, opts, isAmbush = false) {
   const tokens = tokenizeShellArgs(segment);
   const flags = parseAddFlags(tokens);
 
   const market = (flags['market'] || '').trim();
   const side = (flags['side'] || '').trim().toUpperCase();
   const size = Number(flags['size']);
-  const price = Number(flags['price']);
+  const rawPrice = isAmbush ? flags['limit-price'] ?? flags['price'] : flags['price'];
+  const price = Number(rawPrice);
   const confidence = flags['confidence'] !== undefined ? Number(flags['confidence']) : NaN;
   const prob = flags['prob'] !== undefined ? Number(flags['prob']) : NaN;
   const theme = (flags['theme'] || '').trim().toLowerCase();
   const thesis = (flags['thesis'] || '').trim();
-  const mode = (flags['mode'] || 'active').trim().toLowerCase();
+  const mode = isAmbush ? 'active' : (flags['mode'] || 'active').trim().toLowerCase();
   const strategy = (flags['strategy'] || 'manual').trim().toLowerCase();
 
   if (mode !== 'active' && mode !== 'shadow') {
@@ -196,11 +347,13 @@ function validateAddSegment(segment, opts) {
       reason: `Signal confidence ${Number.isFinite(confidence) ? confidence.toFixed(2) : 'missing'} < minimum 0.60 gate.`,
     };
   }
-  if (!Number.isFinite(price) || price <= 0.01 || price >= 0.99) {
+  const maxPriceExclusive = isAmbush ? 0.98 : 0.99;
+  if (!Number.isFinite(price) || price <= 0.01 || price >= maxPriceExclusive) {
+    const flagName = isAmbush ? '--limit-price' : '--price';
     return {
       blocked: true,
       code: 'P3_INVALID_PRICE',
-      reason: `--price must be executable cost per share in (0.01, 0.99) (got "${flags['price'] || ''}"). Use effPrice from "poly-ledger inspect".`,
+      reason: `${flagName} must be executable cost per share in (0.01, ${maxPriceExclusive}) (got "${rawPrice || ''}").`,
     };
   }
 
@@ -211,7 +364,14 @@ function validateAddSegment(segment, opts) {
     return {
       blocked: true,
       code: 'P3_INSUFFICIENT_EDGE',
-      reason: `Net edge ${(netEdge * 100).toFixed(2)}% < required ${(minEdge * 100).toFixed(2)}% (side=${side}, pWin=${pWin.toFixed(4)}, effPrice=${price.toFixed(4)}).`,
+      reason: `Net edge ${(netEdge * 100).toFixed(2)}% < required ${(minEdge * 100).toFixed(2)}% (side=${side}, pWin=${pWin.toFixed(4)}, price=${price.toFixed(4)}).`,
+    };
+  }
+  if (netEdge > 0.35 + 1e-6) {
+    return {
+      blocked: true,
+      code: 'P3_THESIS_INVERSION_EDGE',
+      reason: `Net edge ${(netEdge * 100).toFixed(1)}% > 35.0% plausible ceiling — check for YES/NO --prob inversion.`,
     };
   }
 
@@ -312,14 +472,21 @@ function validateAddSegment(segment, opts) {
             }
           }
         } else {
+          const nowMs = opts.now ?? Date.now();
+          const { brierScore, restingAmbushes } = queryActiveBrierAndAmbushes(db, cols, activeSql, nowMs);
+          const otherResting = isAmbush
+            ? restingAmbushes.filter((r) => r.condition_id !== market)
+            : restingAmbushes;
+
           const dup = db
             .prepare(`SELECT id FROM paper_trades_v3 WHERE market_id = ? AND status = 'open'${activeSql} LIMIT 1`)
             .get(market);
-          if (dup) {
+          const dupAmbush = !isAmbush ? restingAmbushes.find((r) => r.condition_id === market) : null;
+          if (dup || dupAmbush) {
             return {
               blocked: true,
               code: 'P3_DUPLICATE_MARKET',
-              reason: `Market ${market} already has an open active position (${dup.id}).`,
+              reason: `Market ${market} already has an open active position or resting ambush (${(dup || dupAmbush).id}).`,
             };
           }
 
@@ -327,11 +494,11 @@ function validateAddSegment(segment, opts) {
           const openRow = db
             .prepare(`SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'open'${activeSql}`)
             .get();
-          if (Number(openRow?.cnt ?? 0) >= maxOpen) {
+          if (Number(openRow?.cnt ?? 0) + otherResting.length >= maxOpen) {
             return {
               blocked: true,
               code: 'P3_MAX_OPEN',
-              reason: `Portfolio open position limit (${maxOpen}/${maxOpen}) reached.`,
+              reason: `Portfolio open+resting position limit (${maxOpen}/${maxOpen}) reached.`,
             };
           }
 
@@ -340,7 +507,8 @@ function validateAddSegment(segment, opts) {
             const thRow = db
               .prepare(`SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'open' AND LOWER(theme) = ?${activeSql}`)
               .get(theme);
-            if (Number(thRow?.cnt ?? 0) >= themeCap) {
+            const restingThemeCnt = otherResting.filter((r) => r.theme === theme).length;
+            if (Number(thRow?.cnt ?? 0) + restingThemeCnt >= themeCap) {
               return {
                 blocked: true,
                 code: 'P3_THEME_CAP',
@@ -349,7 +517,6 @@ function validateAddSegment(segment, opts) {
             }
           }
 
-          const nowMs = opts.now ?? Date.now();
           const d = new Date(nowMs);
           const utcDayStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
           const maxDailyLoss = opts.maxDailyDrawdownUsd ?? 50;
@@ -366,6 +533,33 @@ function validateAddSegment(segment, opts) {
               reason: `Daily drawdown circuit breaker active: UTC daily realized PnL $${dailyPnl.toFixed(2)} <= -$${maxDailyLoss.toFixed(2)} (-5% bankroll).`,
             };
           }
+
+          const mtmSql = cols.has('mtm_pnl')
+            ? `SELECT COALESCE(SUM(mtm_pnl), 0) AS mtm FROM paper_trades_v3 WHERE status = 'open'${activeSql}`
+            : null;
+          const openMtm = mtmSql ? Number(db.prepare(mtmSql).get()?.mtm ?? 0) : 0;
+          const posture = computeDynamicPostureLimits(dailyPnl, openMtm, maxDailyLoss, minEdge, maxTradeUsd, brierScore);
+          if (posture.mode === 'AN_BINH') {
+            return {
+              blocked: true,
+              code: 'P3_WAR_POSTURE_AN_BINH',
+              reason: `WarPosture AN_BINH freeze active (UTC daily PnL $${dailyPnl.toFixed(2)}, buffer $${posture.buffer.toFixed(2)} <= $5.00). Harvest/trim only.`,
+            };
+          }
+          if (netEdge < posture.minEdge - 1e-6) {
+            return {
+              blocked: true,
+              code: 'P3_INSUFFICIENT_EDGE',
+              reason: `Net edge ${(netEdge * 100).toFixed(2)}% < ${posture.mode} posture floor ${(posture.minEdge * 100).toFixed(2)}% (daily=$${dailyPnl.toFixed(2)}).`,
+            };
+          }
+          if (size > posture.maxStake + 1e-6) {
+            return {
+              blocked: true,
+              code: 'P3_WAR_POSTURE_STAKE_CAP',
+              reason: `--size $${size.toFixed(2)} exceeds ${posture.mode} posture stake cap $${posture.maxStake.toFixed(2)} (daily=$${dailyPnl.toFixed(2)}, buffer=$${posture.buffer.toFixed(2)}).`,
+            };
+          }
         }
       }
     } finally {
@@ -378,6 +572,258 @@ function validateAddSegment(segment, opts) {
         blocked: true,
         code: 'P3_KELLY_OVERSIZE',
         reason: `--size $${size.toFixed(2)} exceeds Quarter-Kelly ceiling $${kellyCeiling.toFixed(2)} (pWin=${pWin.toFixed(4)}, price=${price.toFixed(4)}, bankroll=$${bankroll}).`,
+      };
+    }
+    const defaultPosture = computeDynamicPostureLimits(0, 0, opts.maxDailyDrawdownUsd ?? 50, minEdge, maxTradeUsd, null);
+    if (size > defaultPosture.maxStake + 1e-6) {
+      return {
+        blocked: true,
+        code: 'P3_WAR_POSTURE_STAKE_CAP',
+        reason: `--size $${size.toFixed(2)} exceeds ${defaultPosture.mode} posture stake cap $${defaultPosture.maxStake.toFixed(2)}.`,
+      };
+    }
+  }
+
+  return { blocked: false };
+}
+
+function validateBasketSegment(segment, opts) {
+  const tokens = tokenizeShellArgs(segment);
+  const flags = parseAddFlags(tokens);
+  const theme = (flags['theme'] || '').trim().toLowerCase();
+  const strategy = (flags['strategy'] || 'manual').trim().toLowerCase();
+  const confidence = flags['confidence'] !== undefined ? Number(flags['confidence']) : NaN;
+  const thesis = (flags['thesis'] || '').trim();
+  const rawLegs = flags['legs'] || '';
+
+  if (!theme || theme === 'untagged' || !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(theme)) {
+    return { blocked: true, code: 'P3_MISSING_THEME', reason: 'Basket requires canonical --theme <slug>.' };
+  }
+  if (thesis.length < 15) {
+    return { blocked: true, code: 'P3_MISSING_THESIS', reason: 'Basket requires --thesis (>= 15 chars).' };
+  }
+  if (!Number.isFinite(confidence) || confidence < 0.6 || confidence > 1) {
+    return { blocked: true, code: 'P3_LOW_CONFIDENCE', reason: 'Basket requires --confidence in [0.60, 1.00].' };
+  }
+
+  let legs;
+  try {
+    legs = JSON.parse(rawLegs);
+  } catch {
+    return { blocked: true, code: 'P3_INVALID_BASKET', reason: 'Invalid JSON passed to --legs on add-basket.' };
+  }
+  if (!Array.isArray(legs) || legs.length !== 2) {
+    return { blocked: true, code: 'P3_INVALID_BASKET', reason: 'Kỳ-Chính basket requires exactly 2 legs (CHINH + KY).' };
+  }
+  const roles = new Set(legs.map((l) => String(l?.role || '').toUpperCase()));
+  if (!roles.has('CHINH') || !roles.has('KY')) {
+    return { blocked: true, code: 'P3_INVALID_BASKET', reason: 'Kỳ-Chính basket requires one CHINH leg and one KY leg.' };
+  }
+
+  const bankroll = opts.bankrollUsd ?? 1000;
+  const minEdge = opts.minEdge ?? 0.05;
+  const maxTradeUsd = opts.maxTradeUsd ?? 50;
+  const minTradeUsd = opts.minTradeUsd ?? 10;
+  const seenMarkets = new Set();
+  let totalUsd = 0;
+  let weightedEdge = 0;
+  let rawBasketQuarterKelly = 0;
+
+  for (const leg of legs) {
+    const mkt = String(leg?.marketId || '').trim();
+    const side = String(leg?.side || '').toUpperCase();
+    const sz = Number(leg?.sizeUsd);
+    const px = Number(leg?.entryPrice);
+    const pr = Number(leg?.estProbYes);
+    if (
+      !mkt ||
+      seenMarkets.has(mkt) ||
+      (side !== 'YES' && side !== 'NO') ||
+      !Number.isFinite(sz) ||
+      sz < 5 ||
+      !Number.isFinite(px) ||
+      px <= 0.01 ||
+      px >= 0.99 ||
+      !Number.isFinite(pr) ||
+      pr <= 0.01 ||
+      pr >= 0.99
+    ) {
+      return { blocked: true, code: 'P3_INVALID_BASKET', reason: `Invalid or duplicate basket leg "${mkt || '?'}".` };
+    }
+    const pWin = side === 'YES' ? pr : 1 - pr;
+    const legEdge = pWin - px;
+    if (legEdge < 0.02 - 1e-6 || legEdge > 0.35 + 1e-6) {
+      return {
+        blocked: true,
+        code: 'P3_INSUFFICIENT_EDGE',
+        reason: `Basket leg ${mkt} edge ${(legEdge * 100).toFixed(2)}% outside [2.0%, 35.0%].`,
+      };
+    }
+    seenMarkets.add(mkt);
+    totalUsd += sz;
+    weightedEdge += sz * legEdge;
+    rawBasketQuarterKelly += bankroll * 0.25 * (legEdge / (1 - px));
+  }
+
+  if (totalUsd < minTradeUsd || totalUsd > maxTradeUsd + 1e-6) {
+    return {
+      blocked: true,
+      code: 'P3_SIZE_BOUNDS',
+      reason: `Combined basket stake $${totalUsd.toFixed(2)} outside [$${minTradeUsd}, $${maxTradeUsd}].`,
+    };
+  }
+  weightedEdge /= totalUsd;
+  if (weightedEdge < minEdge - 1e-6) {
+    return {
+      blocked: true,
+      code: 'P3_INSUFFICIENT_EDGE',
+      reason: `Weighted basket edge ${(weightedEdge * 100).toFixed(2)}% < ${(minEdge * 100).toFixed(2)}%.`,
+    };
+  }
+
+  let banditMult = 1.0;
+  const dbPath = opts.dbPath || resolveDefaultDbPath();
+  if (fs.existsSync(dbPath)) {
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec('PRAGMA busy_timeout = 3000;');
+      const hasStratTable = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'poly_strategies'").get(),
+      );
+      if (hasStratTable) {
+        const stratRow = db
+          .prepare('SELECT status, kelly_multiplier, prune_reason FROM poly_strategies WHERE LOWER(name) = ?')
+          .get(strategy);
+        if (stratRow && stratRow.status === 'pruned') {
+          return {
+            blocked: true,
+            code: 'P3_STRATEGY_PRUNED',
+            reason: `Strategy "${strategy}" is PRUNED (${stratRow.prune_reason || 'underperforming'}).`,
+          };
+        }
+        if (stratRow && Number.isFinite(Number(stratRow.kelly_multiplier)) && Number(stratRow.kelly_multiplier) > 0) {
+          banditMult = Number(stratRow.kelly_multiplier);
+        }
+      }
+
+      const kellyCeiling = Math.min(
+        maxTradeUsd,
+        Math.max(minTradeUsd, Math.round(rawBasketQuarterKelly * banditMult * 100) / 100),
+      );
+      if (totalUsd > kellyCeiling + 0.5) {
+        return {
+          blocked: true,
+          code: 'P3_KELLY_OVERSIZE',
+          reason: `Basket total $${totalUsd.toFixed(2)} exceeds Bandit Quarter-Kelly ceiling $${kellyCeiling.toFixed(2)} (mult=${banditMult.toFixed(2)}x).`,
+        };
+      }
+
+      const cols = new Set(db.prepare('PRAGMA table_info(paper_trades_v3)').all().map((c) => c.name));
+      if (cols.size > 0) {
+        const activeSql = cols.has('mode') ? " AND COALESCE(mode, 'active') = 'active'" : '';
+        const nowMs = opts.now ?? Date.now();
+        const { brierScore, restingAmbushes } = queryActiveBrierAndAmbushes(db, cols, activeSql, nowMs);
+        for (const mkt of seenMarkets) {
+          const dup = db
+            .prepare(`SELECT id FROM paper_trades_v3 WHERE market_id = ? AND status = 'open'${activeSql} LIMIT 1`)
+            .get(mkt);
+          const dupAmbush = restingAmbushes.find((r) => r.condition_id === mkt);
+          if (dup || dupAmbush) {
+            return {
+              blocked: true,
+              code: 'P3_DUPLICATE_MARKET',
+              reason: `Market ${mkt} already open or has resting ambush (${(dup || dupAmbush).id}).`,
+            };
+          }
+        }
+        const maxOpen = opts.maxOpenPositions ?? 20;
+        const openCnt = Number(
+          db.prepare(`SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'open'${activeSql}`).get()?.cnt ?? 0,
+        );
+        if (openCnt + restingAmbushes.length + legs.length > maxOpen) {
+          return { blocked: true, code: 'P3_MAX_OPEN', reason: `Basket exceeds ${maxOpen} open+resting position cap.` };
+        }
+        const themeCap = opts.maxPerTheme ?? 2;
+        if (cols.has('theme')) {
+          const thCnt = Number(
+            db
+              .prepare(`SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'open' AND LOWER(theme) = ?${activeSql}`)
+              .get(theme)?.cnt ?? 0,
+          );
+          const restingThemeCnt = restingAmbushes.filter((r) => r.theme === theme).length;
+          if (thCnt + restingThemeCnt + legs.length > themeCap) {
+            return {
+              blocked: true,
+              code: 'P3_THEME_CAP',
+              reason: `Basket of ${legs.length} legs exceeds ${themeCap}/${themeCap} cap on theme="${theme}".`,
+            };
+          }
+        }
+
+        const d = new Date(nowMs);
+        const utcDayStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+        const maxDailyLoss = opts.maxDailyDrawdownUsd ?? 50;
+        const dailyPnl = Number(
+          db
+            .prepare(
+              `SELECT COALESCE(SUM(pnl), 0) AS daily FROM paper_trades_v3 WHERE status = 'closed' AND closed_at >= ?${activeSql}`,
+            )
+            .get(utcDayStart)?.daily ?? 0,
+        );
+        if (dailyPnl <= -Math.abs(maxDailyLoss)) {
+          return {
+            blocked: true,
+            code: 'P3_DAILY_DRAWDOWN_HALT',
+            reason: `Daily drawdown circuit breaker active ($${dailyPnl.toFixed(2)} <= -$${maxDailyLoss.toFixed(2)}).`,
+          };
+        }
+        const openMtm = cols.has('mtm_pnl')
+          ? Number(
+              db.prepare(`SELECT COALESCE(SUM(mtm_pnl), 0) AS mtm FROM paper_trades_v3 WHERE status = 'open'${activeSql}`).get()
+                ?.mtm ?? 0,
+            )
+          : 0;
+        const posture = computeDynamicPostureLimits(dailyPnl, openMtm, maxDailyLoss, minEdge, maxTradeUsd, brierScore);
+        if (posture.mode === 'AN_BINH') {
+          return {
+            blocked: true,
+            code: 'P3_WAR_POSTURE_AN_BINH',
+            reason: `WarPosture AN_BINH freeze active (buffer $${posture.buffer.toFixed(2)} <= $5.00).`,
+          };
+        }
+        if (weightedEdge < posture.minEdge - 1e-6) {
+          return {
+            blocked: true,
+            code: 'P3_INSUFFICIENT_EDGE',
+            reason: `Weighted basket edge ${(weightedEdge * 100).toFixed(2)}% < ${posture.mode} floor ${(posture.minEdge * 100).toFixed(2)}%.`,
+          };
+        }
+        if (totalUsd > posture.maxStake + 1e-6) {
+          return {
+            blocked: true,
+            code: 'P3_WAR_POSTURE_STAKE_CAP',
+            reason: `Basket total $${totalUsd.toFixed(2)} exceeds ${posture.mode} stake cap $${posture.maxStake.toFixed(2)}.`,
+          };
+        }
+      }
+    } finally {
+      db.close();
+    }
+  } else {
+    const kellyCeiling = Math.min(maxTradeUsd, Math.max(minTradeUsd, Math.round(rawBasketQuarterKelly * 100) / 100));
+    if (totalUsd > kellyCeiling + 0.5) {
+      return {
+        blocked: true,
+        code: 'P3_KELLY_OVERSIZE',
+        reason: `Basket total $${totalUsd.toFixed(2)} exceeds Quarter-Kelly ceiling $${kellyCeiling.toFixed(2)}.`,
+      };
+    }
+    const defaultPosture = computeDynamicPostureLimits(0, 0, opts.maxDailyDrawdownUsd ?? 50, minEdge, maxTradeUsd, null);
+    if (totalUsd > defaultPosture.maxStake + 1e-6) {
+      return {
+        blocked: true,
+        code: 'P3_WAR_POSTURE_STAKE_CAP',
+        reason: `Basket total $${totalUsd.toFixed(2)} exceeds ${defaultPosture.mode} stake cap $${defaultPosture.maxStake.toFixed(2)}.`,
       };
     }
   }
@@ -412,26 +858,20 @@ function evaluateToolCall(hookData, opts = {}) {
   const command = String(hookData.tool_input?.command || hookData.toolInput?.command || '').trim();
   if (!command) return { blocked: false };
 
-  const unquotedCmd = stripQuotedStrings(command);
+  const foldedCommand = foldLineContinuations(command);
+  const unquotedCmd = stripQuotedStrings(foldedCommand);
 
-  if (/\bgit\s+(commit|push|reset|checkout|rebase|merge|stash|clean|am|apply)\b/.test(unquotedCmd)) {
-    return {
-      blocked: true,
-      code: 'P1_GIT_MUTATION',
-      reason: 'Git mutations are blocked inside the Polymarket trading session.',
-    };
-  }
-  if (/\b(sqlite3\b|DatabaseSync\b)/.test(command) && /paper-trades\.db/i.test(command)) {
+  if (/\b(sqlite3\b|DatabaseSync\b)/.test(foldedCommand) && /paper-trades\.db/i.test(foldedCommand)) {
     return {
       blocked: true,
       code: 'P1_DIRECT_DB_ACCESS',
       reason: 'Direct SQLite access to paper-trades.db is blocked; use "poly-ledger" commands.',
     };
   }
-  const stripped = stripHarmlessRedirects(command);
+  const stripped = stripHarmlessRedirects(foldedCommand);
   const teeMatch = stripped.match(/\|\s*tee\s+(?:-a\s+)?([^\s;|&()]+)/);
   const unsafeRedirect = /(?:>>?)\s*(\S+)/.test(stripped) || Boolean(teeMatch);
-  if (/(?:^|[;\n&|(`]\s*)(?:rm|mv|cp|chmod|chown)\s+/.test(stripped) || unsafeRedirect) {
+  if (unsafeRedirect) {
     return {
       blocked: true,
       code: 'P1_FS_WRITE',
@@ -439,34 +879,90 @@ function evaluateToolCall(hookData, opts = {}) {
     };
   }
 
-  if (/\b(?:poly-ledger|paper-ledger)\s+scan\b/.test(unquotedCmd)) {
-    return {
-      blocked: true,
-      code: 'P2_NO_NESTED_SCAN',
-      reason: '"poly-ledger scan" makes nested LLM calls and evicts your own KV cache. Use "poly-ledger watch --timeout 45" or "poly-ledger scout-packet --deep".',
-    };
+  const segments = splitUnquotedShellSegments(foldedCommand);
+  for (const seg of segments) {
+    const cmdTokens = unwrapCommandTokens(tokenizeShellArgs(seg));
+    if (cmdTokens.length === 0) continue;
+    const bin = path.basename(cmdTokens[0]);
+    const sub = cmdTokens[1] || '';
+
+    if (bin === 'git' && GIT_MUTATION_SUBS.has(sub)) {
+      return {
+        blocked: true,
+        code: 'P1_GIT_MUTATION',
+        reason: 'Git mutations are blocked inside the Polymarket trading session.',
+      };
+    }
+    if (bin === 'sqlite3' && cmdTokens.some((t) => /paper-trades\.db/i.test(t))) {
+      return {
+        blocked: true,
+        code: 'P1_DIRECT_DB_ACCESS',
+        reason: 'Direct SQLite access to paper-trades.db is blocked; use "poly-ledger" commands.',
+      };
+    }
+    if (FS_MUTATION_BINS.has(bin)) {
+      return {
+        blocked: true,
+        code: 'P1_FS_WRITE',
+        reason: 'Filesystem writes outside /tmp/poly-* are blocked in the trading desk session.',
+      };
+    }
+    if (bin === 'tee') {
+      const targets = cmdTokens.slice(1).filter((t) => !t.startsWith('-'));
+      if (targets.some((t) => t !== '/dev/null' && !isAllowedPolyTmpTarget(t))) {
+        return {
+          blocked: true,
+          code: 'P1_FS_WRITE',
+          reason: 'Filesystem writes outside /tmp/poly-* are blocked in the trading desk session.',
+        };
+      }
+    }
+    if (bin === 'curl' && cmdTokens.some((t) => /news\.google\.com\/rss/i.test(t))) {
+      return {
+        blocked: true,
+        code: 'P2_NO_RAW_RSS_XML',
+        reason: 'Raw Google News RSS dumps 30KB+ of XML into context. Use: poly-ledger news "<query>".',
+      };
+    }
+
+    const ledgerSub =
+      bin === 'poly-ledger' || bin === 'paper-ledger'
+        ? sub
+        : bin === 'cashclaw' && sub === 'paper-ledger'
+          ? cmdTokens[2] || ''
+          : '';
+    if (ledgerSub === 'scan') {
+      return {
+        blocked: true,
+        code: 'P2_NO_NESTED_SCAN',
+        reason: '"poly-ledger scan" makes nested LLM calls and evicts your own KV cache. Use "poly-ledger watch --timeout 45" or "poly-ledger scout-packet --deep".',
+      };
+    }
+    if (ledgerSub === 'stream') {
+      return {
+        blocked: true,
+        code: 'P2_NO_NESTED_STREAM',
+        reason: 'Use "poly-ledger watch --timeout 45 --top 2" inside Claude Code CLI so you stay interactive without nested LLM calls.',
+      };
+    }
+    if (ledgerSub === 'add-basket') {
+      const verdict = validateBasketSegment(seg, opts);
+      if (verdict.blocked) return verdict;
+    } else if (ledgerSub === 'ambush') {
+      const verdict = validateAddSegment(seg, opts, true);
+      if (verdict.blocked) return verdict;
+    } else if (ledgerSub === 'add') {
+      const verdict = validateAddSegment(seg, opts, false);
+      if (verdict.blocked) return verdict;
+    }
   }
-  if (/\b(?:poly-ledger|paper-ledger)\s+stream\b/.test(unquotedCmd)) {
-    return {
-      blocked: true,
-      code: 'P2_NO_NESTED_STREAM',
-      reason: 'Use "poly-ledger watch --timeout 45 --top 2" inside Claude Code CLI so you stay interactive without nested LLM calls.',
-    };
-  }
-  if (/\bcurl\b/.test(unquotedCmd) && /news\.google\.com\/rss/i.test(command)) {
+
+  if (/\bcurl\b/.test(unquotedCmd) && /news\.google\.com\/rss/i.test(foldedCommand)) {
     return {
       blocked: true,
       code: 'P2_NO_RAW_RSS_XML',
       reason: 'Raw Google News RSS dumps 30KB+ of XML into context. Use: poly-ledger news "<query>".',
     };
-  }
-
-  const segments = splitUnquotedShellSegments(command);
-  for (const seg of segments) {
-    if (/\b(?:poly-ledger|paper-ledger)\s+add\b/.test(stripQuotedStrings(seg))) {
-      const verdict = validateAddSegment(seg, opts);
-      if (verdict.blocked) return verdict;
-    }
   }
 
   return { blocked: false };
@@ -496,5 +992,11 @@ if (require.main === module) {
     }
   })();
 } else {
-  module.exports = { evaluateToolCall, tokenizeShellArgs, parseAddFlags, resolveDefaultDbPath };
+  module.exports = {
+    evaluateToolCall,
+    computeDynamicPostureLimits,
+    tokenizeShellArgs,
+    parseAddFlags,
+    resolveDefaultDbPath,
+  };
 }
