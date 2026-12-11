@@ -69,14 +69,32 @@ function hasCompletedReviewer() {
   }
 }
 
+function listRegisteredWorktrees(mainRoot) {
+  const res = spawnSync('git', ['-C', mainRoot, 'worktree', 'list', '--porcelain'], {
+    encoding: 'utf8',
+    timeout: 5_000,
+  });
+  if (res.status !== 0) return new Set([resolveRealPathSafe(mainRoot)]);
+  const roots = new Set([resolveRealPathSafe(mainRoot)]);
+  for (const line of String(res.stdout || '').split('\n')) {
+    if (line.startsWith('worktree ')) {
+      roots.add(resolveRealPathSafe(line.slice('worktree '.length).trim()));
+    }
+  }
+  return roots;
+}
+
 function resolveCandidateWorktreeRoot() {
   const mainRoot = path.resolve(__dirname, '..', '..', '..');
+  const registered = listRegisteredWorktrees(mainRoot);
+  const isRegistered = (p) => registered.has(resolveRealPathSafe(p));
+
   const explicitWt = process.env.QWEN_CODE_WORKTREE;
-  if (explicitWt && fs.existsSync(path.join(explicitWt, 'scripts', 'alpha-rd-benchmark.mjs'))) {
+  if (explicitWt && isRegistered(explicitWt) && fs.existsSync(path.join(explicitWt, 'scripts', 'alpha-rd-benchmark.mjs'))) {
     return path.resolve(explicitWt);
   }
   const defaultWt = path.join(mainRoot, '.worktrees', 'qwen4-core-auto');
-  if (fs.existsSync(path.join(defaultWt, 'scripts', 'alpha-rd-benchmark.mjs'))) {
+  if (isRegistered(defaultWt) && fs.existsSync(path.join(defaultWt, 'scripts', 'alpha-rd-benchmark.mjs'))) {
     return defaultWt;
   }
   const top = spawnSync('git', ['rev-parse', '--show-toplevel'], {
@@ -85,7 +103,7 @@ function resolveCandidateWorktreeRoot() {
     timeout: 5_000,
   });
   const topDir = top.status === 0 ? String(top.stdout || '').trim() : '';
-  if (topDir && fs.existsSync(path.join(topDir, 'scripts', 'alpha-rd-benchmark.mjs'))) {
+  if (topDir && isRegistered(topDir) && fs.existsSync(path.join(topDir, 'scripts', 'alpha-rd-benchmark.mjs'))) {
     return topDir;
   }
   return null;
@@ -93,13 +111,29 @@ function resolveCandidateWorktreeRoot() {
 
 function verifyOosBenchmarkPass(overrideBenchPath = null) {
   try {
+    const mainRoot = path.resolve(__dirname, '..', '..', '..');
     const runRoot = resolveCandidateWorktreeRoot();
     if (!runRoot) {
-      return { ok: false, reason: 'Unable to locate candidate worktree with frozen alpha-rd-benchmark.mjs' };
+      return { ok: false, reason: 'Unable to locate registered candidate worktree with frozen alpha-rd-benchmark.mjs' };
     }
     const benchPath = overrideBenchPath || path.join(runRoot, 'scripts', 'alpha-rd-benchmark.mjs');
     if (!fs.existsSync(benchPath)) {
       return { ok: false, reason: `Missing frozen OOS benchmark at ${benchPath}` };
+    }
+    if (!overrideBenchPath) {
+      // Ensure candidate worktree is clean (no uncommitted edits diverging from merged git ref)
+      const st = spawnSync('git', ['-C', runRoot, 'status', '--porcelain', 'src/', 'scripts/'], {
+        encoding: 'utf8',
+        timeout: 5_000,
+      });
+      if (st.status !== 0 || String(st.stdout || '').trim().length > 0) {
+        return { ok: false, reason: 'Candidate worktree has uncommitted src/ or scripts/ changes; commit before merging' };
+      }
+      // Verify candidate benchmark script matches trusted mainRoot copy byte-for-byte
+      const trustedBench = path.join(mainRoot, 'scripts', 'alpha-rd-benchmark.mjs');
+      if (fs.existsSync(trustedBench) && !fs.readFileSync(benchPath).equals(fs.readFileSync(trustedBench))) {
+        return { ok: false, reason: 'Candidate alpha-rd-benchmark.mjs differs from trusted main benchmark' };
+      }
     }
     const res = spawnSync(process.execPath, ['--import', 'tsx', benchPath, '--json'], {
       cwd: runRoot,
@@ -197,17 +231,17 @@ function checkBashCommand(cmd) {
     deny('`git push` is disabled in autonomous `/core-auto` mode. Commit locally and merge `--ff-only` into local `main` only.');
   }
 
-  // Pre-merge gates (L1): require isolated code-reviewer AND frozen OOS benchmark PASS before merging into main
-  if (/\bgit\b[^\n]*\bmerge\b[^\n]*\bqwen4\/core-auto\b/i.test(s)) {
+  // Pre-merge gates (L1): require isolated code-reviewer AND frozen OOS benchmark PASS before any `git merge` (except `--abort`)
+  if (/\bgit\b[\s\S]*\bmerge\b/i.test(s) && !/\bmerge\b[\s\S]*--abort\b/i.test(s)) {
     if (!hasCompletedReviewer()) {
       deny(
-        'Cannot merge `qwen4/core-auto` into `main` before completing the mandatory isolated `code-reviewer` subagent after your latest file edit.',
+        'Cannot run `git merge` before completing the mandatory isolated `code-reviewer` subagent after your latest file edit.',
       );
     }
     const oosCheck = verifyOosBenchmarkPass();
     if (!oosCheck.ok) {
       deny(
-        `Cannot merge \`qwen4/core-auto\` into \`main\`: frozen OOS benchmark failed (${oosCheck.reason}).`,
+        `Cannot run \`git merge\`: frozen OOS benchmark failed (${oosCheck.reason}).`,
       );
     }
   }
