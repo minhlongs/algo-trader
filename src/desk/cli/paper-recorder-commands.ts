@@ -8,6 +8,7 @@
  * + resolution fields). `stats` reads real recorded data — it is the source of
  * truth for paper P&L, replacing the old placeholder paper-stats.json.
  */
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Command } from 'commander';
@@ -827,19 +828,47 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
     .description('Display real-time Vietnamese Quant Mentor explanations across the 5 Quant Pillars (read-only)')
     .option('--watch', 'Auto-refresh live Quant Mentor view in terminal')
     .option('--interval <sec>', 'Refresh interval in seconds when using --watch (min 3)', '15')
+    .option('--db <path>', 'Explicit path to live paper-trades.db (auto-detects main repo when run from a worktree)')
     .option('--json', 'Machine-readable JSON output')
-    .action(async (opts: { watch?: boolean; interval?: string; json?: boolean }) => {
+    .action(async (opts: { watch?: boolean; interval?: string; db?: string; json?: boolean }) => {
+      const resolveLivePaths = (): { dbPath: string; handoffPath: string } => {
+        if (opts.db) {
+          const abs = path.resolve(opts.db);
+          return { dbPath: abs, handoffPath: path.join(path.dirname(abs), 'poly-next-input.json') };
+        }
+        const cwdDb = getPaperDbPath();
+        const cwdHandoff = path.join(path.dirname(cwdDb), 'poly-next-input.json');
+        if (fs.existsSync(cwdDb) && fs.existsSync(cwdHandoff)) {
+          return { dbPath: cwdDb, handoffPath: cwdHandoff };
+        }
+        try {
+          const commonDir = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+          }).trim();
+          const mainRoot = path.dirname(path.resolve(process.cwd(), commonDir));
+          const mainDb = path.join(mainRoot, 'data', 'paper-trades.db');
+          const mainHandoff = path.join(mainRoot, 'data', 'poly-next-input.json');
+          if (fs.existsSync(mainDb)) return { dbPath: mainDb, handoffPath: mainHandoff };
+        } catch {
+          // fallback to cwd paths
+        }
+        return { dbPath: cwdDb, handoffPath: cwdHandoff };
+      };
+
       const renderOnce = (): void => {
-        const store = openStore();
+        const { dbPath, handoffPath } = resolveLivePaths();
+        const store = new SqlitePaperStore(dbPath);
         try {
           const card = store.scorecard(Date.now(), 2);
           const openRows = store.list({ status: 'open' });
-          const handoff = readPolySessionHandoff();
+          const handoff = readPolySessionHandoff(handoffPath);
           if (opts.json) {
             process.stdout.write(
               JSON.stringify(
                 {
                   dbPath: store.dbPath,
+                  handoffPath,
                   scorecard: card,
                   handoff,
                   compactLines: formatCompactQuantMentorLines({ scorecard: card, openTrades: openRows, handoff }),

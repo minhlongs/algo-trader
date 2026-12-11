@@ -24,9 +24,11 @@ export interface MentorScorecardInput {
 }
 
 export interface MentorHandoffInput {
+  updatedAt?: string;
   sessionSeq?: number;
   lastMode?: string;
   lastSummary?: string;
+  firstSafeStep?: string;
   consecutiveZeroTradeTurns?: number;
 }
 
@@ -137,12 +139,15 @@ export function formatDetailedQuantMentorReport(input: QuantMentorInput): string
 
   const lines: string[] = [
     '======================================================================',
-    `  GOC QUANT MENTOR (THUC CHIEN) — Seq #${ho.sessionSeq ?? '?'} | Mode=${ho.lastMode ?? 'n/a'}`,
+    `  GOC QUANT MENTOR (REALTIME) — Seq #${ho.sessionSeq ?? '?'} | Mode=${ho.lastMode ?? 'n/a'} | ${ho.updatedAt ?? 'live'}`,
     '======================================================================',
     ...formatCompactQuantMentorLines(input).slice(1),
-    '',
-    `-- PHAN TICH VI THE DANG MO (${input.openTrades.length}) --`,
   ];
+  if (ho.lastSummary) {
+    lines.push('', '-- DIEN BIEN PHIEN GAN NHAT CUA QWEN-POLY --', `  * ${ho.lastSummary}`);
+    if (ho.firstSafeStep) lines.push(`  * Buoc ke tiep: ${ho.firstSafeStep}`);
+  }
+  lines.push('', `-- PHAN TICH VI THE DANG MO (${input.openTrades.length}) --`);
 
   if (input.openTrades.length === 0) {
     lines.push('  (Chua co vi the mo nao trong so paper-trades.db)');

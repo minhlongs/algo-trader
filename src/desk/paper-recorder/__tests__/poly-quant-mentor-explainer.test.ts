@@ -65,7 +65,8 @@ describe('poly-quant-mentor-explainer', () => {
       },
     });
 
-    expect(report).toContain('GOC QUANT MENTOR (THUC CHIEN)');
+    expect(report).toContain('GOC QUANT MENTOR (REALTIME)');
+    expect(report).toContain('DIEN BIEN PHIEN GAN NHAT CUA QWEN-POLY');
     expect(report).toContain('kex20 YES@0.350');
     expect(report).toContain('CLV=+180bps (tot: vao re hon gia hien tai)');
     expect(report).toContain('CLV=-120bps (xau: gia di nguoc chieu)');
