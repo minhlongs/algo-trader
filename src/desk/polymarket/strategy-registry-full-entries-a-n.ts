@@ -5,7 +5,7 @@
  * Re-exported via strategy-registry-full.ts facade.
  */
 
-import type { StrategyEntry, StrategyEntryConstructor } from './strategy-registry-types';
+import type { StrategyEntry } from './strategy-registry-types';
 export type { StrategyEntry, StrategyEntryConstructor } from './strategy-registry-types';
 
 // V2 strategies

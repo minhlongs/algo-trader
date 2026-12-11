@@ -13,7 +13,7 @@
  * 2. Add an entry to either REGISTRY_A_N or REGISTRY_O_Z
  */
 
-import type { StrategyEntry, StrategyEntryConstructor } from './strategy-registry-types';
+import type { StrategyEntry } from './strategy-registry-types';
 export type { StrategyEntry, StrategyEntryConstructor } from './strategy-registry-types';
 
 import { REGISTRY_A_N } from './strategy-registry-full-entries-a-n';
