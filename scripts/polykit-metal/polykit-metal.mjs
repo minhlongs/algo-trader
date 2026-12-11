@@ -1420,6 +1420,33 @@ async function cmdBench(cfg) {
   }
 }
 
+export function classifyDeskSessionExit({
+  pausedReason,
+  consecutiveRecoverableBreakers = 0,
+  maxRecoverableBreakers = 3,
+}) {
+  if (
+    pausedReason === 'hardware-emergency-low-disk' ||
+    pausedReason === 'fast-fail-circuit-breaker'
+  ) {
+    return { action: 'halt', nextConsecutive: consecutiveRecoverableBreakers };
+  }
+  if (
+    pausedReason === 'max-stale-handoff-retries-exceeded' ||
+    pausedReason === 'max-chain-retries-exceeded'
+  ) {
+    const nextConsecutive = consecutiveRecoverableBreakers + 1;
+    return {
+      action: nextConsecutive >= maxRecoverableBreakers ? 'halt' : 'rotate-recover',
+      nextConsecutive,
+    };
+  }
+  if (pausedReason === 'clean-session-rotation') {
+    return { action: 'rotate-clean', nextConsecutive: 0 };
+  }
+  return { action: 'continue', nextConsecutive: 0 };
+}
+
 async function cmdUi(cfg, openTerminal = false) {
   await cmdStart(cfg, false);
   const apiToken = resolveActiveApiToken(cfg, true);
@@ -1452,6 +1479,7 @@ async function cmdUi(cfg, openTerminal = false) {
   }
   const flags = probeClaudeFlags(claudeBin);
   let fastExits = 0;
+  let consecutiveRecoverableBreakers = 0;
 
   while (!fs.existsSync(cfg.pauseAllPath) && !fs.existsSync(cfg.pausePolyPath)) {
     if (!(await isEndpointHealthy(cfg, apiToken))) {
@@ -1560,16 +1588,25 @@ async function cmdUi(cfg, openTerminal = false) {
     }
 
     if (fs.existsSync(cfg.pauseAllPath) || fs.existsSync(cfg.pausePolyPath)) break;
-    if (
-      pausedReason === 'hardware-emergency-low-disk' ||
-      pausedReason === 'fast-fail-circuit-breaker' ||
-      pausedReason === 'max-chain-retries-exceeded' ||
-      pausedReason === 'max-stale-handoff-retries-exceeded'
-    ) {
+    const verdict = classifyDeskSessionExit({
+      pausedReason,
+      consecutiveRecoverableBreakers,
+      maxRecoverableBreakers: 3,
+    });
+    consecutiveRecoverableBreakers = verdict.nextConsecutive;
+    if (verdict.action === 'halt') {
       console.error(`[polykit-metal] Halting desk loop due to circuit breaker: ${pausedReason}`);
       process.exit(1);
     }
-    if (pausedReason === 'clean-session-rotation') {
+    if (verdict.action === 'rotate-recover') {
+      fastExits = 0;
+      console.warn(
+        `[polykit-metal] Recovering from ${pausedReason} (${consecutiveRecoverableBreakers}/3) -> rotating to fresh lean KV context in 3s...`,
+      );
+      await new Promise((r) => setTimeout(r, 3000));
+      continue;
+    }
+    if (verdict.action === 'rotate-clean') {
       fastExits = 0;
       console.log('[polykit-metal] Clean 4-cycle rotation -> starting fresh lean KV context in 1.5s...');
       await new Promise((r) => setTimeout(r, 1500));

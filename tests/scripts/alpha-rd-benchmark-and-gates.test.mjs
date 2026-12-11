@@ -13,6 +13,7 @@ import {
   evaluateExtendedAlphaMissions,
   discoverEvergreenMissions,
 } from '../../scripts/core-opt-evergreen-queue.mjs';
+import { classifyDeskSessionExit } from '../../scripts/polykit-metal/polykit-metal.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const SAFETY_GUARD_PATH = path.join(REPO_ROOT, 'scripts/core-auto/hooks/core-safety-guard.cjs');
@@ -339,4 +340,22 @@ test('never-idle evergreen queue surfaces ALPHA-06..08 and cascades through TEST
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('polykit-metal self-heals stale-handoff sessions via bounded rotation while keeping hard halts intact', () => {
+  // Recoverable breakers rotate cleanly up to 2 times, halting only on the 3rd consecutive failure
+  const r1 = classifyDeskSessionExit({ pausedReason: 'max-stale-handoff-retries-exceeded', consecutiveRecoverableBreakers: 0 });
+  assert.deepEqual(r1, { action: 'rotate-recover', nextConsecutive: 1 });
+  const r2 = classifyDeskSessionExit({ pausedReason: 'max-chain-retries-exceeded', consecutiveRecoverableBreakers: 1 });
+  assert.deepEqual(r2, { action: 'rotate-recover', nextConsecutive: 2 });
+  const r3 = classifyDeskSessionExit({ pausedReason: 'max-stale-handoff-retries-exceeded', consecutiveRecoverableBreakers: 2 });
+  assert.deepEqual(r3, { action: 'halt', nextConsecutive: 3 });
+
+  // Clean rotation resets consecutive breaker streak to 0
+  const clean = classifyDeskSessionExit({ pausedReason: 'clean-session-rotation', consecutiveRecoverableBreakers: 2 });
+  assert.deepEqual(clean, { action: 'rotate-clean', nextConsecutive: 0 });
+
+  // Hard circuit breakers always halt immediately
+  assert.equal(classifyDeskSessionExit({ pausedReason: 'hardware-emergency-low-disk', consecutiveRecoverableBreakers: 0 }).action, 'halt');
+  assert.equal(classifyDeskSessionExit({ pausedReason: 'fast-fail-circuit-breaker', consecutiveRecoverableBreakers: 0 }).action, 'halt');
 });
