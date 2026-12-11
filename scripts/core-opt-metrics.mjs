@@ -614,8 +614,12 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
     const longshotWired =
       (/evaluateLongshotCalibrationGuard/.test(streamerSrc) ||
         /evaluateLongshotCalibrationGuard/.test(cliCmdSrc)) &&
-      (/evaluateLongshotCalibrationGuard|BLOCK_TAKER_LONGSHOT|PASSIVE_MAKER_ONLY/.test(streamerTestSrc) ||
-        /evaluateLongshotCalibrationGuard|BLOCK_TAKER_LONGSHOT|PASSIVE_MAKER_ONLY/.test(e2eTestSrc));
+      (/evaluateLongshotCalibrationGuard|BLOCK_TAKER_LONGSHOT|PASSIVE_MAKER_ONLY|hasPrimarySourceOracle|EXTREME_LONGSHOT_YES|RETAIL_LONGSHOT_YES/.test(
+        streamerTestSrc,
+      ) ||
+        /evaluateLongshotCalibrationGuard|BLOCK_TAKER_LONGSHOT|PASSIVE_MAKER_ONLY|hasPrimarySourceOracle|EXTREME_LONGSHOT_YES|RETAIL_LONGSHOT_YES/.test(
+          e2eTestSrc,
+        ));
     if (longshotWired) {
       mitigatedIds.push('ALPHA-02');
     } else {

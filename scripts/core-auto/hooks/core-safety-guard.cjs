@@ -16,6 +16,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const PROTECTED_EDIT_BASENAMES = new Set([
   'paper-trades.db',
@@ -65,6 +66,61 @@ function hasCompletedReviewer() {
     return completed.includes('code-reviewer');
   } catch {
     return false;
+  }
+}
+
+function resolveCandidateWorktreeRoot() {
+  const mainRoot = path.resolve(__dirname, '..', '..', '..');
+  const explicitWt = process.env.QWEN_CODE_WORKTREE;
+  if (explicitWt && fs.existsSync(path.join(explicitWt, 'scripts', 'alpha-rd-benchmark.mjs'))) {
+    return path.resolve(explicitWt);
+  }
+  const defaultWt = path.join(mainRoot, '.worktrees', 'qwen4-core-auto');
+  if (fs.existsSync(path.join(defaultWt, 'scripts', 'alpha-rd-benchmark.mjs'))) {
+    return defaultWt;
+  }
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+    timeout: 5_000,
+  });
+  const topDir = top.status === 0 ? String(top.stdout || '').trim() : '';
+  if (topDir && fs.existsSync(path.join(topDir, 'scripts', 'alpha-rd-benchmark.mjs'))) {
+    return topDir;
+  }
+  return null;
+}
+
+function verifyOosBenchmarkPass(overrideBenchPath = null) {
+  try {
+    const runRoot = resolveCandidateWorktreeRoot();
+    if (!runRoot) {
+      return { ok: false, reason: 'Unable to locate candidate worktree with frozen alpha-rd-benchmark.mjs' };
+    }
+    const benchPath = overrideBenchPath || path.join(runRoot, 'scripts', 'alpha-rd-benchmark.mjs');
+    if (!fs.existsSync(benchPath)) {
+      return { ok: false, reason: `Missing frozen OOS benchmark at ${benchPath}` };
+    }
+    const res = spawnSync(process.execPath, ['--import', 'tsx', benchPath, '--json'], {
+      cwd: runRoot,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    if (res.status !== 0) {
+      return { ok: false, reason: `alpha-rd-benchmark.mjs exited with status ${res.status}` };
+    }
+    const parsed = JSON.parse(String(res.stdout || '').trim());
+    const failures = Array.isArray(parsed?.gateFailures) ? parsed.gateFailures : ['INVALID_OUTPUT'];
+    const fitness = Number(parsed?.alphaFitness ?? 0);
+    if (!Number.isFinite(fitness) || fitness <= 0 || failures.length > 0) {
+      return {
+        ok: false,
+        reason: `alphaFitness=${fitness}, gateFailures=[${failures.join(',')}]`,
+      };
+    }
+    return { ok: true, reason: `PASS (alphaFitness=${fitness})` };
+  } catch (err) {
+    return { ok: false, reason: `benchmark error: ${err?.message || err}` };
   }
 }
 
@@ -141,11 +197,19 @@ function checkBashCommand(cmd) {
     deny('`git push` is disabled in autonomous `/core-auto` mode. Commit locally and merge `--ff-only` into local `main` only.');
   }
 
-  // Pre-merge gate (L1): block merging qwen4/core-auto into main unless isolated code-reviewer completed after latest edit!
-  if (/\bgit\b[^\n]*\bmerge\b[^\n]*\bqwen4\/core-auto\b/.test(s) && !hasCompletedReviewer()) {
-    deny(
-      'Cannot merge `qwen4/core-auto` into `main` before completing the mandatory isolated `code-reviewer` subagent after your latest file edit.',
-    );
+  // Pre-merge gates (L1): require isolated code-reviewer AND frozen OOS benchmark PASS before merging into main
+  if (/\bgit\b[^\n]*\bmerge\b[^\n]*\bqwen4\/core-auto\b/i.test(s)) {
+    if (!hasCompletedReviewer()) {
+      deny(
+        'Cannot merge `qwen4/core-auto` into `main` before completing the mandatory isolated `code-reviewer` subagent after your latest file edit.',
+      );
+    }
+    const oosCheck = verifyOosBenchmarkPass();
+    if (!oosCheck.ok) {
+      deny(
+        `Cannot merge \`qwen4/core-auto\` into \`main\`: frozen OOS benchmark failed (${oosCheck.reason}).`,
+      );
+    }
   }
 
   const distWord = 'd' + 'ist';
@@ -217,5 +281,5 @@ if (require.main === module) {
     process.exit(0);
   }
 } else {
-  module.exports = { evaluateGuard, checkFileEdit, checkBashCommand };
+  module.exports = { evaluateGuard, checkFileEdit, checkBashCommand, verifyOosBenchmarkPass };
 }

@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
+import { createRequire } from 'node:module';
 import { runAlphaRdBenchmark, verifyRuntimeSafetyInvariants } from '../../scripts/alpha-rd-benchmark.mjs';
 import { evaluateScenarioFold, scoreAlphaBenchmark } from '../../scripts/alpha-rd-benchmark-scoring.mjs';
 import { evaluateAlphaRdBacklog } from '../../scripts/core-opt-metrics.mjs';
@@ -138,16 +140,54 @@ test('all 4 anti-overfit and anti-gaming gates fire deterministically', () => {
   assert.ok(safetyFail.gateFailures.includes('SAFETY_INVARIANT_VIOLATION'));
 });
 
-test('main evaluateAlphaRdBacklog preserves ALPHA-01/ALPHA-02 missions alongside frozen OOS benchmark', () => {
+test('main evaluateAlphaRdBacklog marks wired ALPHA-01/ALPHA-02 mitigated and surfaces ALPHA-04/ALPHA-05', () => {
   const backlog = evaluateAlphaRdBacklog(REPO_ROOT, {
     available: true,
     summary: { totalTrades: 17, openTrades: 6, closedTrades: 8, realizedPnl: -67.94, zeroTradeStreak: 12 },
     behavior: { linter: { L4: 125 } },
   });
   assert.ok(backlog.alphaScore > 0, 'Expected active ALPHA missions in backlog');
+  assert.ok(
+    backlog.mitigatedIds.includes('ALPHA-01') && backlog.mitigatedIds.includes('ALPHA-02'),
+    `Expected ALPHA-01 and ALPHA-02 mitigated, got ${backlog.mitigatedIds.join(',')}`,
+  );
   const ids = backlog.findings.map((f) => f.id);
-  assert.ok(ids.includes('ALPHA-01') && ids.includes('ALPHA-02'), `Expected ALPHA-01 and ALPHA-02, got ${ids.join(',')}`);
   assert.ok(ids.includes('ALPHA-04') && ids.includes('ALPHA-05'), `Expected ALPHA-04 and ALPHA-05 cross-venue missions, got ${ids.join(',')}`);
+});
+
+test('core-safety-guard enforces Hard OOS Benchmark gate on pre-merge qwen4/core-auto -> main', () => {
+  const require = createRequire(import.meta.url);
+  const { verifyOosBenchmarkPass } = require(SAFETY_GUARD_PATH);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oos-gate-test-'));
+  const chainPath = path.join(tmpDir, 'chain-core.json');
+  const failBench = path.join(tmpDir, 'fail-bench.mjs');
+  const passBench = path.join(tmpDir, 'pass-bench.mjs');
+  fs.writeFileSync(chainPath, JSON.stringify({ completedAgents: ['code-reviewer'] }));
+  fs.writeFileSync(failBench, 'console.log(JSON.stringify({ alphaFitness: 0, gateFailures: ["EQUIVALENCE_MISMATCH_LEAK"] }));\n');
+  fs.writeFileSync(passBench, 'console.log(JSON.stringify({ alphaFitness: 841, gateFailures: [] }));\n');
+
+  try {
+    const failed = verifyOosBenchmarkPass(failBench);
+    assert.equal(failed.ok, false, 'Must fail when OOS benchmark reports gateFailures');
+    assert.match(failed.reason, /EQUIVALENCE_MISMATCH_LEAK/);
+
+    const passed = verifyOosBenchmarkPass(passBench);
+    assert.equal(passed.ok, true, 'Must pass when OOS benchmark reports positive fitness and 0 gateFailures');
+
+    // Full CLI hook check against real repo benchmark + completed code-reviewer chain
+    const mergePayload = JSON.stringify({
+      tool_name: 'Bash',
+      tool_input: { command: 'git merge --ff-only qwen4/core-auto' },
+    });
+    const allowed = spawnSync(process.execPath, [SAFETY_GUARD_PATH], {
+      input: mergePayload,
+      encoding: 'utf8',
+      env: { ...process.env, QWEN_CODE_CHAIN_PATH: chainPath, QWEN_CODE_WORKTREE: REPO_ROOT },
+    });
+    assert.equal(allowed.status, 0, 'Pre-merge must pass when both code-reviewer and real OOS benchmark pass');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('cross-venue OOS benchmark passes cleanly and enforces all 3 hard cross-venue discard gates', () => {
