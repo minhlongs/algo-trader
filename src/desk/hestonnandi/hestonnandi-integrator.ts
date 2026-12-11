@@ -50,11 +50,11 @@ export class HestonNandiIntegrator {
       // exp(-i * u * ln(K)) = cos(u * lnK) - i * sin(u * lnK)
       const cosVal = Math.cos(u * lnK);
       const sinVal = Math.sin(u * lnK);
-      const prodReal = fVal.real * cosVal + fVal.imag * sinVal;
       const prodImag = fVal.imag * cosVal - fVal.real * sinVal;
 
       // Division by (i * u): (prodReal + i * prodImag) / (i * u) = prodImag / u - i * (prodReal / u)
-      // Real part is prodImag / u
+      // Only the real part of the integrand is accumulated, so prodImag / u is
+      // the sole term needed here.
       const integrand = prodImag / (u * discountFactor);
       integral += integrand * du;
     }

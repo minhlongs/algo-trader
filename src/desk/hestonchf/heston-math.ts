@@ -48,11 +48,7 @@ export class HestonMath {
     const b = type === 1 ? kappa - rho * sigmaV : kappa;
     const x = Math.log(spot);
 
-    const dSqr: Complex = {
-      re: (b * b - (rho * sigmaV * phi) * (rho * sigmaV * phi) - sigmaV * sigmaV * (phi * phi)) + (type === 1 ? 0 : 0),
-      im: -2 * b * rho * sigmaV * phi + (type === 1 ? sigmaV * sigmaV * phi : -sigmaV * sigmaV * phi),
-    };
-    // Alternative exact formulation:
+    // Exact formulation:
     // d = sqrt((rho*sigmaV*phi*i - b)^2 - sigmaV^2 * (2*u*phi*i - phi^2))
     const alpha: Complex = { re: -b, im: rho * sigmaV * phi };
     const term1 = this.cMul(alpha, alpha);
