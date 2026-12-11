@@ -174,10 +174,10 @@ test('core-safety-guard enforces Hard OOS Benchmark gate on pre-merge qwen4/core
     const passed = verifyOosBenchmarkPass(passBench);
     assert.equal(passed.ok, true, 'Must pass when OOS benchmark reports positive fitness and 0 gateFailures');
 
-    // Full CLI hook check against real repo benchmark + completed code-reviewer chain
+    // Full CLI hook check against real repo benchmark + completed code-reviewer chain + exact HEAD ref match
     const mergePayload = JSON.stringify({
       tool_name: 'Bash',
-      tool_input: { command: 'git merge --ff-only qwen4/core-auto' },
+      tool_input: { command: 'git merge --ff-only HEAD' },
     });
     const allowed = spawnSync(process.execPath, [SAFETY_GUARD_PATH], {
       input: mergePayload,
@@ -185,6 +185,17 @@ test('core-safety-guard enforces Hard OOS Benchmark gate on pre-merge qwen4/core
       env: { ...process.env, QWEN_CODE_CHAIN_PATH: chainPath, QWEN_CODE_WORKTREE: REPO_ROOT },
     });
     assert.equal(allowed.status, 0, 'Pre-merge must pass when both code-reviewer and real OOS benchmark pass');
+
+    // Chained `--abort` comment/command must NOT bypass the pre-merge gate when reviewer is missing
+    const abortBypass = spawnSync(process.execPath, [SAFETY_GUARD_PATH], {
+      input: JSON.stringify({
+        tool_name: 'Bash',
+        tool_input: { command: 'git merge --ff-only HEAD # --abort' },
+      }),
+      encoding: 'utf8',
+      env: { ...process.env, QWEN_CODE_CHAIN_PATH: path.join(tmpDir, 'missing-chain.json'), QWEN_CODE_WORKTREE: REPO_ROOT },
+    });
+    assert.equal(abortBypass.status, 2, 'Chained or commented --abort must never bypass pre-merge gate');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

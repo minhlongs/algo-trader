@@ -109,7 +109,32 @@ function resolveCandidateWorktreeRoot() {
   return null;
 }
 
-function verifyOosBenchmarkPass(overrideBenchPath = null) {
+const FROZEN_BENCHMARK_REL_PATHS = [
+  'scripts/alpha-rd-benchmark.mjs',
+  'scripts/alpha-rd-benchmark-scoring.mjs',
+  'scripts/alpha-rd-cross-venue-scoring.mjs',
+  'scripts/alpha-rd-fixtures/scenarios.json',
+  'scripts/alpha-rd-fixtures/cross-venue-scenarios.json',
+];
+
+function extractMergeTargetRef(cmd) {
+  const m = String(cmd || '').match(/\bgit\b[\s\S]*?\bmerge\b([\s\S]*)/i);
+  if (!m) return null;
+  const tail = m[1].split(/[;&|\n]/)[0] || '';
+  const tokens = tail.trim().split(/\s+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t === '-m' || t === '-s' || t === '-X' || t === '-F' || t === '--strategy' || t === '--strategy-option') {
+      i += 1;
+      continue;
+    }
+    if (t.startsWith('-')) continue;
+    return t.replace(/^['"]|['"]$/g, '');
+  }
+  return null;
+}
+
+function verifyOosBenchmarkPass(overrideBenchPath = null, mergeCmd = null) {
   try {
     const mainRoot = path.resolve(__dirname, '..', '..', '..');
     const runRoot = resolveCandidateWorktreeRoot();
@@ -121,7 +146,7 @@ function verifyOosBenchmarkPass(overrideBenchPath = null) {
       return { ok: false, reason: `Missing frozen OOS benchmark at ${benchPath}` };
     }
     if (!overrideBenchPath) {
-      // Ensure candidate worktree is clean (no uncommitted edits diverging from merged git ref)
+      // 1. Ensure candidate worktree is clean (no uncommitted edits diverging from merged git ref)
       const st = spawnSync('git', ['-C', runRoot, 'status', '--porcelain', 'src/', 'scripts/'], {
         encoding: 'utf8',
         timeout: 5_000,
@@ -129,10 +154,25 @@ function verifyOosBenchmarkPass(overrideBenchPath = null) {
       if (st.status !== 0 || String(st.stdout || '').trim().length > 0) {
         return { ok: false, reason: 'Candidate worktree has uncommitted src/ or scripts/ changes; commit before merging' };
       }
-      // Verify candidate benchmark script matches trusted mainRoot copy byte-for-byte
-      const trustedBench = path.join(mainRoot, 'scripts', 'alpha-rd-benchmark.mjs');
-      if (fs.existsSync(trustedBench) && !fs.readFileSync(benchPath).equals(fs.readFileSync(trustedBench))) {
-        return { ok: false, reason: 'Candidate alpha-rd-benchmark.mjs differs from trusted main benchmark' };
+      // 2. Verify all frozen benchmark scripts & fixtures match trusted mainRoot byte-for-byte (fail closed if missing)
+      for (const rel of FROZEN_BENCHMARK_REL_PATHS) {
+        const trustedFile = path.join(mainRoot, rel);
+        const candFile = path.join(runRoot, rel);
+        if (!fs.existsSync(trustedFile) || !fs.existsSync(candFile)) {
+          return { ok: false, reason: `Missing frozen benchmark artifact: ${rel}` };
+        }
+        if (!fs.readFileSync(candFile).equals(fs.readFileSync(trustedFile))) {
+          return { ok: false, reason: `Candidate ${rel} differs from trusted main copy` };
+        }
+      }
+      // 3. Verify merge target ref resolves to the exact HEAD commit of the benchmarked candidate worktree
+      const targetRef = extractMergeTargetRef(mergeCmd);
+      if (targetRef) {
+        const refSha = spawnSync('git', ['-C', runRoot, 'rev-parse', '--verify', targetRef], { encoding: 'utf8', timeout: 5_000 });
+        const headSha = spawnSync('git', ['-C', runRoot, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8', timeout: 5_000 });
+        if (refSha.status !== 0 || headSha.status !== 0 || refSha.stdout.trim() !== headSha.stdout.trim()) {
+          return { ok: false, reason: `Merge target ref "${targetRef}" does not match benchmarked worktree HEAD` };
+        }
       }
     }
     const res = spawnSync(process.execPath, ['--import', 'tsx', benchPath, '--json'], {
@@ -231,14 +271,15 @@ function checkBashCommand(cmd) {
     deny('`git push` is disabled in autonomous `/core-auto` mode. Commit locally and merge `--ff-only` into local `main` only.');
   }
 
-  // Pre-merge gates (L1): require isolated code-reviewer AND frozen OOS benchmark PASS before any `git merge` (except `--abort`)
-  if (/\bgit\b[\s\S]*\bmerge\b/i.test(s) && !/\bmerge\b[\s\S]*--abort\b/i.test(s)) {
+  // Pre-merge gates (L1): require isolated code-reviewer AND frozen OOS benchmark PASS before any `git merge` (only standalone `--abort` exempt)
+  const isStandaloneMergeAbort = /^\s*git(?:\s+-C\s+\S+)?\s+merge\s+--abort\s*$/i.test(s);
+  if (/\bgit\b[\s\S]*\bmerge\b/i.test(s) && !isStandaloneMergeAbort) {
     if (!hasCompletedReviewer()) {
       deny(
         'Cannot run `git merge` before completing the mandatory isolated `code-reviewer` subagent after your latest file edit.',
       );
     }
-    const oosCheck = verifyOosBenchmarkPass();
+    const oosCheck = verifyOosBenchmarkPass(null, s);
     if (!oosCheck.ok) {
       deny(
         `Cannot run \`git merge\`: frozen OOS benchmark failed (${oosCheck.reason}).`,
