@@ -164,6 +164,93 @@ describe('PolyKit v2 Evolutionary Multi-Strategy Bandit Tournament', () => {
     expect(closedRes.pnl).toBeGreaterThan(10);
   });
 
+  it('closeTradeEarlyLive fails fast on corrupted ledger rows without burning CLOB round-trips', async () => {
+    // record() applies no entry_price/size_usd CHECK — corrupted rows can exist in the ledger.
+    store.record({
+      id: 'corrupt-zero-entry',
+      marketId: '0xcorrupt',
+      side: 'YES',
+      sizeUsd: 25,
+      entryPrice: 0,
+      strategy: 'catalyst-news-lag',
+      source: 'qwen',
+      confidence: 0.7,
+      theme: 'us-politics',
+      createdAt: t0,
+    });
+    store.record({
+      id: 'corrupt-zero-size',
+      marketId: '0xcorrupt',
+      side: 'NO',
+      sizeUsd: 0,
+      entryPrice: 0.45,
+      strategy: 'endgame-bond',
+      source: 'qwen',
+      confidence: 0.8,
+      theme: 'us-fiscal',
+      createdAt: t0,
+    });
+
+    let marketFetches = 0;
+    let bookFetches = 0;
+    const clobMarketFetcher = async (cid: string) => {
+      marketFetches++;
+      return makeClobMarket(cid);
+    };
+    const clobBookFetcher = async () => {
+      bookFetches++;
+      return { bids: [{ price: '0.55', size: '300' }], asks: [{ price: '0.57', size: '300' }] };
+    };
+
+    await expect(
+      closeTradeEarlyLive(store, 'corrupt-zero-entry', {
+        reason: 'manual-early-exit',
+        now: t0 + 60_000,
+        clobMarketFetcher,
+        clobBookFetcher,
+      }),
+    ).rejects.toThrow(/Invalid stored ledger entry_price\/size_usd/);
+    await expect(
+      closeTradeEarlyLive(store, 'corrupt-zero-size', {
+        reason: 'manual-early-exit',
+        now: t0 + 60_000,
+        clobMarketFetcher,
+        clobBookFetcher,
+      }),
+    ).rejects.toThrow(/Invalid stored ledger entry_price\/size_usd/);
+
+    // Fail-fast: no CLOB market/book fetches were consumed for corrupted rows...
+    expect(marketFetches).toBe(0);
+    expect(bookFetches).toBe(0);
+    // ...and both rows remain open (untouched) for downstream repair.
+    expect(store.get('corrupt-zero-entry')!.status).toBe('open');
+    expect(store.get('corrupt-zero-size')!.status).toBe('open');
+
+    // Positive control: a valid row still closes through the same fetchers.
+    store.record({
+      id: 'valid-row',
+      marketId: '0xvalid',
+      side: 'YES',
+      sizeUsd: 20,
+      entryPrice: 0.5,
+      strategy: 'catalyst-news-lag',
+      source: 'qwen',
+      confidence: 0.75,
+      theme: 'us-politics',
+      createdAt: t0,
+    });
+    const res = await closeTradeEarlyLive(store, 'valid-row', {
+      reason: 'manual-early-exit',
+      now: t0 + 90_000,
+      clobMarketFetcher,
+      clobBookFetcher,
+    });
+    expect(res.trade.status).toBe('closed');
+    expect(res.pnl).toBeGreaterThan(0);
+    expect(marketFetches).toBe(1);
+    expect(bookFetches).toBe(1);
+  });
+
   it('fast-prunes bleeding arms, records autoresearch TSV lineage, and resurrects proven shadow mutations without ghost re-pruning', () => {
     ensureTournamentStrategies(store, t0);
 

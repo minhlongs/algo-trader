@@ -539,6 +539,12 @@ export async function closeTradeEarlyLive(
   const row = store.get(tradeId);
   if (!row) throw new Error(`Trade "${tradeId}" not found`);
   if (row.status !== 'open') throw new Error(`Trade "${tradeId}" is already closed`);
+  // Fail-fast ledger-integrity guard BEFORE any CLOB network fetch: corrupted rows
+  // (entry_price/size_usd <= 0 or NaN) must not burn market/book round-trips.
+  // Mirrors the guard ordering in runTournamentTick (skip-before-mark).
+  if (!(row.entry_price > 0) || !(row.size_usd > 0)) {
+    throw new Error(`Invalid stored ledger entry_price/size_usd for "${tradeId}"`);
+  }
 
   const fetchMarket = opts.clobMarketFetcher ?? defaultClobMarketFetcher;
   const fetchBook = opts.clobBookFetcher ?? defaultClobBookFetcher;
@@ -559,9 +565,6 @@ export async function closeTradeEarlyLive(
   const cat = classifyMarketCategory(`${meta.question ?? ''} ${row.theme ?? ''}`);
   const feeRate = calcTakerFee(cat, bestBid);
   const exitPrice = round4(Math.max(0.001, bestBid * (1 - feeRate)));
-  if (!(row.entry_price > 0) || !(row.size_usd > 0)) {
-    throw new Error(`Invalid stored ledger entry_price/size_usd for "${tradeId}"`);
-  }
   const shares = row.size_usd / row.entry_price;
   const pnl = round2(shares * exitPrice - row.size_usd);
   const closedAt = opts.now ?? Date.now();

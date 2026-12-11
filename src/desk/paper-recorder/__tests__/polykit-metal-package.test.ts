@@ -393,6 +393,13 @@ describe('polykit-metal portable Apple Silicon package', () => {
           encoding: 'utf8',
           env: {
             ...process.env,
+            // Hermetic spawn: pin the env vars that route the hook's handoff/DB reads to the
+            // temp repo so ambient shell env cannot leak in. E.g. POLY_HANDOFF_PATH pointing
+            // at the main repo's handoff makes the hook read a stale file -> staleHandoff=true
+            // on every call -> staleRetries escalates past MAX_GATE_RETRIES -> 3rd call emits
+            // {continue:true} (no decision) instead of the expected relay 'block'.
+            POLY_HANDOFF_PATH: handoffPath,
+            PAPER_TRADES_DB: path.join(repoRoot, 'data', 'paper-trades.db'),
             POLYKIT_REPO_ROOT: repoRoot,
             POLYKIT_STATE_DIR: stateDir,
             POLYKIT_SESSION_STARTED_AT_MS: String(startMs),
