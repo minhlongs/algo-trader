@@ -962,61 +962,175 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
   // re-audit at this moderate threshold so the Qwen brain evaluates thesis
   // integrity before losses deepen.
 
-  it('PM-05: early-warning CLV guard triggers P1 re-audit at -500 bps (replay pgekv)', () => {
-    // Verify the constant is exported and has the expected value
-    expect(EARLY_WARNING_CLV_BPS).toBe(-500);
+  it('PM-05: early-warning CLV guard enqueues P1 brain task at -500 bps (replay pgekv)', async () => {
+    // Replay trade paper-1796931936729-pgekv: YES @ 0.65, exit 0.588, pnl -$4.77, clv -620 bps
+    // Record an open trade with entry_price 0.65
+    store.record({
+      id: 'pm05-pgekv-replay',
+      marketId: '0xpm05-pgekv',
+      side: 'YES',
+      sizeUsd: 50,
+      entryPrice: 0.65,
+      strategy: 'fair-value-sniper',
+      source: 'qwen',
+      confidence: 0.75,
+      theme: 'central-banks',
+      mode: 'active',
+      createdAt: t0,
+    });
 
-    // Replay the exact trade scenario:
-    // - Trade: paper-1796931936729-pgekv
-    // - Side: YES, entry_price: 0.65
-    // - Exit: 0.588 (manual CLI close-early --reason stop-loss)
-    // - CLV: -620 bps (mid dropped from 0.65 to 0.588)
-    // - PnL: -$4.77 (size_usd ~$50, shares ~76.9, liqPrice ~0.588)
+    // Mock books fetcher (not used in this test, but required by constructor)
+    const mockBooks: BatchBooksFetcher = async () => new Map();
 
-    const tradeId = 'paper-1796931936729-pgekv';
-    const entryPrice = 0.65;
-    const exitPrice = 0.588;
-    const sizeUsd = 50;
-    const shares = sizeUsd / entryPrice; // ~76.92
-    const clvBps = Math.round((exitPrice - entryPrice) * 10_000); // -620 bps
+    const streamer = new PolyRealtimeStreamer(store, {
+      minEdge: 0.05,
+      minConfidence: 0.62,
+      batchBooksFetcher: mockBooks,
+    });
 
-    // Verify the CLV calculation triggers the early-warning guard
-    // (clvBps <= -500 but > -1000, so it falls into the early-warning branch)
-    expect(clvBps).toBeLessThanOrEqual(EARLY_WARNING_CLV_BPS);
-    expect(clvBps).toBeGreaterThan(-1000);
+    // Register the market
+    streamer.registerTrackedMarket(
+      {
+        conditionId: '0xpm05-pgekv',
+        question: 'Will Bank of England hold rates in Dec 2026?',
+        description: 'Official BoE MPC decision release.',
+        yesPrice: 0.65,
+        noPrice: 0.35,
+        volume24hr: 80_000,
+        liquidity: 25_000,
+        endDateIso: new Date(t0 + 72 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-pgekv-y',
+        noTokenId: 'tok-pgekv-n',
+      },
+      t0,
+    );
 
-    // Verify the PnL calculation: shares * liqPrice - size_usd
-    // liqPrice ≈ exitPrice (after fee adjustment, but for replay we use raw)
-    const mtmPnl = shares * exitPrice - sizeUsd;
-    expect(mtmPnl).toBeLessThan(0); // Confirms loss
-    expect(Math.abs(mtmPnl)).toBeCloseTo(4.77, 0); // ~$4.77 loss (approximate)
+    // Capture watch events
+    const watchEvents: Array<{ trigger: string; reason: string }> = [];
+    (streamer as unknown as { onWatchEvent?: (ev: { trigger: string; reason: string }) => void }).onWatchEvent = (ev) => {
+      watchEvents.push({ trigger: ev.trigger, reason: ev.reason });
+    };
 
-    // The fix ensures that when clvBps <= -500, the streamer:
-    // 1. Emits an ADVERSE_OPEN_POSITION watch event with early-warning reason
-    // 2. Enqueues a P1 brain task with reason 'early-warning-reaudit clv=<N>bps'
-    // 3. Uses a separate cooldown key ('<tradeId>:early') to avoid blocking
-    //    the hard-stop re-audit when CLV crosses -1000 later
-    //
-    // This replay test validates the threshold logic and trade scenario that
-    // the PM-05 guard addresses. The actual streamer behavior is tested via
-    // integration tests that mock the WS feed and verify brain task enqueue.
+    // Send a WS tick that drops mid to 0.60 (clvBps = -500)
+    // entry_price 0.65, mid 0.60 => clv = (0.60 - 0.65) * 10000 = -500 bps
+    streamer.handlePolymarketMessage(
+      JSON.stringify({
+        market: '0xpm05-pgekv',
+        price_changes: [{ asset_id: 'tok-pgekv-y', best_bid: '0.59', best_ask: '0.61', price: '0.60' }],
+      }),
+      t0 + 1000,
+    );
+    await streamer.flushPendingOps();
+
+    // Verify:
+    // 1. Trade is still open (no automatic exit at -500 bps)
+    const openTrades = store.list({ mode: 'active', status: 'open' });
+    expect(openTrades).toHaveLength(1);
+    expect(openTrades[0].id).toBe('pm05-pgekv-replay');
+
+    // 2. ADVERSE_OPEN_POSITION watch event was emitted with early-warning reason
+    expect(watchEvents.length).toBeGreaterThanOrEqual(1);
+    const earlyWarningEvent = watchEvents.find((ev) => ev.reason.includes('early-warning'));
+    expect(earlyWarningEvent).toBeDefined();
+    expect(earlyWarningEvent?.trigger).toBe('ADVERSE_OPEN_POSITION');
+    expect(earlyWarningEvent?.reason).toContain('clv=-500bps');
+
+    // 3. Brain task was enqueued with priority 1 (P1)
+    // Access private brainQueue via reflection for testing
+    const brainQueue = (streamer as unknown as { brainQueue: Array<{ priority: number; reason: string }> }).brainQueue;
+    expect(brainQueue.length).toBeGreaterThanOrEqual(1);
+    const earlyWarningTask = brainQueue.find((task) => task.reason.includes('early-warning-reaudit'));
+    expect(earlyWarningTask).toBeDefined();
+    expect(earlyWarningTask?.priority).toBe(1);
+    expect(earlyWarningTask?.reason).toContain('clv=-500bps');
+
+    // 4. Cooldown key '${trade.id}:early' was set
+    const reauditCooldown = (streamer as unknown as { reauditCooldown: Map<string, number> }).reauditCooldown;
+    expect(reauditCooldown.has('pm05-pgekv-replay:early')).toBe(true);
+    expect(reauditCooldown.get('pm05-pgekv-replay:early')).toBe(t0 + 1000);
   });
 
-  it('PM-05: early-warning guard uses separate cooldown key from hard-stop', () => {
-    // The early-warning guard uses `${trade.id}:early` as the cooldown key,
-    // while the hard-stop guard uses `${trade.id}` (no suffix). This ensures:
-    // - A trade that crosses -500 bps gets an early-warning re-audit
-    // - If CLV continues to -1000 bps, the hard-stop re-audit still fires
-    //   (not blocked by the early-warning cooldown)
-    //
-    // Verify the key naming convention is correct by checking the constant
-    // and the expected behavior in the streamer implementation.
-    const tradeId = 'paper-1796931936729-pgekv';
-    const earlyKey = `${tradeId}:early`;
-    const hardKey = tradeId;
+  it('PM-05: hard-stop P0 task replaces P1 early-warning task when CLV crosses -1000', async () => {
+    // Same setup as above, but send two ticks:
+    // 1. First tick drops to -500 bps (triggers P1 early-warning)
+    // 2. Second tick drops to -1000 bps (triggers P0 hard-stop)
+    store.record({
+      id: 'pm05-p0-upgrade',
+      marketId: '0xpm05-p0',
+      side: 'YES',
+      sizeUsd: 50,
+      entryPrice: 0.65,
+      strategy: 'fair-value-sniper',
+      source: 'qwen',
+      confidence: 0.75,
+      theme: 'central-banks',
+      mode: 'active',
+      createdAt: t0,
+    });
 
-    expect(earlyKey).not.toBe(hardKey);
-    expect(earlyKey).toContain(':early');
-    expect(hardKey).toBe(tradeId);
+    const mockBooks: BatchBooksFetcher = async () => new Map();
+    const streamer = new PolyRealtimeStreamer(store, {
+      minEdge: 0.05,
+      minConfidence: 0.62,
+      batchBooksFetcher: mockBooks,
+    });
+
+    streamer.registerTrackedMarket(
+      {
+        conditionId: '0xpm05-p0',
+        question: 'Will Bank of England hold rates in Dec 2026?',
+        description: 'Official BoE MPC decision release.',
+        yesPrice: 0.65,
+        noPrice: 0.35,
+        volume24hr: 80_000,
+        liquidity: 25_000,
+        endDateIso: new Date(t0 + 72 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-p0-y',
+        noTokenId: 'tok-p0-n',
+      },
+      t0,
+    );
+
+    // First tick: mid drops to 0.60 (clvBps = -500, triggers P1 early-warning)
+    streamer.handlePolymarketMessage(
+      JSON.stringify({
+        market: '0xpm05-p0',
+        price_changes: [{ asset_id: 'tok-p0-y', best_bid: '0.59', best_ask: '0.61', price: '0.60' }],
+      }),
+      t0 + 1000,
+    );
+    await streamer.flushPendingOps();
+
+    // Verify P1 early-warning task was enqueued (may have additional tasks from other triggers)
+    const brainQueue = (streamer as unknown as { brainQueue: Array<{ priority: number; reason: string }> }).brainQueue;
+    const earlyWarningTask = brainQueue.find((task) => task.reason.includes('early-warning-reaudit'));
+    expect(earlyWarningTask).toBeDefined();
+    expect(earlyWarningTask?.priority).toBe(1);
+    expect(earlyWarningTask?.reason).toContain('clv=-500bps');
+
+    // Second tick: mid drops to 0.55 (clvBps = -1000, triggers P0 hard-stop)
+    streamer.handlePolymarketMessage(
+      JSON.stringify({
+        market: '0xpm05-p0',
+        price_changes: [{ asset_id: 'tok-p0-y', best_bid: '0.54', best_ask: '0.56', price: '0.55' }],
+      }),
+      t0 + 2000,
+    );
+    await streamer.flushPendingOps();
+
+    // Verify: brain queue now contains P0 hard-stop task (replaced P1 early-warning)
+    // The deduplication logic at line 1882-1884 ensures P0 replaces P1 for the same trade
+    const hardStopTask = brainQueue.find((task) => task.reason.includes('stop-reaudit'));
+    expect(hardStopTask).toBeDefined();
+    expect(hardStopTask?.priority).toBe(0);
+    expect(hardStopTask?.reason).toContain('clv=-1000bps');
+    // Early-warning task for the same trade should have been replaced by P0
+    const earlyWarningTaskForThisTrade = brainQueue.find((task) => task.reason.includes('early-warning-reaudit'));
+    expect(earlyWarningTaskForThisTrade).toBeUndefined();
+
+    // Verify both cooldown keys are set (early-warning and hard-stop)
+    const reauditCooldown = (streamer as unknown as { reauditCooldown: Map<string, number> }).reauditCooldown;
+    expect(reauditCooldown.has('pm05-p0-upgrade:early')).toBe(true);
+    expect(reauditCooldown.has('pm05-p0-upgrade')).toBe(true);
   });
 });
