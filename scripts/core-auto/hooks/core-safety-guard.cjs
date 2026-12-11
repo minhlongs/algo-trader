@@ -74,24 +74,33 @@ function listRegisteredWorktrees(mainRoot) {
     encoding: 'utf8',
     timeout: 5_000,
   });
-  if (res.status !== 0) return new Set([resolveRealPathSafe(mainRoot)]);
   const roots = new Set([resolveRealPathSafe(mainRoot)]);
+  const byBranch = new Map();
+  if (res.status !== 0) return { roots, byBranch };
+  let curPath = null;
   for (const line of String(res.stdout || '').split('\n')) {
     if (line.startsWith('worktree ')) {
-      roots.add(resolveRealPathSafe(line.slice('worktree '.length).trim()));
+      curPath = resolveRealPathSafe(line.slice('worktree '.length).trim());
+      roots.add(curPath);
+    } else if (curPath && line.startsWith('branch refs/heads/')) {
+      byBranch.set(line.slice('branch refs/heads/'.length).trim(), curPath);
     }
   }
-  return roots;
+  return { roots, byBranch };
 }
 
-function resolveCandidateWorktreeRoot() {
+function resolveCandidateWorktreeRoot(targetRef = null) {
   const mainRoot = path.resolve(__dirname, '..', '..', '..');
-  const registered = listRegisteredWorktrees(mainRoot);
+  const { roots: registered, byBranch } = listRegisteredWorktrees(mainRoot);
   const isRegistered = (p) => registered.has(resolveRealPathSafe(p));
 
   const explicitWt = process.env.QWEN_CODE_WORKTREE;
   if (explicitWt && isRegistered(explicitWt) && fs.existsSync(path.join(explicitWt, 'scripts', 'alpha-rd-benchmark.mjs'))) {
     return path.resolve(explicitWt);
+  }
+  if (targetRef && byBranch.has(targetRef)) {
+    const refWt = byBranch.get(targetRef);
+    if (fs.existsSync(path.join(refWt, 'scripts', 'alpha-rd-benchmark.mjs'))) return refWt;
   }
   const defaultWt = path.join(mainRoot, '.worktrees', 'qwen4-core-auto');
   if (isRegistered(defaultWt) && fs.existsSync(path.join(defaultWt, 'scripts', 'alpha-rd-benchmark.mjs'))) {
@@ -137,7 +146,8 @@ function extractMergeTargetRef(cmd) {
 function verifyOosBenchmarkPass(overrideBenchPath = null, mergeCmd = null) {
   try {
     const mainRoot = path.resolve(__dirname, '..', '..', '..');
-    const runRoot = resolveCandidateWorktreeRoot();
+    const targetRef = extractMergeTargetRef(mergeCmd);
+    const runRoot = resolveCandidateWorktreeRoot(targetRef);
     if (!runRoot) {
       return { ok: false, reason: 'Unable to locate registered candidate worktree with frozen alpha-rd-benchmark.mjs' };
     }
@@ -166,7 +176,6 @@ function verifyOosBenchmarkPass(overrideBenchPath = null, mergeCmd = null) {
         }
       }
       // 3. Verify merge target ref resolves to the exact HEAD commit of the benchmarked candidate worktree
-      const targetRef = extractMergeTargetRef(mergeCmd);
       if (targetRef) {
         const refSha = spawnSync('git', ['-C', runRoot, 'rev-parse', '--verify', targetRef], { encoding: 'utf8', timeout: 5_000 });
         const headSha = spawnSync('git', ['-C', runRoot, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8', timeout: 5_000 });
