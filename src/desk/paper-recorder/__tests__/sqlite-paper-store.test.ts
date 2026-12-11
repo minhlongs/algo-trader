@@ -94,6 +94,41 @@ describe('SqlitePaperStore', () => {
     expect(store.get('ok-sz')!.size_usd).toBe(0.01);
   });
 
+  it('rejects out-of-range or non-finite confidence at record() boundary', () => {
+    // Percent-scale confidence (80 instead of 0.8) is the classic producer bug —
+    // it would silently poison bandit posterior and scorecard quality math.
+    expect(() => store.record(makeTrade({ id: 'bad-cf-neg', confidence: -0.1 }))).toThrow(/confidence/);
+    expect(() => store.record(makeTrade({ id: 'bad-cf-gt1', confidence: 1.2 }))).toThrow(/confidence/);
+    expect(() => store.record(makeTrade({ id: 'bad-cf-pct', confidence: 80 }))).toThrow(/confidence/);
+    expect(() => store.record(makeTrade({ id: 'bad-cf-nan', confidence: NaN }))).toThrow(/confidence/);
+    expect(() => store.record(makeTrade({ id: 'bad-cf-inf', confidence: Infinity }))).toThrow(/confidence/);
+    expect(store.get('bad-cf-pct')).toBeNull();
+    // boundary-valid confidences still insert
+    store.record(makeTrade({ id: 'ok-cf-lo', confidence: 0 }));
+    store.record(makeTrade({ id: 'ok-cf-hi', confidence: 1 }));
+    expect(store.get('ok-cf-lo')!.confidence).toBe(0);
+    expect(store.get('ok-cf-hi')!.confidence).toBe(1);
+  });
+
+  it('rejects out-of-range or non-finite est_prob at record() boundary', () => {
+    // Brier scorecard assumes est_prob in strict (0, 1); the old silent
+    // null-coercion hid caller bugs instead of surfacing them.
+    expect(() => store.record(makeTrade({ id: 'bad-est-0', estProb: 0 }))).toThrow(/est_prob/);
+    expect(() => store.record(makeTrade({ id: 'bad-est-1', estProb: 1 }))).toThrow(/est_prob/);
+    expect(() => store.record(makeTrade({ id: 'bad-est-neg', estProb: -0.3 }))).toThrow(/est_prob/);
+    expect(() => store.record(makeTrade({ id: 'bad-est-gt1', estProb: 1.5 }))).toThrow(/est_prob/);
+    expect(() => store.record(makeTrade({ id: 'bad-est-nan', estProb: NaN }))).toThrow(/est_prob/);
+    expect(store.get('bad-est-0')).toBeNull();
+    // null / undefined stay SQL NULL; strict-range values insert
+    store.record(makeTrade({ id: 'ok-est-null', estProb: null }));
+    store.record(makeTrade({ id: 'ok-est-undef' }));
+    store.record(makeTrade({ id: 'ok-est-lo', estProb: 0.001 }));
+    store.record(makeTrade({ id: 'ok-est-hi', estProb: 0.999 }));
+    expect(store.get('ok-est-null')!.est_prob).toBeNull();
+    expect(store.get('ok-est-undef')!.est_prob).toBeNull();
+    expect(store.get('ok-est-hi')!.est_prob).toBe(0.999);
+  });
+
   it('insert is idempotent on id (INSERT OR IGNORE)', () => {
     store.record(makeTrade({ id: 'paper-dup' }));
     store.record(makeTrade({ id: 'paper-dup', sizeUsd: 999 }));

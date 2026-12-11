@@ -301,14 +301,38 @@ export class SqlitePaperStore {
         `Invalid size_usd ${String(trade.sizeUsd)} for trade "${trade.id}" — must be a finite positive number`,
       );
     }
+    // Confidence is a [0, 1] signal-quality input consumed by the bandit
+    // posterior, risk-guard audits, and the scorecard. Every producer (CLI
+    // add, calibration parsers, ambush/basket gates) already enforces this
+    // range — the store is the last boundary, so out-of-range or non-finite
+    // values (e.g. percent-scale 80 instead of 0.8) throw instead of
+    // silently poisoning quality math.
+    if (!Number.isFinite(trade.confidence) || trade.confidence < 0 || trade.confidence > 1) {
+      throw new Error(
+        `Invalid confidence ${String(trade.confidence)} for trade "${trade.id}" — must be a finite number in [0, 1]`,
+      );
+    }
+    // estProb feeds the Brier scorecard, which assumes a strict (0, 1)
+    // probability. Non-finite or out-of-range values are rejected rather than
+    // silently nulled (the old coercion hid caller bugs) or stored (which
+    // would corrupt calibration buckets). Absent/undefined stays null.
+    if (
+      trade.estProb !== undefined &&
+      trade.estProb !== null &&
+      (!Number.isFinite(trade.estProb) || trade.estProb <= 0 || trade.estProb >= 1)
+    ) {
+      throw new Error(
+        `Invalid est_prob ${String(trade.estProb)} for trade "${trade.id}" — must be null or a finite number in (0, 1) exclusive`,
+      );
+    }
     const normTheme =
       typeof trade.theme === 'string' && trade.theme.trim()
         ? trade.theme.trim().toLowerCase()
         : null;
     const normThesis =
       typeof trade.thesis === 'string' && trade.thesis.trim() ? trade.thesis.trim() : null;
-    const estProb =
-      typeof trade.estProb === 'number' && Number.isFinite(trade.estProb) ? trade.estProb : null;
+    // Range already validated above; normalize absent/null to SQL NULL.
+    const estProb = trade.estProb ?? null;
     const takerFee =
       typeof trade.takerFee === 'number' && Number.isFinite(trade.takerFee) ? trade.takerFee : null;
     const slippageBps =
