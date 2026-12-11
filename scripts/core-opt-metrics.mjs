@@ -749,7 +749,7 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
   }
 
   // Tier 0B Extended: ALPHA-06 .. ALPHA-08 (D1 Mirror, Brier Calibration, 2.0x Cross-Venue Stress)
-  const extended = evaluateExtendedAlphaMissions(cwd);
+  const extended = evaluateExtendedAlphaMissions(cwd, opts);
   findings.push(...extended.findings);
   mitigatedIds.push(...extended.mitigatedIds);
 
