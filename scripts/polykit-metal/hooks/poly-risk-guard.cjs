@@ -119,8 +119,18 @@ function unwrapCommandTokens(tokens) {
   let idx = 0;
   while (idx < tokens.length) {
     const t = tokens[idx];
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || SHELL_WRAPPERS.has(path.basename(t))) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
       idx++;
+      continue;
+    }
+    const base = path.basename(t);
+    if (SHELL_WRAPPERS.has(base)) {
+      idx++;
+      while (idx < tokens.length && tokens[idx].startsWith('-') && tokens[idx] !== '--') {
+        const opt = tokens[idx++];
+        if (base === 'env' && opt === '-u' && idx < tokens.length) idx++;
+      }
+      if (tokens[idx] === '--') idx++;
       continue;
     }
     break;
@@ -995,7 +1005,10 @@ if (require.main === module) {
   module.exports = {
     evaluateToolCall,
     computeDynamicPostureLimits,
+    queryActiveBrierAndAmbushes,
     tokenizeShellArgs,
+    foldLineContinuations,
+    unwrapCommandTokens,
     parseAddFlags,
     resolveDefaultDbPath,
   };

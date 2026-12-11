@@ -113,6 +113,9 @@ export function resolveConfig(env = process.env) {
     pausePolyPath: path.join(stateDir, 'pause-poly'),
     trackerPath: path.join(stateDir, 'relay-poly.json'),
     jinjaPath: path.join(__dirname, 'templates', 'qwen4_claude_code.jinja'),
+    harnessDir: path.join(__dirname, 'harness'),
+    sessionBriefHookPath: path.join(__dirname, 'hooks', 'poly-session-brief.cjs'),
+    contextFirewallHookPath: path.join(__dirname, 'hooks', 'poly-context-firewall.cjs'),
     riskGuardHookPath: path.join(__dirname, 'hooks', 'poly-risk-guard.cjs'),
     relayHookPath: path.join(__dirname, 'hooks', 'poly-metal-relay.cjs'),
     polyLedgerBin: path.join(binDir, 'poly-ledger'),
@@ -436,17 +439,82 @@ async function isGatewayHealthy(cfg) {
 
 export const LEAN_DESK_SYSTEM_PROMPT = [
   'You are the PolyKit v4 "Binh Pháp Định Lượng" (Sun Tzu Quant Warfare) General on Apple Metal ($1,000 Paper Mode in data/paper-trades.db, ZERO real money).',
-  'Tool available: Bash ONLY. Operate on 1 hot unified-KV Metal slot (0 subagents). Keep <think> under 90 words.',
-  'Sun Tzu Strategic Laws (enforced mechanically by poly-risk-guard.cjs):',
+  'Tools available: Bash + on-demand Skill only (0 subagents). Keep <think> under 90 words.',
+  'Sun Tzu Strategic Laws (enforced mechanically by poly-risk-guard.cjs & poly-context-firewall.cjs):',
   '1. Thủy Kế / Quân Hình (WarPosture): Obey active `Chiến Thế` (`TONG_CONG` <=$50 >=5% edge | `CHINH_CHIEN` <=$40 >=5% | `PHONG_NGU` <=$15 >=8% LOW-UMA only | `AN_BINH` $0 new active risk, harvest/trim only). Execute `Thu Quân` (`close-early --reason stop-loss`) on flagged zombies/losers first.',
   '2. Địa Hình & Dụng Gián: Never touch `[VETO TUYET_DIA]`/`[VETO QUAI_DIA]` or `TỬ_GIÁN` whale-distribution traps. `--prob` is ALWAYS estimated YES probability (0.01..0.99); rawEdge <= 35%.',
-  '3. Mưu Công / Hư Thực / Binh Thế / Hỏa Công Weapon Selection:',
-  '   - `PHỤC_KÍCH_MAKER` (`ÁI_ĐỊA` thin books or <3/5 spies): place 0%-fee resting bid via `poly-ledger ambush --market --side --limit-price --size --prob --confidence --theme --strategy --thesis --ttl-min 45`.',
-  '   - `KỲ_CHÍNH_BASKET` (2 coupled NegRisk/Barbell legs CHINH+KY): `poly-ledger add-basket --theme --strategy --confidence --thesis --legs \'[...]\'`.',
-  '   - `HỎA_CÔNG_TAKER` (>=3/5 Ngũ Gián on `THÔNG_ĐỊA`/`TRANH_ĐỊA`): `poly-ledger add ...` (requires explicit `[LAWYER]`, `[DEVIL]`, `[EXECUTOR]` audit lines).',
-  '   - `QUÂN_TRANH` (`Đổi Quân` on 2/2 capped theme when candidate velocity >= 2.5x): `poly-ledger close-early <weakId> --reason capital-rotation` before entering.',
-  '4. Never edit repo files, never run git/sqlite3/scan/stream, and always end with `poly-ledger handoff --write ... && poly-ledger scorecard` + a 4-line Vietnamese summary (`Chiến Thế & Trận Địa`, `Quân Lệnh Đã Thi Hành`, `Scorecard & Phục Kích`, `NextMode`) with ZERO open questions.',
+  '3. Weapons: `PHỤC_KÍCH_MAKER` (`poly-ledger ambush` 0%-fee limit < ask) on `ÁI_ĐỊA`/`<3/5` spies; `KỲ_CHÍNH_BASKET` (`poly-ledger add-basket`) on paired NegRisk; `HỎA_CÔNG_TAKER` (`poly-ledger add`) on >=3/5 liquid ground; `Đổi Quân` >=2.5x via `close-early --reason capital-rotation`.',
+  '4. On-demand Playbooks (load via `Skill`, fallback `cat .claude/skills/<name>/SKILL.md`; never preload): `poly-binh-phap`, `poly-uma-lawyer`, `poly-microstructure`, `poly-autoresearch`, `poly-postmortem`.',
+  '5. Never edit repo files, never run git/sqlite3/scan/stream, and always end with `poly-ledger handoff --write ... && poly-ledger scorecard` + a 4-line Vietnamese summary (`Chiến Thế`, `Quân Lệnh`, `Scorecard`, `NextMode`) with ZERO open questions.',
 ].join('\n');
+
+const HARNESS_HOOK_FILES = [
+  'poly-session-brief.cjs',
+  'poly-context-firewall.cjs',
+  'poly-quant-linter.cjs',
+  'poly-risk-guard.cjs',
+  'poly-metal-relay.cjs',
+];
+
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+export function computeHarnessManifest(harnessDir, hooksDir) {
+  const files = {};
+  const skillsRoot = path.join(harnessDir, 'skills');
+  if (fs.existsSync(skillsRoot)) {
+    const walkSkills = (dir) => {
+      const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkSkills(full);
+        else if (entry.isFile()) {
+          const rel = path.relative(harnessDir, full).split(path.sep).join('/');
+          files[rel] = sha256File(full);
+        }
+      }
+    };
+    walkSkills(skillsRoot);
+  }
+  for (const name of [...HARNESS_HOOK_FILES].sort()) {
+    const full = path.join(hooksDir, name);
+    if (fs.existsSync(full)) files[`hooks/${name}`] = sha256File(full);
+  }
+  const sorted = {};
+  for (const k of Object.keys(files).sort()) sorted[k] = files[k];
+  return { version: 1, files: sorted };
+}
+
+function inspectHarnessState(cfg) {
+  const harnessDir = cfg.harnessDir || path.join(__dirname, 'harness');
+  const hooksDir = path.dirname(cfg.riskGuardHookPath || path.join(__dirname, 'hooks', 'poly-risk-guard.cjs'));
+  const skillsRoot = path.join(harnessDir, 'skills');
+  const skillsCount = fs.existsSync(skillsRoot)
+    ? fs.readdirSync(skillsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).length
+    : 0;
+  const hooksCount = ['poly-session-brief.cjs', 'poly-context-firewall.cjs', 'poly-quant-linter.cjs'].filter((f) =>
+    fs.existsSync(path.join(hooksDir, f)),
+  ).length;
+  const manifestPath = path.join(harnessDir, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    return { status: 'MISSING', skillsCount, hooksCount, driftedFiles: [] };
+  }
+  let committed;
+  try {
+    committed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch {
+    return { status: 'DRIFT', skillsCount, hooksCount, driftedFiles: ['manifest.json'] };
+  }
+  const live = computeHarnessManifest(harnessDir, hooksDir);
+  const allKeys = new Set([...Object.keys(committed?.files || {}), ...Object.keys(live.files)]);
+  const driftedFiles = [];
+  for (const k of [...allKeys].sort()) {
+    if (committed?.files?.[k] !== live.files[k]) driftedFiles.push(k);
+  }
+  const status = driftedFiles.length === 0 ? 'READY' : 'DRIFT';
+  return { status, skillsCount, hooksCount, driftedFiles };
+}
 
 function buildLeanPolyLiveCommandMd(cyclePacketPath) {
   return `---
@@ -458,7 +526,7 @@ Execute one closed-loop PolyKit v4 Sun Tzu cycle on this single hot Metal KV slo
 ### Path A — When \`NextMode\` is \`deep-tournament\`
 1. Run in ONE \`Bash\` call (sweeps 0%-fee Maker Ambushes, evaluates WarPosture/Terrain/5-Spies/PreemptiveSwaps, and prints packet):
    \`\`\`bash
-   poly-ledger scout-packet --deep --out ${cyclePacketPath} && cat ${cyclePacketPath}
+   poly-ledger scout-packet --deep --out ${cyclePacketPath} && head -n 120 ${cyclePacketPath}
    \`\`\`
 2. Read \`## Chiến Cục Binh Pháp\` first:
    - If \`Thu Quân\` or \`! [STOP_LOSS_WARNING]\` is listed, execute verified \`poly-ledger close-early <tradeId> --reason stop-loss\`.
@@ -527,10 +595,33 @@ export function materializeRuntimeFiles(cfg, apiToken) {
     fs.symlinkSync(targetData, dataLink, 'dir');
   }
 
+  const harnessDir = cfg.harnessDir || path.join(__dirname, 'harness');
+  const srcSkillsDir = path.join(harnessDir, 'skills');
+  const dstSkillsDir = path.join(cfg.deskWorkspace, '.claude', 'skills');
+  fs.mkdirSync(dstSkillsDir, { recursive: true });
+  const wantedSkills = fs.existsSync(srcSkillsDir)
+    ? fs.readdirSync(srcSkillsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
+    : [];
+  const wantedSet = new Set(wantedSkills);
+  for (const entry of fs.readdirSync(dstSkillsDir, { withFileTypes: true })) {
+    if (!wantedSet.has(entry.name) || !entry.isDirectory()) {
+      fs.rmSync(path.join(dstSkillsDir, entry.name), { recursive: true, force: true });
+    }
+  }
+  for (const name of wantedSkills) {
+    const dstSkill = path.join(dstSkillsDir, name);
+    fs.mkdirSync(dstSkill, { recursive: true });
+    fs.copyFileSync(path.join(srcSkillsDir, name, 'SKILL.md'), path.join(dstSkill, 'SKILL.md'));
+  }
+
   // 2. Portable Claude Code settings.json (0600, Bearer ANTHROPIC_AUTH_TOKEN, 512 thinking cap)
   const nodeBin = process.execPath;
   const dbPath = path.join(cfg.repoRoot, 'data', 'paper-trades.db');
   const handoffPath = path.join(cfg.repoRoot, 'data', 'poly-next-input.json');
+  const briefPath = cfg.sessionBriefHookPath || path.join(__dirname, 'hooks', 'poly-session-brief.cjs');
+  const firewallPath = cfg.contextFirewallHookPath || path.join(__dirname, 'hooks', 'poly-context-firewall.cjs');
+  const hookCmdBrief = `${shQuote(nodeBin)} ${shQuote(briefPath)}`;
+  const hookCmdFirewall = `${shQuote(nodeBin)} ${shQuote(firewallPath)}`;
   const hookCmdGuard = `${shQuote(nodeBin)} ${shQuote(cfg.riskGuardHookPath)}`;
   const hookCmdRelay = `${shQuote(nodeBin)} ${shQuote(cfg.relayHookPath)}`;
 
@@ -548,7 +639,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
     includeGitInstructions: false,
     autoCompactWindow: 100000,
     permissions: {
-      allow: ['Bash(*)'],
+      allow: ['Bash(*)', 'Skill(*)'],
       defaultMode: 'bypassPermissions',
     },
     env: {
@@ -563,6 +654,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
       CLAUDE_CODE_SUBAGENT_MODEL: 'Qwen4-35B-A3B',
       POLYKIT_REPO_ROOT: cfg.repoRoot,
       POLYKIT_STATE_DIR: cfg.stateDir,
+      POLYKIT_CYCLE_PACKET: packetPath,
       PAPER_TRADES_DB: dbPath,
       POLY_HANDOFF_PATH: handoffPath,
       CLAUDE_CODE_MAX_THINKING_TOKENS: '512',
@@ -588,10 +680,19 @@ export function materializeRuntimeFiles(cfg, apiToken) {
       CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS: '1',
     },
     hooks: {
+      SessionStart: [
+        {
+          hooks: [{ type: 'command', command: hookCmdBrief }],
+        },
+      ],
       PreToolUse: [
         {
           matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell',
           hooks: [{ type: 'command', command: hookCmdGuard }],
+        },
+        {
+          matcher: 'Bash|PowerShell',
+          hooks: [{ type: 'command', command: hookCmdFirewall }],
         },
       ],
       Stop: [{ hooks: [{ type: 'command', command: hookCmdRelay }] }],
@@ -820,9 +921,11 @@ async function cmdDoctor(cfg, jsonMode = false) {
   const backendHealthy = cfg.isRemoteEndpoint ? healthy : await isBackendHealthy(cfg, apiToken);
   const buildDir = 'd' + 'ist';
   const compiledCli = fs.existsSync(path.join(cfg.repoRoot, buildDir, 'desk', 'cli', 'cashclaw-cli.js'));
+  const harness = inspectHarnessState(cfg);
 
   const report = {
     hardware: hw,
+    harness,
     mode: cfg.isRemoteEndpoint ? 'remote-endpoint' : 'local-apple-metal',
     plan: {
       supportedLocal35B: plan.supportedLocal35B,
@@ -878,6 +981,13 @@ async function cmdDoctor(cfg, jsonMode = false) {
   console.log(`Qwen4 GGUF Model  : ${modelPath || (cfg.isRemoteEndpoint ? 'N/A (remote)' : 'MISSING (run: polykit-metal setup)')}`);
   console.log(`Compiled Desk CLI : ${compiledCli ? 'READY' : 'MISSING (run: npm run build:fast)'}`);
   console.log(`Spotlight Guard   : ${report.paths.spotlightExcluded ? 'ACTIVE (.metadata_never_index)' : 'NOT SET'}`);
+  const harnessMsg =
+    harness.status === 'READY'
+      ? `READY (${harness.skillsCount} skills, ${harness.hooksCount} hooks, manifest OK)`
+      : harness.status === 'DRIFT'
+        ? `DRIFT (${harness.driftedFiles.length} files)`
+        : 'MISSING';
+  console.log(`Harness : ${harnessMsg}`);
   if (!cfg.isRemoteEndpoint) {
     console.log(
       `Gateway Shield    : ${gatewayHealthy ? `UP (${cfg.gatewayUrl} -> :${cfg.port}, NO_PROXY shielded)` : `STOPPED (${cfg.gatewayUrl})`}`,
@@ -1362,7 +1472,7 @@ async function cmdUi(cfg, openTerminal = false) {
     const claudeArgs = ['--dangerously-skip-permissions', '--settings', cfg.claudeSettingsPath, '--model', 'Qwen4-35B-A3B'];
     if (flags.hasSettingSources) claudeArgs.push('--setting-sources', 'project');
     if (flags.hasStrictMcpConfig) claudeArgs.push('--strict-mcp-config');
-    if (flags.hasTools) claudeArgs.push('--tools', 'Bash');
+    if (flags.hasTools) claudeArgs.push('--tools', 'Bash,Skill');
     if (flags.hasEffort) claudeArgs.push('--effort', 'low');
     if (flags.hasExcludeDynamic) claudeArgs.push('--exclude-dynamic-system-prompt-sections');
     if (flags.hasAutocompact) claudeArgs.push('--autocompact', '100k');
@@ -1386,6 +1496,7 @@ async function cmdUi(cfg, openTerminal = false) {
       no_proxy: noProxyShield,
       POLYKIT_REPO_ROOT: cfg.repoRoot,
       POLYKIT_STATE_DIR: cfg.stateDir,
+      POLYKIT_CYCLE_PACKET: cfg.cyclePacketPath,
       POLYKIT_SESSION_STARTED_AT_MS: String(startTs),
       PAPER_TRADES_DB: path.join(cfg.repoRoot, 'data', 'paper-trades.db'),
       POLY_HANDOFF_PATH: path.join(cfg.repoRoot, 'data', 'poly-next-input.json'),
@@ -1518,9 +1629,27 @@ async function main() {
     case 'ui':
       await cmdUi(cfg, argv.includes('--open-terminal'));
       break;
+    case 'harness-manifest': {
+      const hooksDir = path.dirname(cfg.riskGuardHookPath);
+      const manifest = computeHarnessManifest(cfg.harnessDir, hooksDir);
+      const manifestPath = path.join(cfg.harnessDir, 'manifest.json');
+      if (argv.includes('--write')) {
+        fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+        console.log(`Wrote ${manifestPath} (${Object.keys(manifest.files).length} files)`);
+      } else {
+        const info = inspectHarnessState(cfg);
+        if (info.status === 'READY') {
+          console.log(`Harness manifest OK (${Object.keys(manifest.files).length} files)`);
+        } else {
+          console.error(`Harness manifest ${info.status}: ${info.driftedFiles.join(', ') || 'missing manifest.json'}`);
+          process.exit(1);
+        }
+      }
+      break;
+    }
     default:
       console.log(
-        'Usage: polykit-metal <doctor|setup [--skip-model] [--install-llama]|start|restart|stop|status|bench|ui [--open-terminal]>',
+        'Usage: polykit-metal <doctor|setup [--skip-model] [--install-llama]|start|restart|stop|status|bench|ui [--open-terminal]|harness-manifest [--write]>',
       );
       process.exit(2);
   }

@@ -170,10 +170,21 @@ describe('polykit-metal portable Apple Silicon package', () => {
     expect(fs.statSync(cfg.stateDir).mode & 0o777).toBe(0o700);
     expect(fs.existsSync(path.join(cfg.claudeHome, '.claude.json'))).toBe(true);
     expect(fs.existsSync(path.join(cfg.deskWorkspace, '.claude', 'agents'))).toBe(false);
-    expect(fs.existsSync(path.join(cfg.deskWorkspace, '.claude', 'skills'))).toBe(false);
+    const installedSkills = fs.readdirSync(path.join(cfg.deskWorkspace, '.claude', 'skills')).sort();
+    expect(installedSkills).toEqual([
+      'poly-autoresearch',
+      'poly-binh-phap',
+      'poly-microstructure',
+      'poly-postmortem',
+      'poly-uma-lawyer',
+    ]);
 
     const settings = JSON.parse(fs.readFileSync(cfg.claudeSettingsPath, 'utf8'));
     expect(settings.fastMode).toBe(true);
+    expect(settings.permissions.allow).toContain('Skill(*)');
+    expect(settings.hooks.SessionStart?.[0]?.hooks?.[0]?.command).toContain('poly-session-brief.cjs');
+    expect(JSON.stringify(settings.hooks.PreToolUse)).toContain('poly-context-firewall.cjs');
+    expect(settings.env.POLYKIT_CYCLE_PACKET).toBe(cfg.cyclePacketPath);
     expect(settings.env.ANTHROPIC_AUTH_TOKEN).toBe(tok);
     expect(settings.env.NO_PROXY).toContain('127.0.0.1');
     expect(settings.env.no_proxy).toContain('localhost');

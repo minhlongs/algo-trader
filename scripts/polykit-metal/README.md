@@ -43,3 +43,12 @@ polykit-metal stop                   # Instant 0W GPU thermal kill-switch (stops
 
 - **Loopback-Only + Cryptographic Bearer Auth**: `llama serve` binds strictly to `127.0.0.1` (`0.0.0.0` is hard-rejected) and requires the local `0600` key in `~/.local/share/polykit-metal/api-key.secret`.
 - **Hard Quantitative PreToolUse Gate (`hooks/poly-risk-guard.cjs`)**: Paper Mode only (`$1,000` virtual bankroll in `data/paper-trades.db`, zero private keys); blocks repo file edits, blocks trades below `5.0%` net edge or `0.60` confidence, enforces Quarter-Kelly sizing (`[$10, $50]`), `2` active positions per correlation theme, and `-$50.00` UTC daily drawdown circuit breaker.
+
+## Harness (Zero-License Clean-Room Architecture)
+
+- **On-Demand Micro-Skills (`harness/skills/`, installed to `desk-workspace/.claude/skills/`)**: `poly-binh-phap`, `poly-uma-lawyer`, `poly-microstructure`, `poly-autoresearch`, and `poly-postmortem` load via `--tools Bash,Skill` only when relevant (keeping Turn-1 KV prefill lean).
+- **3 Harness Hooks (`hooks/`)**:
+  - `poly-session-brief.cjs` (`SessionStart`): injects a `<=1,200`-char live `Chiến Thế`, top/pruned Bandit arms, resting ambush count, and compact handoff.
+  - `poly-context-firewall.cjs` (`PreToolUse`): blocks `>16KB` file dumps, unbounded `--json`/`--limit >25` ledger floods, unbounded `curl`/`wget`, recursive scans, and blocking streams.
+  - `poly-quant-linter.cjs` (inside `poly-metal-relay.cjs` `Stop` path): blocks trailing open questions (`L1`, `<=1` retry), warns on missing summary / ignored `Thu Quân` / high zero-trade streak, and logs to `<stateDir>/quant-linter.jsonl`.
+- **Integrity Manifest**: `node scripts/polykit-metal/polykit-metal.mjs harness-manifest --write` stamps SHA-256 checksums into `harness/manifest.json`; `polykit-metal doctor` reports `Harness : READY (5 skills, 3 hooks, manifest OK)`.

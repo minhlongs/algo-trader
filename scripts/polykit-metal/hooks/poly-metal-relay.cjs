@@ -19,6 +19,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
+const { lintCycle, appendLintRecord } = require('./poly-quant-linter.cjs');
+
+function readCyclePacketQuiet(maxBytes = 65536) {
+  const pktPath = process.env.POLYKIT_CYCLE_PACKET;
+  if (!pktPath || !fs.existsSync(pktPath)) return '';
+  try {
+    return fs.readFileSync(pktPath, 'utf8').slice(0, maxBytes);
+  } catch {
+    return '';
+  }
+}
 
 function resolvePaths(overrides = {}) {
   const repoRoot = path.resolve(
@@ -362,6 +373,45 @@ function main() {
     hwNote = `\n[HARDWARE-BRAKE ${hwVerdict.level}: cooled ${hwVerdict.cooldownMs / 1000}s (${hwVerdict.reasons.join(', ')})]`;
   }
 
+  const prevLintRetries = sameSession ? Number(prevTracker.lintRetries || 0) : 0;
+  const lint = lintCycle({
+    lastMessage: payload.last_assistant_message,
+    handoff,
+    packetText: readCyclePacketQuiet(),
+    lintRetries: prevLintRetries,
+  });
+  try {
+    appendLintRecord(paths.stateDir, {
+      ts: new Date().toISOString(),
+      sessionId,
+      seq: Number(handoff?.sessionSeq ?? 0),
+      entered: Number(handoff?.tradesEnteredLastTurn ?? 0),
+      findings: lint.findings,
+    });
+  } catch {
+    // Non-fatal linter log error
+  }
+  if (lint.blockReason) {
+    writeJson(paths.trackerPath, {
+      sessionId,
+      sessionStartedAtMs,
+      lastStopAtMs: Date.now(),
+      lastRelayAtMs,
+      relayCount: prevRelayCount,
+      missingWarRoomRetries: sameSession ? Number(prevTracker.missingWarRoomRetries || 0) : 0,
+      staleRetries: sameSession ? Number(prevTracker.staleRetries || 0) : 0,
+      lintRetries: prevLintRetries + 1,
+    });
+    process.stdout.write(`${JSON.stringify({ decision: 'block', reason: `${lint.blockReason}${hwNote}` })}\n`);
+    return;
+  }
+  const advisoryNotes = lint.findings
+    .filter((f) => f.severity === 'advisory')
+    .slice(0, 3)
+    .map((f) => `[LINT] ${f.code}: ${f.note}`)
+    .join('\n');
+  const lintNote = advisoryNotes ? `\n${advisoryNotes}` : '';
+
   const dbTrades = countDbTradesSince(cycleBaselineMs, paths.dbPath);
   const enteredTrades = Math.max(staleHandoff ? 0 : Number(handoff?.tradesEnteredLastTurn ?? 0), dbTrades);
   const warRoomRetries = sameSession ? Number(prevTracker.missingWarRoomRetries || 0) : 0;
@@ -389,6 +439,7 @@ function main() {
       relayCount: prevRelayCount,
       missingWarRoomRetries: warRoomRetries + 1,
       staleRetries: sameSession ? Number(prevTracker.staleRetries || 0) : 0,
+      lintRetries: prevLintRetries,
     });
     process.stdout.write(`${JSON.stringify({ decision: 'block', reason: `${warRoomCheck.reason}${hwNote}` })}\n`);
     return;
@@ -405,6 +456,7 @@ function main() {
         lastRelayAtMs,
         relayCount: prevRelayCount,
         staleRetries,
+        lintRetries: prevLintRetries,
         pausedReason: 'max-stale-handoff-retries-exceeded',
       });
       scheduleInteractiveClaudeExit();
@@ -418,6 +470,7 @@ function main() {
       lastRelayAtMs,
       relayCount: prevRelayCount,
       staleRetries,
+      lintRetries: prevLintRetries,
     });
     process.stdout.write(
       `${JSON.stringify({
@@ -461,13 +514,14 @@ function main() {
     relayCount: nextRelayCount,
     missingWarRoomRetries: 0,
     staleRetries: 0,
+    lintRetries: 0,
   });
 
   const nextCycleSeq = (handoff?.sessionSeq ?? 0) + 1;
   process.stdout.write(
     `${JSON.stringify({
       decision: 'block',
-      reason: `[POLYKIT-METAL RELAY #${nextCycleSeq} (${nextRelayCount}/${MAX_RELAYS_PER_SESSION})] Next cycle input:\n${formatCompactPoly(handoff)}\n\nExecute /poly-live on this single hot Metal KV slot (0 subagents): follow RecommendedNextMode above, audit candidates in-context via [LAWYER] -> [DEVIL] -> [EXECUTOR] only when actionable edge/alerts exist, and persist \`poly-ledger handoff --write\` + \`poly-ledger scorecard\`.${hwNote}`,
+      reason: `[POLYKIT-METAL RELAY #${nextCycleSeq} (${nextRelayCount}/${MAX_RELAYS_PER_SESSION})] Next cycle input:\n${formatCompactPoly(handoff)}\n\nExecute /poly-live on this single hot Metal KV slot (0 subagents): follow RecommendedNextMode above, audit candidates in-context via [LAWYER] -> [DEVIL] -> [EXECUTOR] only when actionable edge/alerts exist, and persist \`poly-ledger handoff --write\` + \`poly-ledger scorecard\`.${lintNote}${hwNote}`,
     })}\n`,
   );
 }
