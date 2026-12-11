@@ -1,6 +1,8 @@
 import type { Command } from 'commander';
 import { computeDevilAbReport, formatDevilAbReport } from '../paper-recorder/poly-devil-ab-report';
-import { runDevilReview, type DevilArm } from '../paper-recorder/poly-devil-review';
+import { inspectMarketLive } from '../paper-recorder/poly-desk-inspector';
+import { fetchCrossVenueIntel, formatIntelLine } from '../paper-recorder/poly-intel';
+import { assignDevilArm, runDevilReview, type DevilArm } from '../paper-recorder/poly-devil-review';
 import { getPaperDbPath } from '../paper-recorder/sqlite-paper-store';
 
 function writeErr(msg: string): void {
@@ -43,15 +45,25 @@ export function registerPolyDevilCommands(paperCmd: Command): void {
           writeErr('--size must be a positive USD number');
           return;
         }
+        const marketId = String(opts.market);
+        const resolvedArm = (forceArmRaw as DevilArm | undefined) ?? assignDevilArm(marketId);
+        const report = await inspectMarketLive(marketId, { sizeUsd, includeTape: true });
+        const polyYesMid = report.yes.microPrice ?? report.yes.vwapPrice ?? report.yes.bestAsk ?? null;
+        const intel =
+          resolvedArm === 'subagent'
+            ? await fetchCrossVenueIntel(report.question).catch(() => null)
+            : null;
         const result = await runDevilReview({
           dbPath: opts.db ? String(opts.db) : undefined,
-          marketId: String(opts.market),
+          marketId,
           side: sideRaw,
           priorProbYes,
           sizeUsd,
           query: opts.query ? String(opts.query) : undefined,
           isProbe: Boolean(opts.probe),
           forceArm: forceArmRaw as DevilArm | undefined,
+          inspectFn: async () => report,
+          extraEvidence: intel ? formatIntelLine(intel, polyYesMid, sideRaw) : undefined,
         });
         if (opts.json) {
           process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

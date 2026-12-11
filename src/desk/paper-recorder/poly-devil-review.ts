@@ -29,6 +29,7 @@ export interface RunDevilReviewOpts {
   query?: string;
   isProbe?: boolean;
   forceArm?: DevilArm;
+  extraEvidence?: string;
   baseUrl?: string;
   apiToken?: string;
   model?: string;
@@ -152,7 +153,7 @@ export async function runDevilReview(opts: RunDevilReviewOpts): Promise<RunDevil
   const priorPYes = clampProb(opts.priorProbYes ?? report.yes.microPrice ?? report.yes.vwapPrice ?? report.yes.bestAsk ?? 0.5);
   const query = opts.query?.trim() || report.question.split(/\s+/).filter(Boolean).slice(0, 4).join(' ');
   const news = query ? await (opts.newsFn ?? fetchCleanNewsDigest)(query, { maxItems: 4 }) : [];
-  const evidence = buildDevilEvidence(report, news, opts.side, priorPYes);
+  const evidence = (buildDevilEvidence(report, news, opts.side, priorPYes) + (opts.extraEvidence ? `\n${opts.extraEvidence}` : '')).slice(0, 2000);
 
   const t0 = Date.now();
   let out: { verdict: DevilVerdict; adjPYes: number; reason: string } = {

@@ -24,7 +24,9 @@ import {
   inspectMarketLive,
 } from '../paper-recorder/poly-desk-inspector';
 import { runWesternAlphaScan } from '../paper-recorder/poly-western-alpha';
+import { alignedGapBps, fetchCrossVenueIntel, formatIntelLine } from '../paper-recorder/poly-intel';
 import { registerPolyDevilCommands } from './poly-devil-commands';
+import { registerPolyIntelCommands } from './poly-intel-commands';
 import {
   closeTradeEarlyLive,
   evaluateStrategyTournament,
@@ -1304,7 +1306,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           if (skipSet.has(sig.conditionId.toLowerCase())) continue;
           if (sig.hoursToExpiry > 336 && sig.velocityBpsPerDay < 45) continue; // Pre-veto QUAI_DIA >14d low-velocity traps
           const isSwapTarget = swapCandidateIds.has(sig.conditionId);
-          if (sig.themeCapped && !isSwapTarget) continue;
+          if (sig.themeCapped && !isSwapTarget && posture.mode !== 'AN_BINH') continue;
           const swapNote = isSwapTarget ? ' [QUÂN_TRANH_SWAP]' : '';
           selectedMap.set(sig.conditionId, {
             conditionId: sig.conditionId,
@@ -1322,7 +1324,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         for (const c of radar.candidates) {
           if (selectedMap.size >= inspectTop) break;
           if (selectedMap.has(c.conditionId)) continue;
-          if (satSet.has(c.theme.toLowerCase()) || skipSet.has(c.conditionId.toLowerCase())) continue;
+          if ((satSet.has(c.theme.toLowerCase()) && posture.mode !== 'AN_BINH') || skipSet.has(c.conditionId.toLowerCase())) continue;
           selectedMap.set(c.conditionId, {
             conditionId: c.conditionId,
             question: c.question,
@@ -1359,15 +1361,17 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               .split(/\s+/)
               .slice(0, 4)
               .join(' ');
-            const [inspRes, newsRes] = await Promise.allSettled([
+            const [inspRes, newsRes, intelRes] = await Promise.allSettled([
               inspectMarketLive(item.conditionId, { sizeUsd: effectiveSizeUsd, includeTape: Boolean(opts.deep) }),
               qWords ? fetchCleanNewsDigest(qWords, { maxItems: 5 }) : Promise.resolve([]),
+              opts.deep ? fetchCrossVenueIntel(item.question) : Promise.resolve(null),
             ]);
             return {
               item,
               inspect: inspRes.status === 'fulfilled' ? inspRes.value : null,
               inspectError: inspRes.status === 'rejected' ? String(inspRes.reason) : null,
               news: newsRes.status === 'fulfilled' ? newsRes.value : [],
+              intel: intelRes.status === 'fulfilled' ? intelRes.value : null,
             };
           }),
         );
@@ -1421,7 +1425,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         if (inspected.length === 0) {
           packetLines.push('CANDIDATES: NONE — all top alpha hits capped/on-cooldown or no uncapped catalyst above floor.');
         } else {
-          inspected.forEach(({ item, inspect, inspectError, news }, idx) => {
+          inspected.forEach(({ item, inspect, inspectError, news, intel }, idx) => {
             if (!inspect) {
               packetLines.push(`${idx + 1}. ${item.conditionId} "${item.question}" [${item.sourceTag}] -> inspect error: ${inspectError ?? 'unknown'}`);
               return;
@@ -1451,6 +1455,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               return;
             }
             actionableCount += 1;
+            const polyYesMid = inspect.yes.microPrice ?? inspect.yes.vwapPrice ?? inspect.yes.bestAsk ?? null;
             const spies = evaluateFiveSpies({
               side: prefSide,
               sourceKind: item.sourceKind,
@@ -1462,9 +1467,11 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               newsCount: news.length,
               umaRiskLevel: inspect.uma.riskLevel,
               umaCodes,
+              crossVenueGapBps: intel ? alignedGapBps(intel, polyYesMid, prefSide) : null,
             });
             const effCost = sideSnap.effectiveCostWithFee ?? sideSnap.bestAsk ?? 0.5;
-            const estPWin = Math.min(0.97, effCost + (item.estimatedEdge ?? Math.max(posture.minNetEdge, 0.06)));
+            const fallbackEdge = posture.mode === 'AN_BINH' ? 0 : Math.max(posture.minNetEdge, 0.06);
+            const estPWin = Math.min(0.97, effCost + (item.estimatedEdge ?? fallbackEdge));
             const order = prescribeTacticalOrder({
               posture,
               terrain,
@@ -1492,6 +1499,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             }
             const tapeStr = inspect.tape ? `Tape n=${inspect.tape.tradeCount} imb=${inspect.tape.tapeImbalance.toFixed(2)}(${inspect.tape.dominantSide})` : 'Tape=off';
             packetLines.push(`   UMA=${inspect.uma.riskLevel} flags=[${umaCodes.join(',') || 'CLEAN'}] | ${tapeStr}`);
+            if (intel) packetLines.push(`   ${formatIntelLine(intel, polyYesMid, prefSide)}`);
             if (rules) packetLines.push(`   Rules: ${rules}`);
             if (news.length > 0) {
               packetLines.push(`   News: ${news.slice(0, 4).map((n) => `[${n.source}] ${n.title}`).join(' ; ')}`);
@@ -1762,4 +1770,5 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
     });
 
   registerPolyDevilCommands(ledgerCmd);
+  registerPolyIntelCommands(ledgerCmd);
 }

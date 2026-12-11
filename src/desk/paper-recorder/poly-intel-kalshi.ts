@@ -1,0 +1,196 @@
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const inflightLoads = new Map<string, Promise<KalshiMarketLite[]>>();
+
+export interface KalshiMarketLite {
+  ticker: string;
+  eventTicker: string;
+  title: string;
+  yesBid: number | null;
+  yesAsk: number | null;
+  yesMid: number | null;
+  closeTime: string | null;
+}
+
+export interface LoadKalshiOpts {
+  fetchImpl?: typeof fetch;
+  cacheDir?: string;
+  nowMs?: number;
+  ttlMs?: number;
+  deadlineMs?: number;
+  maxPages?: number;
+}
+
+const KALSHI_EVENTS_URL =
+  'https://api.elections.kalshi.com/trade-api/v2/events?status=open&limit=200&with_nested_markets=true';
+const STOPWORDS = new Set([
+  'will', 'the', 'and', 'for', 'before', 'after', 'than', 'with', 'this', 'that', 'what', 'which',
+  'end', 'are', 'does', 'from', 'into', 'over', 'under', 'above', 'below', 'between', 'during',
+  'more', 'less', 'have', 'has', 'had', 'not', 'who', 'when', 'where', 'how', 'any',
+]);
+
+function parseDollar(raw: unknown): number | null {
+  if (typeof raw === 'string' && !raw.trim()) return null;
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 && n <= 1 ? Math.round(n * 10000) / 10000 : null;
+}
+
+function readStaleCache(cachePath: string): { markets: KalshiMarketLite[]; mtimeMs: number } | null {
+  try {
+    if (!fs.existsSync(cachePath)) return null;
+    const stat = fs.statSync(cachePath);
+    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    if (!Array.isArray(parsed)) return null;
+    return { markets: parsed as KalshiMarketLite[], mtimeMs: stat.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+export async function loadKalshiOpenMarkets(opts: LoadKalshiOpts = {}): Promise<KalshiMarketLite[]> {
+  const nowMs = opts.nowMs ?? Date.now();
+  const ttlMs = opts.ttlMs ?? 30 * 60_000;
+  const maxPages = opts.maxPages ?? 8;
+  const deadlineAt = Date.now() + (opts.deadlineMs ?? 20_000);
+  const cacheDir = opts.cacheDir || process.env.POLYKIT_STATE_DIR || path.join(os.tmpdir(), 'polykit-intel');
+  const cachePath = path.join(cacheDir, 'kalshi-open-markets.json');
+
+  const cached = readStaleCache(cachePath);
+  if (cached && nowMs - cached.mtimeMs < ttlMs && cached.mtimeMs <= nowMs + 60_000) {
+    return cached.markets;
+  }
+
+  if (!opts.fetchImpl) {
+    const existing = inflightLoads.get(cachePath);
+    if (existing) return existing;
+  }
+  const runFetch = async (): Promise<KalshiMarketLite[]> => {
+
+  const fetchFn = opts.fetchImpl ?? fetch;
+  const collected: KalshiMarketLite[] = [];
+  let cursor = '';
+  let pagesFetched = 0;
+  let failedAll = true;
+
+  try {
+    for (let page = 0; page < maxPages; page += 1) {
+      const remMs = deadlineAt - Date.now();
+      if (remMs <= 200) break;
+      const url = cursor ? `${KALSHI_EVENTS_URL}&cursor=${encodeURIComponent(cursor)}` : KALSHI_EVENTS_URL;
+      const resp = await fetchFn(url, { signal: AbortSignal.timeout(Math.min(12_000, remMs)) });
+      if (!resp.ok) break;
+      const data = (await resp.json()) as {
+        cursor?: string | null;
+        events?: Array<{
+          title?: string;
+          category?: string;
+          event_ticker?: string;
+          markets?: Array<{
+            ticker?: string;
+            title?: string;
+            yes_sub_title?: string;
+            yes_bid_dollars?: string;
+            yes_ask_dollars?: string;
+            last_price_dollars?: string;
+            close_time?: string;
+          }>;
+        }>;
+      };
+      failedAll = false;
+      pagesFetched += 1;
+      for (const ev of data.events ?? []) {
+        const cat = String(ev.category || '').trim().toLowerCase();
+        const evTicker = String(ev.event_ticker || '');
+        if (cat === 'sports' || /^(?:KXESOCCER|KXMVE)/i.test(evTicker)) continue;
+        for (const m of ev.markets ?? []) {
+          const ticker = String(m.ticker || '').trim();
+          if (!ticker) continue;
+          const yesBid = parseDollar(m.yes_bid_dollars);
+          const yesAsk = parseDollar(m.yes_ask_dollars);
+          const last = parseDollar(m.last_price_dollars);
+          const yesMid =
+            yesBid !== null && yesAsk !== null && yesBid > 0 && yesAsk > 0
+              ? Math.round(((yesBid + yesAsk) / 2) * 10000) / 10000
+              : last !== null && last > 0
+                ? last
+                : null;
+          const title = [ev.title, m.title, m.yes_sub_title].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+          collected.push({
+            ticker,
+            eventTicker: evTicker,
+            title,
+            yesBid,
+            yesAsk,
+            yesMid,
+            closeTime: typeof m.close_time === 'string' ? m.close_time : null,
+          });
+        }
+      }
+      cursor = typeof data.cursor === 'string' ? data.cursor : '';
+      if (!cursor) break;
+    }
+  } catch {
+    // Non-fatal; return stale cache below if nothing fetched
+  }
+
+  if (failedAll || (pagesFetched === 0 && collected.length === 0)) {
+    return cached?.markets ?? [];
+  }
+  if (collected.length > 0) {
+    const tmp = `${cachePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(tmp, `${JSON.stringify(collected)}\n`, { encoding: 'utf8', mode: 0o600 });
+      const stamp = new Date(nowMs);
+      fs.utimesSync(tmp, stamp, stamp);
+      fs.renameSync(tmp, cachePath);
+    } catch {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    }
+  }
+  return collected;
+  };
+  if (opts.fetchImpl) return runFetch();
+  const pending = runFetch().finally(() => inflightLoads.delete(cachePath));
+  inflightLoads.set(cachePath, pending);
+  return pending;
+}
+
+export function tokenizeForMatch(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => (w.length >= 3 || /^\d+$/.test(w)) && !STOPWORDS.has(w));
+  return new Set(words);
+}
+
+export function matchKalshiMarket(
+  question: string,
+  markets: KalshiMarketLite[],
+  minScore = 0.5,
+): { market: KalshiMarketLite; score: number } | null {
+  const qSet = tokenizeForMatch(question);
+  if (qSet.size === 0) return null;
+  let best: { market: KalshiMarketLite; score: number } | null = null;
+  for (const m of markets) {
+    if (typeof m?.yesMid !== 'number' || typeof m?.title !== 'string') continue;
+    const mSet = tokenizeForMatch(m.title);
+    if (mSet.size === 0) continue;
+    let inter = 0;
+    for (const tok of qSet) {
+      if (mSet.has(tok)) inter += 1;
+    }
+    const union = qSet.size + mSet.size - inter;
+    if (union === 0) continue;
+    const score = inter / union;
+    if (score >= minScore && (!best || score > best.score)) {
+      best = { market: m, score: Math.round(score * 1000) / 1000 };
+    }
+  }
+  return best;
+}
