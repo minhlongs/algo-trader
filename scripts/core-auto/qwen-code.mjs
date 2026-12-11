@@ -514,6 +514,17 @@ export function materializeAgentKitHome(cfg, endpoint) {
     precomputeCompactionEnabled: false,
     idleCompaction: false,
     autoCompactWindow: 100000,
+    claudeMdExcludes: [
+      ...(cfg.home
+        ? [
+            path.join(cfg.home, 'CLAUDE.md'),
+            path.join(cfg.home, 'CLAUDE.local.md'),
+            path.join(cfg.home, '.claude', 'CLAUDE.md'),
+            path.join(cfg.home, '.claude', 'rules', '**'),
+          ]
+        : []),
+      '**/.claude/rules/team-coordination-rules.md',
+    ],
     permissions: {
       allow: [
         'Bash(*)',

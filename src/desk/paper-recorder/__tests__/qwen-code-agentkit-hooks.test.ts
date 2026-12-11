@@ -107,5 +107,10 @@ describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate',
     const settings = JSON.parse(fs.readFileSync(cfg.claudeSettingsPath, 'utf8'));
     expect(settings.skillOverrides['poly-desk']).toBe('off');
     expect(settings.skillOverrides['ak-debug']).toBeUndefined();
+    expect(settings.claudeMdExcludes).toContain(path.join(cfg.home, 'CLAUDE.md'));
+    expect(settings.claudeMdExcludes).toContain(path.join(cfg.home, '.claude', 'CLAUDE.md'));
+    expect(settings.claudeMdExcludes).toContain(path.join(cfg.home, '.claude', 'rules', '**'));
+    expect(settings.claudeMdExcludes).toContain('**/.claude/rules/team-coordination-rules.md');
+    expect(settings.env?.CLAUDE_CODE_DISABLE_CLAUDE_MDS).toBeUndefined();
   });
 });

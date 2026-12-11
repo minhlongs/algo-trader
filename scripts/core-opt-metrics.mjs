@@ -15,6 +15,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
@@ -90,6 +91,87 @@ function extractBarrierGroupKey(row) {
   return '';
 }
 
+export function readQuantLinterStats(opts = {}) {
+  const nowMs = Number(opts.nowMs ?? Date.now());
+  const cutoffMs = nowMs - 24 * 3600 * 1000;
+  const rawUser = path.basename(os.homedir()) || os.userInfo().username || 'user';
+  const safeUser = rawUser.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const defaultStateDir =
+    process.env.POLYKIT_STATE_DIR || path.join(os.tmpdir(), `polykit-metal-${safeUser}`);
+  const linterPath = path.resolve(
+    opts.linterPath ||
+      process.env.POLYKIT_QUANT_LINTER_PATH ||
+      path.join(defaultStateDir, 'quant-linter.jsonl'),
+  );
+  const stats = { path: linterPath, available: fs.existsSync(linterPath), lint24h: 0, L1: 0, L2: 0, L3: 0, L4: 0 };
+  if (!stats.available) return stats;
+  try {
+    const lines = fs.readFileSync(linterPath, 'utf8').trim().split('\n').filter(Boolean).slice(-500);
+    for (const line of lines) {
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const ts = row?.ts ? Date.parse(row.ts) : Number(row?.tsMs ?? NaN);
+      if (!Number.isFinite(ts) || ts < cutoffMs) continue;
+      stats.lint24h += 1;
+      for (const f of Array.isArray(row.findings) ? row.findings : []) {
+        const code = typeof f === 'string' ? f : String(f?.code || '');
+        if (code.startsWith('L1')) stats.L1 += 1;
+        else if (code.startsWith('L2')) stats.L2 += 1;
+        else if (code.startsWith('L3')) stats.L3 += 1;
+        else if (code.startsWith('L4')) stats.L4 += 1;
+      }
+    }
+  } catch {
+    // Non-fatal linter stats read error
+  }
+  return stats;
+}
+
+function emptyDevilAbSummary() {
+  const zero = () => ({ reviews: 0, linkedTrades: 0, wins: 0, proceed: 0, caution: 0, kill: 0, error: 0 });
+  return { available: false, subagent: zero(), inline: zero() };
+}
+
+function aggregateDevilAbSummary(reviews, trades) {
+  const summary = emptyDevilAbSummary();
+  summary.available = true;
+  const sortedTrades = [...trades]
+    .filter((t) => String(t.mode || 'active').toLowerCase() !== 'shadow')
+    .sort((a, b) => Number(a.created_at || 0) - Number(b.created_at || 0));
+  const usedTradeIds = new Set();
+  for (const r of reviews) {
+    const arm = r.arm === 'subagent' ? summary.subagent : r.arm === 'inline' ? summary.inline : null;
+    if (!arm) continue;
+    arm.reviews += 1;
+    const v = String(r.verdict || '').toUpperCase();
+    if (v === 'PROCEED') arm.proceed += 1;
+    else if (v === 'CAUTION') arm.caution += 1;
+    else if (v === 'KILL') arm.kill += 1;
+    else arm.error += 1;
+
+    const rTs = Number(r.created_at || 0);
+    const matched = sortedTrades.find(
+      (t) =>
+        !usedTradeIds.has(t.id) &&
+        t.market_id === r.market_id &&
+        Number(t.created_at || 0) >= rTs &&
+        Number(t.created_at || 0) - rTs <= 90 * 60 * 1000,
+    );
+    if (matched) {
+      usedTradeIds.add(matched.id);
+      arm.linkedTrades += 1;
+      if (matched.status === 'closed' && Number(matched.pnl || 0) > 0) {
+        arm.wins += 1;
+      }
+    }
+  }
+  return summary;
+}
+
 /**
  * Read-only SQLite post-mortem analyzer over `qwen-poly`'s live `paper-trades.db`.
  * Never opens the database in write mode.
@@ -102,6 +184,7 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
   const polyHandoffPath = path.resolve(
     opts.polyHandoffPath || process.env.POLY_HANDOFF_PATH || path.join(mainRoot, 'data', 'poly-next-input.json'),
   );
+  const linter = readQuantLinterStats(opts);
 
   if (!fs.existsSync(dbPath)) {
     return {
@@ -109,6 +192,7 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
       dbPath,
       postmortemScore: 0,
       summary: { totalTrades: 0, openTrades: 0, closedTrades: 0, realizedPnl: 0, openMtmPnl: 0, zeroTradeStreak: 0 },
+      behavior: { linter, devilAb: emptyDevilAbSummary() },
       findings: [],
       mitigatedIds: [],
     };
@@ -116,6 +200,8 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
 
   let rows = [];
   let strategies = [];
+  let devilReviews = [];
+  let hasDevilTable = false;
   try {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(dbPath, { open: true, readOnly: true, timeout: 3000 });
@@ -132,6 +218,14 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
       if (tables.has('poly_strategies')) {
         strategies = db.prepare('SELECT * FROM poly_strategies').all();
       }
+      if (tables.has('poly_devil_reviews')) {
+        hasDevilTable = true;
+        devilReviews = db
+          .prepare(
+            'SELECT id, market_id, arm, verdict, is_probe, created_at FROM poly_devil_reviews WHERE COALESCE(is_probe, 0) = 0 ORDER BY created_at ASC',
+          )
+          .all();
+      }
     } finally {
       db.close();
     }
@@ -144,6 +238,7 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
       error: String(err?.message || err),
       postmortemScore: 999,
       summary: { totalTrades: 0, openTrades: 0, closedTrades: 0, realizedPnl: 0, openMtmPnl: 0, zeroTradeStreak: 0 },
+      behavior: { linter, devilAb: emptyDevilAbSummary() },
       findings: [
         {
           id: 'PM-DB-READ-ERR',
@@ -380,6 +475,7 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
   }
 
   const postmortemScore = findings.reduce((acc, f) => acc + f.weight, 0);
+  const devilAb = hasDevilTable ? aggregateDevilAbSummary(devilReviews, rows) : emptyDevilAbSummary();
 
   return {
     available: true,
@@ -396,6 +492,7 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
         .filter((s) => Number(s.beta || 0) > Number(s.alpha || 0))
         .map((s) => `${s.name}(a=${s.alpha},b=${s.beta},kelly=${s.kelly_multiplier})`),
     },
+    behavior: { linter, devilAb },
     findings,
     mitigatedIds,
   };
@@ -804,6 +901,13 @@ async function runCli() {
       if (s.underwaterStrategies?.length > 0) {
         lines.push(`WeakArms  : ${s.underwaterStrategies.join(', ')}`);
       }
+    }
+    if (pm?.behavior) {
+      const l = pm.behavior.linter;
+      const d = pm.behavior.devilAb;
+      lines.push(
+        `Behavior  : lint24h=${l.lint24h} (L1=${l.L1},L2=${l.L2},L3=${l.L3},L4=${l.L4}) | devilAB subagent=${d.subagent.reviews}/${d.subagent.linkedTrades}/${d.subagent.wins} inline=${d.inline.reviews}/${d.inline.linkedTrades}/${d.inline.wins}`,
+      );
     }
 
     if (pm?.findings?.length > 0) {
