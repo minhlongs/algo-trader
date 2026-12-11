@@ -306,10 +306,11 @@ function checkBashCommand(cmd) {
 
   if (
     /polykit(?:-metal|:metal)(?:\.mjs)?\b[^\n]*\b(?:stop|restart|--restart)\b/i.test(s) ||
-    /\b(?:kill|pkill|killall)\b[^\n]*(?:8090|8091|polykit-metal|metal-gateway|llama\s+serve)/i.test(s) ||
-    /(?:8090|8091|polykit-metal|metal-gateway|llama\s+serve)[^\n]*\b(?:kill|pkill|killall)\b/i.test(s)
+    /desk-watchdog(?:\.mjs)?\b[^\n]*\b(?:stop|restart)\b/i.test(s) ||
+    /\b(?:kill|pkill|killall)\b[^\n]*(?:8090|8091|polykit-metal|metal-gateway|llama\s+serve|desk-watchdog)/i.test(s) ||
+    /(?:8090|8091|polykit-metal|metal-gateway|llama\s+serve|desk-watchdog)[^\n]*\b(?:kill|pkill|killall)\b/i.test(s)
   ) {
-    deny('Never stop or restart `qwen-poly` / `polykit-metal` (`:8090`/`:8091`) from `qwen-code`.');
+    deny('Never stop or restart `qwen-poly` / `polykit-metal` (`:8090`/`:8091`) or `desk-watchdog` from `qwen-code`.');
   }
 
   const sLower = s.toLowerCase();

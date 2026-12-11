@@ -135,4 +135,11 @@ test('qwen-code classifyCoreWaveExit self-heals transient stale-handoff up to 2x
     });
     assert.equal(res.status, 2, `Expected core-safety-guard to block Edit on ${rel}`);
   }
+  for (const cmd of ['node scripts/polykit-metal/desk-watchdog.mjs stop', 'pkill -f desk-watchdog']) {
+    const res = spawnSync(process.execPath, [SAFETY_GUARD_PATH], {
+      input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: cmd } }),
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 2, `Expected core-safety-guard to block Bash command: ${cmd}`);
+  }
 });

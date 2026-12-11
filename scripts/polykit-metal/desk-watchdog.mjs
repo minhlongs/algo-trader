@@ -27,7 +27,12 @@ function resolvePaths() {
   const user = (() => { try { return (os.userInfo().username || 'op').replace(/[^a-zA-Z0-9._-]/g, '_'); } catch { return 'op'; } })();
   const stateDir = path.join(os.tmpdir(), `polykit-metal-${user}`);
   const codeStateDir = path.join(os.tmpdir(), `qwen-code-${user}`);
-  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(stateDir);
+  if (st.isSymbolicLink() || !st.isDirectory() || (typeof process.getuid === 'function' && st.uid !== process.getuid())) {
+    throw new Error(`Unsafe watchdog stateDir: ${stateDir}`);
+  }
+  try { fs.chmodSync(stateDir, 0o700); } catch { /* ignore */ }
   return {
     repoRoot, stateDir,
     pidPath: path.join(stateDir, 'desk-watchdog.pid'),
@@ -37,6 +42,7 @@ function resolvePaths() {
     handoffPath: path.join(repoRoot, 'data', 'poly-next-input.json'),
     pauseAllPath: path.join(stateDir, 'pause-all'),
     pausePolyPath: path.join(stateDir, 'pause-poly'),
+    pauseCorePath: path.join(codeStateDir, 'pause-core'),
     pauseCodePath: path.join(codeStateDir, 'pause-code'),
     polyTrackerPath: path.join(stateDir, 'relay-poly.json'),
     codeTrackerPath: path.join(codeStateDir, 'relay-core.json'),
@@ -50,7 +56,7 @@ const readJsonSafe = (p, fb = {}) => { try { return fs.existsSync(p) ? JSON.pars
 function writeJsonAtomic(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmp, filePath);
 }
 
@@ -113,7 +119,7 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
     },
     code: {
       alive: codePids.length > 0,
-      paused: pauseAll || fs.existsSync(paths.pauseCodePath),
+      paused: pauseAll || fs.existsSync(paths.pauseCorePath) || fs.existsSync(paths.pauseCodePath),
       hardwareEmergency: codeTracker.pausedReason === 'hardware-emergency-low-disk',
     },
     restartHistory: history,
