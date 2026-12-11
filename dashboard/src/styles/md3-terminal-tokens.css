@@ -1,0 +1,82 @@
+/**
+ * md3-terminal-tokens.css — 100% Material Design 3 Design Tokens for PolyKit v4 / CashClaw.
+ *
+ * Extracted directly from Stitch Project `projects/1136017227565801179`
+ * Design System Asset `assets/3235548871028245564` (Dark Fidelity, Seed #FF9E00).
+ * Complies with MD3 `--md-sys-*` specification + Zen Design OS V2.1.0 operational density.
+ */
+
+:root,
+.dark {
+  /* ── MD3 Color Roles (Dark Fidelity — Bloomberg Amber Seed #FF9E00) ──────── */
+  --md-sys-color-primary: #ffc586;
+  --md-sys-color-on-primary: #482900;
+  --md-sys-color-primary-container: #ff9e00;
+  --md-sys-color-on-primary-container: #663c00;
+  --md-sys-color-primary-fixed: #ffddbb;
+  --md-sys-color-primary-fixed-dim: #ffb868;
+  --md-sys-color-on-primary-fixed: #2b1700;
+
+  --md-sys-color-secondary: #a2e7ff;
+  --md-sys-color-on-secondary: #003642;
+  --md-sys-color-secondary-container: #00d2fd;
+  --md-sys-color-on-secondary-container: #005669;
+  --md-sys-color-secondary-fixed: #b4ebff;
+  --md-sys-color-secondary-fixed-dim: #3cd7ff;
+
+  --md-sys-color-tertiary: #1fee7d;
+  --md-sys-color-on-tertiary: #003918;
+  --md-sys-color-tertiary-container: #00cf6a;
+  --md-sys-color-on-tertiary-container: #005226;
+
+  --md-sys-color-error: #ffb4ab;
+  --md-sys-color-on-error: #690005;
+  --md-sys-color-error-container: #93000a;
+  --md-sys-color-on-error-container: #ffdad6;
+
+  /* ── MD3 Tonal Surface Hierarchy (Depth via Tone, Not Shadows) ───────────── */
+  --md-sys-color-background: #10131a;
+  --md-sys-color-on-background: #e1e2eb;
+  --md-sys-color-surface: #10131a;
+  --md-sys-color-surface-dim: #10131a;
+  --md-sys-color-surface-bright: #363940;
+  --md-sys-color-surface-container-lowest: #0b0e14;
+  --md-sys-color-surface-container-low: #191c22;
+  --md-sys-color-surface-container: #1d2026;
+  --md-sys-color-surface-container-high: #272a31;
+  --md-sys-color-surface-container-highest: #32353c;
+  --md-sys-color-on-surface: #e1e2eb;
+  --md-sys-color-on-surface-variant: #dac2ad;
+
+  --md-sys-color-outline: #a28d79;
+  --md-sys-color-outline-variant: #544433;
+  --md-sys-color-inverse-surface: #e1e2eb;
+  --md-sys-color-inverse-on-surface: #2d3037;
+  --md-sys-color-inverse-primary: #885200;
+
+  /* ── MD3 Typography Scale (Tabular Numerals + Vietnamese >= 1.38 LH) ─────── */
+  --md-sys-typescale-brand-font: 'Inter', system-ui, -apple-system, sans-serif;
+  --md-sys-typescale-mono-font: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --md-sys-typescale-title-large: 600 1.25rem/1.75rem var(--md-sys-typescale-brand-font);
+  --md-sys-typescale-title-medium: 600 0.875rem/1.25rem var(--md-sys-typescale-brand-font);
+  --md-sys-typescale-body-medium: 400 0.8125rem/1.1875rem var(--md-sys-typescale-brand-font);
+  --md-sys-typescale-label-medium: 600 0.75rem/1rem var(--md-sys-typescale-mono-font);
+  --md-sys-typescale-label-small: 500 0.6875rem/1rem var(--md-sys-typescale-mono-font);
+
+  /* ── MD3 Shape Tokens (8dp System + Zen V2.1 Crisp Operational Corners) ──── */
+  --md-sys-shape-corner-none: 0px;
+  --md-sys-shape-corner-extra-small: 4px;
+  --md-sys-shape-corner-small: 8px;
+  --md-sys-shape-corner-medium: 12px;
+  --md-sys-shape-corner-large: 16px;
+  --md-sys-shape-corner-full: 9999px;
+
+  /* ── MD3 Spacing (8dp Grid) & Productive Motion (<= 150ms) ───────────────── */
+  --md-sys-spacing-1: 4px;
+  --md-sys-spacing-2: 8px;
+  --md-sys-spacing-3: 12px;
+  --md-sys-spacing-4: 16px;
+  --md-sys-spacing-6: 24px;
+  --md-sys-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+  --md-sys-motion-duration-productive: 150ms;
+}

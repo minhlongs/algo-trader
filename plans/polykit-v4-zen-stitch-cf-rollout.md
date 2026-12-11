@@ -1,8 +1,8 @@
 # PolyKit v4 — Zen Design OS V2.1.0 + Google Stitch → Cloudflare Pages Rollout Plan
 
 > **Stitch Project:** `projects/1136017227565801179` (`PolyKit v4 — Bloomberg Terminal Zen V2.1`)
-> **Design System Asset:** `assets/3235548871028245564`
-> **Design DNA:** `dashboard/DESIGN.md` (Obsidian `#090C12` + Bloomberg Amber `#FF9E00` + `Inter` / `JetBrains Mono`)
+> **Design System Asset:** `assets/3235548871028245564` (**100% Material Design 3** Dark Fidelity, Seed `#FF9E00`)
+> **Design DNA & Tokens:** `dashboard/DESIGN.md` + `dashboard/src/styles/md3-terminal-tokens.css` (`--md-sys-color-*`, `--md-sys-typescale-*`, `--md-sys-shape-corner-*`, `Material Symbols Outlined`, 8dp grid)
 > **Contract Lock:** `dashboard/ROUTE_SCREEN_MAP.json` (validated via `~/.claude/zen-design-os/validators/zen-contract-validate`)
 > **Target CF Pages:** `algo-trader-dashboard` (`dashboard/wrangler.toml`, D1 `STATS_DB` = `algo-trader-prod`, KV `CACHE`)
 
@@ -28,6 +28,7 @@
 4. **Kiểm định trước deploy:**
    - `pnpm --dir dashboard build` + `pnpm --dir dashboard test`
    - `~/.claude/zen-design-os/validators/zen-contract-validate dashboard/ROUTE_SCREEN_MAP.json` → `PASS`
+   - Chạy **`/material-3 audit`** đạt `>= 90/100` (100% `--md-sys-*` tokens, zero hardcoded hex trong React components, đúng tonal pairing `on-*` trên container, `outline-variant` cho dividers).
    - Kiểm tra 5 Parity Gates (Structural, Visual, Functional, Authorization, Agent Semantic) + review độc lập.
 5. **Lệnh Deploy Cloudflare Pages (chỉ chạy khi anh duyệt public):**
    ```bash

@@ -1,39 +1,42 @@
-# Design System — PolyKit v4 / CashClaw Bloomberg Terminal (Zen Design OS V2.1.0)
+# Design System — PolyKit v4 / CashClaw (100% Material Design 3 + Zen Design OS V2.1.0)
 
-> Project ID: `polykit-v4` | Stitch Project: `projects/1136017227565801179`
-> Visual DNA Source: Localhost Bloomberg Quant Mentor Cockpit (`http://127.0.0.1:4190`)
-> Governance: Zen Design OS V2.1.0 (L0–L5) — High-Density Operational Terminal (`D2` / `D3` / `D4`)
+> **Project ID:** `polykit-v4` | **Stitch Project:** `projects/1136017227565801179`
+> **Design System Asset:** `assets/3235548871028245564` (100% Material Design 3 Dark Scheme, `FIDELITY` variant, seed `#FF9E00`)
+> **Governance:** 100% Material Design 3 (`--md-sys-*` tokens, tonal surfaces, `Material Symbols Outlined`, 8dp grid) + Zen Design OS V2.1.0 (`D2/D3/D4` operational density & productive motion `<= 150ms`)
 
-## 1. Color Tokens (Dark Obsidian + Bloomberg Amber — Zero Pure `#FFF` on `#000`)
-- `--bg-obsidian`: `#090C12` — primary canvas background (prevents halation)
-- `--bg-panel`: `#111621` — primary surface / table / panel container
-- `--bg-panel-elevated`: `#161C2A` — elevated inspector / pillar / hover surface
-- `--border-hairline`: `#222C3F` — 1px structural hairline dividers (never nested thick borders)
-- `--accent-amber`: `#FF9E00` — Bloomberg `<GO>` badge, primary section headers, active focus, warning/defensive posture
-- `--semantic-profit`: `#00E676` — positive PnL, positive CLV (`+bps`), active strategy arm, healthy status
-- `--semantic-loss`: `#FF3D57` — negative PnL, negative CLV, `AN_BINH` halt posture, P0/P1 exception, VETO glossary
-- `--semantic-cyan`: `#00D4FF` — live SSE pulse, OOS sample progress, next safe step, secondary technical accent
-- `--text-primary`: `#E6EDF7` — primary text (`>= 13.5:1` contrast on `#090C12`)
-- `--text-muted`: `#8B9BB4` — secondary labels, timestamps, headers (`>= 5.8:1` WCAG AA contrast on `#111621`)
+## 1. 100% Material Design 3 Color Roles (`--md-sys-color-*`)
+All components MUST consume `var(--md-sys-color-*)` tokens (never raw hex values) and strictly obey tonal pairings (`on-*` on container):
 
-## 2. Typography Roles
+| MD3 Role | Dark Token (`assets/3235548871028245564`) | Terminal Usage |
+|---|---|---|
+| `primary` / `on-primary` | `#ffc586` / `#482900` | High-emphasis accent text & active focus |
+| `primary-container` / `on-primary-container` | `#ff9e00` / `#663c00` | `[POLYKIT <GO>]` pill, active nav rail indicator, HARVEST badge |
+| `secondary` / `secondary-container` | `#a2e7ff` / `#00d2fd` | Live SSE pulse, OOS progress, MTM Est. cyan accent |
+| `tertiary` / `tertiary-container` | `#1fee7d` / `#00cf6a` | Profit PnL, positive CLV (`+bps`), PASS/SETTLED badges |
+| `error` / `error-container` | `#ffb4ab` / `#93000a` | Loss PnL, negative CLV, `QWEN_KILL`, P0/P1 VETO exceptions |
+| `surface` / `on-surface` | `#10131a` / `#e1e2eb` | Default canvas background & primary text (zero pure `#FFF` on `#000`) |
+| `surface-container-lowest` | `#0b0e14` | Top app bar, nav rail, chart canvas, sticky table headers |
+| `surface-container-low` | `#191c22` | Primary cards, KPI truth strip, table containers |
+| `surface-container` | `#1d2026` | Default elevated panel, hover row tint |
+| `surface-container-high` | `#272a31` | Active tab chip, selected inspector row |
+| `surface-container-highest` | `#32353c` | Highest tonal surface, badge fills |
+| `on-surface-variant` | `#dac2ad` | Lower-emphasis labels, timestamps, table column headers |
+| `outline` / `outline-variant` | `#a28d79` / `#544433` | `outline` for input borders; `outline-variant` for 1px hairline dividers |
+
+## 2. Typography Scale (`--md-sys-typescale-*`)
 - **Primary UI Sans:** `Inter` (`has_tnum=true`, `font-variant-numeric: tabular-nums`)
-- **Technical Mono:** `JetBrains Mono` (slashed zero, `tabular-nums`, set 1px smaller than adjacent sans)
-- **Page Title:** `20px/28px` SemiBold (600)
-- **Section / Table Title:** `12px/18px` Bold uppercase (`letter-spacing: 0.08em`, Amber `#FF9E00`)
-- **Compact Truth KPI:** `22px/28px` Bold `tabular-nums` (NEVER > 28px; zero oversized 48px vanity numbers)
-- **Table Cells (D2/D3):** `13px/18px` (`D3`, 32px row) or `14px/20px` (`D2`, 40px row); numbers right-aligned with fixed decimals (`+$5.01`, `+210bps`, `0.420`)
-- **Vietnamese Diacritic Safety:** `line-height >= 1.38` on all Vietnamese text (`ệ, ở, ữ, Ế` never clipped)
+- **Technical Mono (`label`):** `JetBrains Mono` (`tabular-nums slashed-zero` for IDs, prices, CLV bps, W3C trace IDs)
+- **Roles:** Title Large (`20px/28px`), Title Medium (`14–16px/22px`), Body Medium (`13–14px/20px`), Label Small/Medium (`10–12px/16px` mono)
+- **Vietnamese Diacritic Safety:** `line-height >= 1.38` on all Vietnamese text
 
-## 3. Density, Geometry & Motion
-- **Corner Radius:** `4px` (`ROUND_FOUR`) crisp institutional edges (NEVER 28–48px expressive pill cards)
-- **Shell Geometry:** Left compact nav rail (`56px` collapsed / `220px` expanded), Topbar (`44px` with `POLYKIT <GO>`, War Posture badge, `Cmd+K`, live SSE freshness), Primary data surface (`>= 65%` viewport), Right Contextual Inspector (`420–440px`)
-- **Motion:** Productive transitions `<= 150ms` ease; zero decorative animations, zero wavy loaders
-- **Data Truth & Provenance:** Always visually separate `SETTLED` (solid) vs `MTM / ESTIMATED` (dashed border + `Est.` badge); always combine Color + Text + Geometric Icon on status badges
+## 3. Shape, Elevation, Spacing & Motion (MD3 + Zen V2.1 Operational Override)
+- **Shape Tokens (`--md-sys-shape-corner-*`):** `extra-small` (`4dp` — operational cards/tables/buttons in D2/D3 terminal), `small` (`8dp` — inputs/menus), `medium` (`12dp` — dialogs), `full` (`9999px` — status dots/badges). Per Zen Design OS V2.1, operational dashboards avoid 28–48dp expressive pill cards inside data tables.
+- **Tonal Elevation:** Communicate depth via `surface-container-lowest` → `surface-container-highest` tonal steps (no drop shadows by default).
+- **8dp Spacing System:** All margins, padding, and gaps derive from `4dp/8dp` multiples (`8px`, `12px`, `16px`, `24px`).
+- **Icons:** 100% `Material Symbols Outlined` (`opsz 20`, `wght 400`, `FILL 1` on active rail item).
+- **Motion:** Productive transitions `<= 150ms` using MD3 Standard easing `cubic-bezier(0.2, 0, 0, 1)`.
 
-## 4. Strict Negative Constraints
-- NO landing-page hero bloat inside `/app/*` workspaces
-- NO pie/donut charts or radial gauges (use inline SVG sparklines, 2D CLV heatmap bars, bullet gauges only)
-- NO floating corner chatbot bubble covering data tables
-- NO `Approve All` bulk button for HIGH/CRITICAL risk actions
-- NO copying fonts/colors/shells from DuriOS, Sophia, or SaDecBloom
+## 4. Strict Governance Constraints
+- 100% Material Design 3 token architecture (zero MD2 `@material/mdc-*`, zero hardcoded colors in React components).
+- Separate `ACTUAL_CASH_SETTLED` (solid border) from `ESTIMATED / MTM` (dashed border + `Est.` chip).
+- NO pie/donut charts, NO floating chatbot bubble, NO `Approve All` bulk button for HIGH/CRITICAL risk actions.
