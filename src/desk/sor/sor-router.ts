@@ -67,7 +67,6 @@ export class SmartOrderRouter {
 
   public evaluateSplitting(request: RoutingRequest): SplittingDecision {
     const top5Depth = this.aggregator.getTopDepth(request.side, 5);
-    const books = this.aggregator.getBooks();
     const ladder = this.aggregator.buildUnifiedLadder(request.side);
     const refPrice = ladder.length > 0 ? ladder[0].price : 1.0;
     return this.splittingGate.evaluateOrder(request, top5Depth, refPrice);
