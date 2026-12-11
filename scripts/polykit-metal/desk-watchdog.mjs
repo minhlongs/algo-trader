@@ -1,0 +1,196 @@
+#!/usr/bin/env node
+/**
+ * desk-watchdog.mjs — Out-of-Process Institutional Self-Healing Watchdog (< 195 LOC).
+ *
+ * Monitors `:8091`/`:8090` backend, `qwen-poly`, and `qwen-code` every 30s.
+ * Respects `pause-all` / `pause-poly` / `pause-code`, enforces exponential backoff &
+ * 5-restarts/hour anti-thrash cap, writes atomic `data/watchdog-status.json`, and fires
+ * macOS Dead-Man's Switch alerts on `DEGRADED_HALT`. Strictly read-only on `paper-trades.db`.
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { DEFAULT_WATCHDOG_CONFIG, evaluateWatchdogTick, pruneRestartWindow } from './desk-watchdog-core.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function resolvePaths() {
+  let repoRoot = path.resolve(__dirname, '..', '..');
+  try {
+    const common = execFileSync('git', ['-C', __dirname, 'rev-parse', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    repoRoot = path.dirname(path.resolve(__dirname, common));
+  } catch { /* fallback */ }
+  const user = (() => { try { return (os.userInfo().username || 'op').replace(/[^a-zA-Z0-9._-]/g, '_'); } catch { return 'op'; } })();
+  const stateDir = path.join(os.tmpdir(), `polykit-metal-${user}`);
+  const codeStateDir = path.join(os.tmpdir(), `qwen-code-${user}`);
+  fs.mkdirSync(stateDir, { recursive: true });
+  return {
+    repoRoot, stateDir,
+    pidPath: path.join(stateDir, 'desk-watchdog.pid'),
+    logPath: path.join(stateDir, 'desk-watchdog.log'),
+    historyPath: path.join(stateDir, 'desk-watchdog-history.json'),
+    statusPath: path.join(repoRoot, 'data', 'watchdog-status.json'),
+    handoffPath: path.join(repoRoot, 'data', 'poly-next-input.json'),
+    pauseAllPath: path.join(stateDir, 'pause-all'),
+    pausePolyPath: path.join(stateDir, 'pause-poly'),
+    pauseCodePath: path.join(codeStateDir, 'pause-code'),
+    polyTrackerPath: path.join(stateDir, 'relay-poly.json'),
+    codeTrackerPath: path.join(codeStateDir, 'relay-core.json'),
+    polyScript: path.join(repoRoot, 'scripts', 'polykit-metal', 'polykit-metal.mjs'),
+    codeScript: path.join(repoRoot, 'scripts', 'core-auto', 'qwen-code.mjs'),
+  };
+}
+
+const readJsonSafe = (p, fb = {}) => { try { return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : fb; } catch { return fb; } };
+
+function writeJsonAtomic(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+function findPids(pattern) {
+  const res = spawnSync('pgrep', ['-f', pattern], { encoding: 'utf8', timeout: 5000 });
+  if (res.status !== 0 || !res.stdout) return [];
+  return res.stdout.trim().split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 1 && n !== process.pid);
+}
+
+function isWatchdogPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try { process.kill(pid, 0); } catch { return false; }
+  const res = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 3000 });
+  return res.status === 0 && /desk-watchdog\.mjs\s+daemon/.test(String(res.stdout || ''));
+}
+
+async function probeBackendHealth() {
+  try { return (await fetch('http://127.0.0.1:8091/health', { signal: AbortSignal.timeout(4000) })).ok; } catch { return false; }
+}
+
+function notifyDegradedHalt(message) {
+  if (process.platform !== 'darwin') return;
+  try {
+    const safe = String(message).replace(/[\r\n]+/g, ' ').slice(0, 180);
+    spawnSync('osascript', ['-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title "PolyKit v4 WATCHDOG HALT"', '-e', 'end run', safe], { timeout: 5000 });
+  } catch { /* non-fatal */ }
+}
+
+const logLine = (paths, msg) => { try { fs.appendFileSync(paths.logPath, `${new Date().toISOString()} ${msg}\n`, 'utf8'); } catch { /* ignore */ } };
+
+function terminateTree(pids) {
+  for (const pid of pids) {
+    try { spawnSync('pkill', ['-TERM', '-P', String(pid)], { timeout: 3000 }); } catch { /* ignore */ }
+    try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ }
+  }
+}
+
+async function runTick(paths, { executeRecovery = true, writeStatus = executeRecovery } = {}) {
+  const nowMs = Date.now();
+  const history = readJsonSafe(paths.historyPath, { backend: [], poly: [], code: [], lastAlertMs: 0 });
+  const pauseAll = fs.existsSync(paths.pauseAllPath);
+  const polyTracker = readJsonSafe(paths.polyTrackerPath, {});
+  const codeTracker = readJsonSafe(paths.codeTrackerPath, {});
+  const handoff = readJsonSafe(paths.handoffPath, {});
+
+  const backendAlive = await probeBackendHealth();
+  const polyPids = findPids('polykit-metal\\.mjs ui');
+  const codePids = findPids('qwen-code\\.mjs ui');
+  const polyUpdatedAtMs = Number(handoff.updatedAtMs || 0);
+  const polyStaleSec = polyUpdatedAtMs > 0 ? Math.max(0, Math.round((nowMs - polyUpdatedAtMs) / 1000)) : null;
+
+  const tick = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: backendAlive, paused: pauseAll },
+    poly: {
+      alive: polyPids.length > 0,
+      paused: pauseAll || fs.existsSync(paths.pausePolyPath),
+      staleSec: polyStaleSec,
+      hardwareEmergency: polyTracker.pausedReason === 'hardware-emergency-low-disk',
+    },
+    code: {
+      alive: codePids.length > 0,
+      paused: pauseAll || fs.existsSync(paths.pauseCodePath),
+      hardwareEmergency: codeTracker.pausedReason === 'hardware-emergency-low-disk',
+    },
+    restartHistory: history,
+    config: DEFAULT_WATCHDOG_CONFIG,
+  });
+
+  if (executeRecovery) {
+    const recover = (key, pids, scriptPath, args) => {
+      history[key] = [...pruneRestartWindow(history[key] || [], nowMs), nowMs];
+      terminateTree(pids);
+      logLine(paths, `[RECOVER] ${key}: ${tick.services[key].reason}`);
+      spawnSync(process.execPath, ['--no-warnings', scriptPath, ...args], { cwd: paths.repoRoot, stdio: 'ignore', timeout: 45_000 });
+    };
+
+    if (tick.services.backend.action === 'restart') recover('backend', [], paths.polyScript, ['start']);
+    else {
+      if (tick.services.poly.action === 'restart') recover('poly', polyPids, paths.polyScript, ['ui', '--open-terminal']);
+      if (tick.services.code.action === 'restart') recover('code', codePids, paths.codeScript, ['ui', '--open-terminal']);
+    }
+
+    if (tick.failClosedTriggered && nowMs - Number(history.lastAlertMs || 0) >= 900_000) {
+      history.lastAlertMs = nowMs;
+      const msg = tick.alerts.join(' | ') || 'Watchdog DEGRADED_HALT triggered';
+      logLine(paths, `[DEGRADED_HALT] ${msg}`);
+      notifyDegradedHalt(msg);
+    }
+    writeJsonAtomic(paths.historyPath, history);
+  }
+
+  if (writeStatus) writeJsonAtomic(paths.statusPath, { ...tick, watchdogPid: process.pid, polyPids, codePids });
+  return tick;
+}
+
+async function main() {
+  const sub = (process.argv[2] || 'status').toLowerCase();
+  const paths = resolvePaths();
+  const readPid = () => Number(fs.existsSync(paths.pidPath) ? fs.readFileSync(paths.pidPath, 'utf8').trim() : 0);
+
+  if (sub === 'once') { console.log(JSON.stringify(await runTick(paths, { executeRecovery: false, writeStatus: false }), null, 2)); return; }
+  if (sub === 'status') {
+    const pid = readPid(), running = isWatchdogPidAlive(pid);
+    const status = readJsonSafe(paths.statusPath, null) || (await runTick(paths, { executeRecovery: false, writeStatus: false }));
+    console.log(JSON.stringify({ daemonRunning: running, daemonPid: running ? pid : null, ...status }, null, 2));
+    return;
+  }
+  if (sub === 'stop') {
+    const pid = readPid();
+    if (isWatchdogPidAlive(pid)) { try { process.kill(pid, 'SIGTERM'); } catch { /* ignore */ } }
+    try { fs.unlinkSync(paths.pidPath); } catch { /* ignore */ }
+    console.log('[desk-watchdog] Stopped.');
+    return;
+  }
+  if (sub === 'start') {
+    const existing = readPid();
+    if (isWatchdogPidAlive(existing)) { console.log(`[desk-watchdog] Already running (PID ${existing}).`); return; }
+    const child = spawn(process.execPath, ['--no-warnings', __filename, 'daemon'], { cwd: paths.repoRoot, detached: true, stdio: 'ignore' });
+    child.unref();
+    console.log(`[desk-watchdog] Started daemon (PID ${child.pid || 'pending'}, poll=${DEFAULT_WATCHDOG_CONFIG.pollSec}s).`);
+    return;
+  }
+  if (sub === 'daemon') {
+    const existing = readPid();
+    if (existing !== process.pid && isWatchdogPidAlive(existing)) process.exit(0);
+    writeJsonAtomic(paths.pidPath, process.pid);
+    const cleanup = () => { try { if (readPid() === process.pid) fs.unlinkSync(paths.pidPath); } catch { /* ignore */ } process.exit(0); };
+    process.on('SIGTERM', cleanup);
+    process.on('SIGINT', cleanup);
+    logLine(paths, `[START] Watchdog daemon PID ${process.pid}`);
+    while (true) {
+      try { await runTick(paths, { executeRecovery: true, writeStatus: true }); } catch (e) { logLine(paths, `[ERR] ${e?.message || e}`); }
+      await new Promise((r) => setTimeout(r, DEFAULT_WATCHDOG_CONFIG.pollSec * 1000));
+    }
+  }
+  console.log('Usage: desk-watchdog.mjs <start|stop|status|once>');
+  process.exit(2);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main().catch((e) => { console.error(e?.message || e); process.exit(1); });
+}

@@ -46,6 +46,7 @@ export interface DeskCockpitSnapshot {
   mentorPillars: string[];
   glossary: Array<{ code: string; meaning: string }>;
   hyperforest: { available: boolean; cashBalanceUsd: number; openPositions: number; tradeHistoryCount: number };
+  watchdog?: { status: string; restartsLastHourTotal: number; failClosedTriggered: boolean; timestampIso: string };
 }
 
 const finiteOr = (v: unknown, fb: number): number => {
@@ -189,8 +190,27 @@ export function buildDeskCockpitSnapshot(opts: { dbPath?: string; hyperforestPat
       mentorPillars: formatCompactQuantMentorLines({ scorecard: card, openTrades: openRows, handoff }).slice(1),
       glossary: decodeSignalGlossaries(`${posture.mode} ${handoff.lastSummary || ''}`),
       hyperforest: hf,
+      watchdog: readWatchdogStatus(path.join(path.dirname(dbPath), 'watchdog-status.json')),
     };
   } finally {
     store.close();
+  }
+}
+
+function readWatchdogStatus(filePath: string): DeskCockpitSnapshot['watchdog'] {
+  try {
+    if (!fs.existsSync(filePath)) return undefined;
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+    const tsIso = String(raw.timestampIso || '');
+    const tsMs = Date.parse(tsIso);
+    const isStale = !Number.isFinite(tsMs) || Date.now() - tsMs > 120_000;
+    return {
+      status: isStale ? 'STALE' : String(raw.status || 'UNKNOWN'),
+      restartsLastHourTotal: finiteOr(raw.restartsLastHourTotal, 0),
+      failClosedTriggered: Boolean(raw.failClosedTriggered),
+      timestampIso: tsIso,
+    };
+  } catch {
+    return undefined;
   }
 }

@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import {
+  DEFAULT_WATCHDOG_CONFIG,
+  computeBackoffMs,
+  evaluateWatchdogTick,
+  pruneRestartWindow,
+} from '../../scripts/polykit-metal/desk-watchdog-core.mjs';
+import { classifyCoreWaveExit } from '../../scripts/core-auto/qwen-code.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+const SAFETY_GUARD_PATH = path.join(REPO_ROOT, 'scripts/core-auto/hooks/core-safety-guard.cjs');
+
+test('desk-watchdog-core returns HEALTHY when all services are alive and poly heartbeat is fresh', () => {
+  const nowMs = 1_800_000_000_000;
+  const tick = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: true },
+    poly: { alive: true, staleSec: 45 },
+    code: { alive: true },
+    restartHistory: {},
+  });
+  assert.equal(tick.status, 'HEALTHY');
+  assert.equal(tick.failClosedTriggered, false);
+  assert.equal(tick.services.poly.action, 'none');
+  assert.equal(tick.alerts.length, 0);
+});
+
+test('desk-watchdog-core triggers restart on dead process or zombie heartbeat stall >15m', () => {
+  const nowMs = 1_800_000_000_000;
+  const deadTick = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: true },
+    poly: { alive: false, staleSec: 120 },
+    code: { alive: true },
+  });
+  assert.equal(deadTick.status, 'RECOVERING');
+  assert.equal(deadTick.services.poly.action, 'restart');
+  assert.equal(deadTick.services.poly.reason, 'process-dead');
+
+  const zombieTick = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: true },
+    poly: { alive: true, staleSec: 950 },
+    code: { alive: true },
+  });
+  assert.equal(zombieTick.status, 'RECOVERING');
+  assert.equal(zombieTick.services.poly.action, 'restart');
+  assert.match(zombieTick.services.poly.reason, /heartbeat-zombie-stall/);
+
+  // Post-restart grace window: alive poly with staleSec=950 but restarted 60s ago MUST NOT re-kill itself!
+  const postRestartGrace = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: true },
+    poly: { alive: true, staleSec: 950 },
+    code: { alive: true },
+    restartHistory: { poly: [nowMs - 60_000] },
+  });
+  assert.equal(postRestartGrace.status, 'HEALTHY');
+  assert.equal(postRestartGrace.services.poly.action, 'none');
+});
+
+test('desk-watchdog-core enforces backoff cooldown, manual pause, 5/hr anti-thrash cap, and hardware halt', () => {
+  const nowMs = 1_800_000_000_000;
+  // Backoff cooldown: 1 restart 2s ago (backoff is 5s) -> wait-backoff
+  const backoffTick = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: true },
+    poly: { alive: false },
+    code: { alive: true },
+    restartHistory: { poly: [nowMs - 2000] },
+  });
+  assert.equal(backoffTick.services.poly.action, 'wait-backoff');
+  assert.equal(computeBackoffMs(1, DEFAULT_WATCHDOG_CONFIG.backoffSec), 5000);
+  assert.equal(computeBackoffMs(3, DEFAULT_WATCHDOG_CONFIG.backoffSec), 45000);
+
+  // Manual pause flag -> never restart
+  const pausedTick = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: true },
+    poly: { alive: false, paused: true },
+    code: { alive: false, paused: true },
+  });
+  assert.equal(pausedTick.services.poly.action, 'paused');
+  assert.equal(pausedTick.services.code.action, 'paused');
+  assert.equal(pausedTick.status, 'HEALTHY');
+
+  // 5 restarts within 1 hour -> DEGRADED_HALT + failClosedTriggered
+  const recent5 = [nowMs - 300_000, nowMs - 240_000, nowMs - 180_000, nowMs - 120_000, nowMs - 60_000];
+  const thrashTick = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: true },
+    poly: { alive: false },
+    code: { alive: true },
+    restartHistory: { poly: recent5 },
+  });
+  assert.equal(thrashTick.status, 'DEGRADED_HALT');
+  assert.equal(thrashTick.failClosedTriggered, true);
+  assert.equal(thrashTick.services.poly.action, 'halt');
+
+  // Old restarts (>1h ago) are pruned out of budget
+  assert.equal(pruneRestartWindow([nowMs - 4_000_000, nowMs - 60_000], nowMs).length, 1);
+
+  // Hardware emergency -> immediate DEGRADED_HALT
+  const hwTick = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: true },
+    poly: { alive: true, staleSec: 10, hardwareEmergency: true },
+    code: { alive: true },
+  });
+  assert.equal(hwTick.status, 'DEGRADED_HALT');
+  assert.equal(hwTick.failClosedTriggered, true);
+});
+
+test('qwen-code classifyCoreWaveExit self-heals transient stale-handoff up to 2x and core-safety-guard locks watchdog files', () => {
+  assert.deepEqual(
+    classifyCoreWaveExit({ pausedReason: 'max-stale-handoff-retries-exceeded', consecutiveRecoverableBreakers: 0 }),
+    { action: 'rotate-recover', nextConsecutive: 1 },
+  );
+  assert.deepEqual(
+    classifyCoreWaveExit({ pausedReason: 'max-chain-retries-exceeded', consecutiveRecoverableBreakers: 2 }),
+    { action: 'halt', nextConsecutive: 3 },
+  );
+  assert.equal(
+    classifyCoreWaveExit({ pausedReason: 'hardware-emergency-low-disk', consecutiveRecoverableBreakers: 0 }).action,
+    'halt',
+  );
+
+  for (const rel of ['scripts/polykit-metal/desk-watchdog.mjs', 'scripts/polykit-metal/desk-watchdog-core.mjs']) {
+    const res = spawnSync(process.execPath, [SAFETY_GUARD_PATH], {
+      input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: rel } }),
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 2, `Expected core-safety-guard to block Edit on ${rel}`);
+  }
+});
