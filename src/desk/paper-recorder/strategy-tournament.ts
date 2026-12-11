@@ -466,12 +466,35 @@ export async function runTournamentTick(
         signal: 'STOP_LOSS_WARNING',
         note: `Adverse move ${clvBps}bps — re-verify primary news or close-early`,
       });
-    } else if (mode === 'active') {
+    } else {
+      // PM-02 fix: relative drawdown stop-loss for low-price contracts where absolute CLV is insufficient
+      const drawdownPct = mtmPnl / t.size_usd;
+      if (drawdownPct <= -0.25) {
+        exitAlerts.push({
+          tradeId: t.id,
+          marketId: t.market_id,
+          strategy: t.strategy,
+          mode,
+          side: t.side,
+          entryPrice: t.entry_price,
+          liqPrice,
+          mtmPnl,
+          clvBps,
+          signal: 'STOP_LOSS_WARNING',
+          note: `Relative drawdown ${(drawdownPct * 100).toFixed(1)}% — capital protection stop-loss triggered (entry=${t.entry_price.toFixed(3)})`,
+        });
+      }
+    }
+
+    if (mode === 'active') {
       const heldHours = Math.max(0, (now - t.created_at) / 3_600_000);
       const isThemeCapped = Boolean(t.theme && saturatedThemes.has(t.theme.toLowerCase()));
+      // PM-02 fix: detect stale untagged legacy positions that lock capital indefinitely
+      const isUntagged = !t.theme || t.theme === 'untagged' || t.est_prob == null;
       if (
         (heldHours >= 12 && capturedRatio >= 0.55 && mtmPnl >= 3) ||
-        (heldHours >= 18 && Math.abs(clvBps) <= 100 && isThemeCapped)
+        (heldHours >= 18 && Math.abs(clvBps) <= 100 && isThemeCapped) ||
+        (heldHours >= 12 && isUntagged)
       ) {
         exitAlerts.push({
           tradeId: t.id,
@@ -484,7 +507,7 @@ export async function runTournamentTick(
           mtmPnl,
           clvBps,
           signal: 'CAPITAL_ROTATION',
-          note: `Held ${heldHours.toFixed(1)}h (clv=${clvBps}bps${isThemeCapped ? ', theme capped' : ''}) — consider close-early --reason capital-rotation if a higher-velocity setup is waiting`,
+          note: `Held ${heldHours.toFixed(1)}h (clv=${clvBps}bps${isThemeCapped ? ', theme capped' : ''}${isUntagged ? ', untagged legacy' : ''}) — consider close-early --reason capital-rotation if a higher-velocity setup is waiting`,
         });
       }
     }

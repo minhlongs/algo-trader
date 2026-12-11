@@ -316,4 +316,87 @@ describe('PolyKit v2 Evolutionary Multi-Strategy Bandit Tournament', () => {
 
     expect(report.exitAlerts.some((a) => a.signal === 'CAPITAL_ROTATION')).toBe(true);
   });
+
+  it('PM-02 replay: triggers relative drawdown stop-loss for low-price entry and stale untagged rotation', async () => {
+    ensureTournamentStrategies(store, t0);
+
+    // Ledger evidence: paper-1796932695290-9nih5 (entry=0.11, size=$50, mtm=$-13.95, theme=NULL, prob=NULL)
+    // 27.9% drawdown: -13.95 / 50 = -0.279, should trigger new STOP_LOSS_WARNING guard
+    store.record({
+      id: 'pm02-lowprice',
+      marketId: '0xpm02-low',
+      side: 'YES',
+      sizeUsd: 50,
+      entryPrice: 0.11,
+      strategy: 'barrier-vol-quant',
+      source: 'qwen',
+      confidence: 0.68,
+      estProb: undefined, // legacy untagged
+      theme: undefined,   // legacy untagged
+      mode: 'active',
+      createdAt: t0 - 15 * 3_600_000, // held 15h
+    });
+
+    // Second legacy position: entry=0.2, size=$50, mtm=$-12.77 (25.5% drawdown)
+    store.record({
+      id: 'pm02-untagged',
+      marketId: '0xpm02-untagged',
+      side: 'NO',
+      sizeUsd: 50,
+      entryPrice: 0.2,
+      strategy: 'catalyst-news-lag',
+      source: 'qwen',
+      confidence: 0.72,
+      estProb: undefined, // legacy untagged
+      theme: undefined,   // legacy untagged
+      mode: 'active',
+      createdAt: t0 - 18 * 3_600_000, // held 18h
+    });
+
+    const later = t0;
+    const clobMarketFetcher = async (cid: string) => makeClobMarket(cid);
+
+    // Low-price position: mid=0.08 (entry=0.11 -> CLV=-300 bps, but drawdown=-27.3%)
+    // Untagged position: mid=0.15 (entry=0.2 -> CLV=-500 bps, drawdown=-25%)
+    const clobBookFetcher = async (tokenId: string) => {
+      if (tokenId === '0xpm02-low-yes') {
+        return {
+          bids: [{ price: '0.075', size: '500' }],
+          asks: [{ price: '0.085', size: '500' }],
+        };
+      }
+      if (tokenId === '0xpm02-untagged-no') {
+        return {
+          bids: [{ price: '0.145', size: '500' }],
+          asks: [{ price: '0.155', size: '500' }],
+        };
+      }
+      return { bids: [{ price: '0.50', size: '100' }], asks: [{ price: '0.52', size: '100' }] };
+    };
+
+    const report = await runTournamentTick(store, {
+      now: later,
+      clobMarketFetcher,
+      clobBookFetcher,
+    });
+
+    // Verify MTM marks updated
+    expect(report.mtmMarked).toBe(2);
+
+    // PM-02 fix 1: relative drawdown stop-loss triggered for low-price entry
+    const drawdownAlert = report.exitAlerts.find(
+      (a) => a.tradeId === 'pm02-lowprice' && a.signal === 'STOP_LOSS_WARNING',
+    );
+    expect(drawdownAlert).toBeDefined();
+    expect(drawdownAlert!.note).toContain('Relative drawdown');
+    // Actual drawdown: entry=0.11, liq≈0.08 -> mtmPnl≈-16.36, drawdown=-32.7%
+    expect(drawdownAlert!.note).toMatch(/Relative drawdown -\d+\.\d+%/);
+
+    // PM-02 fix 2: stale untagged position rotation triggered
+    const rotationAlert = report.exitAlerts.find(
+      (a) => a.tradeId === 'pm02-untagged' && a.signal === 'CAPITAL_ROTATION',
+    );
+    expect(rotationAlert).toBeDefined();
+    expect(rotationAlert!.note).toContain('untagged legacy');
+  });
 });
