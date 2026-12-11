@@ -300,6 +300,43 @@ function queryActiveBrierAndAmbushes(db, cols, activeSql, nowMs) {
   return { brierScore, restingAmbushes };
 }
 
+function requireDevilReview(db, marketIds, nowMs = Date.now()) {
+  const uniq = [...new Set(Array.from(marketIds || []).filter(Boolean))];
+  if (uniq.length === 0) return null;
+  const hasTable = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'poly_devil_reviews'").get(),
+  );
+  if (!hasTable) {
+    return {
+      blocked: true,
+      code: 'P3_DEVIL_REVIEW_REQUIRED',
+      reason: `Run \`poly-ledger devil --market ${uniq[0]} --side <YES|NO>\` within 90m before placing active orders/ambushes.`,
+    };
+  }
+  const cutoff = nowMs - 90 * 60 * 1000;
+  const stmt = db.prepare(
+    "SELECT arm, verdict, reason FROM poly_devil_reviews WHERE market_id = ? AND COALESCE(is_probe, 0) = 0 AND created_at >= ? AND verdict != 'ERROR' ORDER BY created_at DESC LIMIT 1",
+  );
+  for (const mkt of uniq) {
+    const row = stmt.get(mkt, cutoff);
+    if (!row) {
+      return {
+        blocked: true,
+        code: 'P3_DEVIL_REVIEW_REQUIRED',
+        reason: `Run \`poly-ledger devil --market ${mkt} --side <YES|NO>\` within 90m before placing active orders/ambushes.`,
+      };
+    }
+    if (row.arm === 'subagent' && String(row.verdict || '').toUpperCase() === 'KILL') {
+      return {
+        blocked: true,
+        code: 'P3_DEVIL_KILL',
+        reason: `Isolated Devil Advocate returned KILL on ${mkt} (${row.reason || 'risk too high'}). Skip or test with --mode shadow.`,
+      };
+    }
+  }
+  return null;
+}
+
 function validateAddSegment(segment, opts, isAmbush = false) {
   const tokens = tokenizeShellArgs(segment);
   const flags = parseAddFlags(tokens);
@@ -570,7 +607,14 @@ function validateAddSegment(segment, opts, isAmbush = false) {
               reason: `--size $${size.toFixed(2)} exceeds ${posture.mode} posture stake cap $${posture.maxStake.toFixed(2)} (daily=$${dailyPnl.toFixed(2)}, buffer=$${posture.buffer.toFixed(2)}).`,
             };
           }
+          if (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1') {
+            const devilErr = requireDevilReview(db, [market], nowMs);
+            if (devilErr) return devilErr;
+          }
         }
+      } else if (mode === 'active' && (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1')) {
+        const devilErr = requireDevilReview(db, [market], opts.now ?? Date.now());
+        if (devilErr) return devilErr;
       }
     } finally {
       db.close();
@@ -590,6 +634,13 @@ function validateAddSegment(segment, opts, isAmbush = false) {
         blocked: true,
         code: 'P3_WAR_POSTURE_STAKE_CAP',
         reason: `--size $${size.toFixed(2)} exceeds ${defaultPosture.mode} posture stake cap $${defaultPosture.maxStake.toFixed(2)}.`,
+      };
+    }
+    if (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1') {
+      return {
+        blocked: true,
+        code: 'P3_DEVIL_REVIEW_REQUIRED',
+        reason: `Run \`poly-ledger devil --market ${market} --side <YES|NO>\` within 90m before placing active orders/ambushes.`,
       };
     }
   }
@@ -815,6 +866,13 @@ function validateBasketSegment(segment, opts) {
             reason: `Basket total $${totalUsd.toFixed(2)} exceeds ${posture.mode} stake cap $${posture.maxStake.toFixed(2)}.`,
           };
         }
+        if (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1') {
+          const devilErr = requireDevilReview(db, [...seenMarkets], nowMs);
+          if (devilErr) return devilErr;
+        }
+      } else if (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1') {
+        const devilErr = requireDevilReview(db, [...seenMarkets], opts.now ?? Date.now());
+        if (devilErr) return devilErr;
       }
     } finally {
       db.close();
@@ -834,6 +892,14 @@ function validateBasketSegment(segment, opts) {
         blocked: true,
         code: 'P3_WAR_POSTURE_STAKE_CAP',
         reason: `Basket total $${totalUsd.toFixed(2)} exceeds ${defaultPosture.mode} stake cap $${defaultPosture.maxStake.toFixed(2)}.`,
+      };
+    }
+    if (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1') {
+      const basketMarkets = [...seenMarkets];
+      return {
+        blocked: true,
+        code: 'P3_DEVIL_REVIEW_REQUIRED',
+        reason: `Run \`poly-ledger devil --market ${basketMarkets[0]} --side <YES|NO>\` within 90m before placing active baskets.`,
       };
     }
   }
@@ -1004,6 +1070,7 @@ if (require.main === module) {
 } else {
   module.exports = {
     evaluateToolCall,
+    requireDevilReview,
     computeDynamicPostureLimits,
     queryActiveBrierAndAmbushes,
     tokenizeShellArgs,

@@ -537,7 +537,7 @@ Execute one closed-loop PolyKit v4 Sun Tzu cycle on this single hot Metal KV slo
    \`\`\`
 4. **1-SLOT SUN TZU WAR-ROOM (when >= 1 actionable candidate survives Terrain/Decoy filter)**:
    - \`[LAWYER]\`: Audit UMA oracle source, 1m wick traps, ET/UTC cutoffs, NegRisk rules -> \`SAFE | CAUTION | AVOID\`.
-   - \`[DEVIL]\`: Run at most 1 disconfirming \`poly-ledger news "<3-5 words>" --limit 5\`; penalize opposing \`OBI4c\`/\`Tape\` -> conservative \`pYes\`.
+   - \`[DEVIL]\`: For active candidates run \`poly-ledger devil --market <id> --side <YES|NO> --prob <pYes> --size <usd> --query "<3-5 words>"\`. If \`arm=subagent\` & \`KILL\`, skip; if \`CAUTION\`, adopt \`adjPYes\`. If \`arm=inline\`, run <=1 \`poly-ledger news "<3-5 words>" --limit 5\` and penalize opposing \`OBI4c\`/\`Tape\`.
    - \`[EXECUTOR]\`: Obey \`Chiến Thế\` \`minEdge\` & \`maxStake\`:
      * Thin book (\`ÁI_ĐỊA\`) or \`<3/5\` spies -> \`poly-ledger ambush ...\` (0%-fee resting Maker bid below \`bestAsk\`).
      * Coupled 2-leg NegRisk event -> \`poly-ledger add-basket ...\` (\`CHINH\` + \`KY\` within \`maxStake\`).
@@ -656,6 +656,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
       POLYKIT_REPO_ROOT: cfg.repoRoot,
       POLYKIT_STATE_DIR: cfg.stateDir,
       POLYKIT_CYCLE_PACKET: packetPath,
+      POLYKIT_DEVIL_AB: '1',
       PAPER_TRADES_DB: dbPath,
       POLY_HANDOFF_PATH: handoffPath,
       CLAUDE_CODE_MAX_THINKING_TOKENS: '512',

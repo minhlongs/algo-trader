@@ -24,6 +24,7 @@ import {
   inspectMarketLive,
 } from '../paper-recorder/poly-desk-inspector';
 import { runWesternAlphaScan } from '../paper-recorder/poly-western-alpha';
+import { registerPolyDevilCommands } from './poly-devil-commands';
 import {
   closeTradeEarlyLive,
   evaluateStrategyTournament,
@@ -1759,4 +1760,6 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         store.close();
       }
     });
+
+  registerPolyDevilCommands(ledgerCmd);
 }

@@ -187,7 +187,10 @@ describe('polykit-metal portable Apple Silicon package', () => {
     expect(settings.hooks.SessionStart?.[0]?.hooks?.[0]?.command).toContain('poly-session-brief.cjs');
     expect(JSON.stringify(settings.hooks.PreToolUse)).toContain('poly-context-firewall.cjs');
     expect(settings.env.POLYKIT_CYCLE_PACKET).toBe(cfg.cyclePacketPath);
+    expect(settings.env.POLYKIT_DEVIL_AB).toBe('1');
     expect(settings.env.ANTHROPIC_AUTH_TOKEN).toBe(tok);
+    const polyLiveMd = fs.readFileSync(path.join(cfg.deskWorkspace, '.claude', 'commands', 'poly-live.md'), 'utf8');
+    expect(polyLiveMd).toContain('poly-ledger devil');
     expect(settings.env.NO_PROXY).toContain('127.0.0.1');
     expect(settings.env.no_proxy).toContain('localhost');
     expect(settings.env.CLAUDE_CODE_MAX_THINKING_TOKENS).toBe('512');

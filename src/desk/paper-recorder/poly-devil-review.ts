@@ -1,0 +1,198 @@
+import * as crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { fetchCleanNewsDigest, inspectMarketLive, type MarketInspectionReport } from './poly-desk-inspector';
+import { SqlitePaperStore } from './sqlite-paper-store';
+
+export type DevilArm = 'subagent' | 'inline';
+export type DevilVerdict = 'PROCEED' | 'CAUTION' | 'KILL' | 'ERROR';
+
+export interface DevilReviewRow {
+  id: string;
+  market_id: string;
+  question: string;
+  side: 'YES' | 'NO';
+  arm: DevilArm;
+  verdict: DevilVerdict;
+  adj_p_yes: number | null;
+  reason: string;
+  is_probe: number;
+  latency_ms: number;
+  created_at: number;
+}
+
+export interface RunDevilReviewOpts {
+  dbPath?: string;
+  marketId: string;
+  side: 'YES' | 'NO';
+  priorProbYes?: number;
+  sizeUsd?: number;
+  query?: string;
+  isProbe?: boolean;
+  forceArm?: DevilArm;
+  baseUrl?: string;
+  apiToken?: string;
+  model?: string;
+  timeoutMs?: number;
+  nowMs?: number;
+  fetchImpl?: typeof fetch;
+  inspectFn?: typeof inspectMarketLive;
+  newsFn?: typeof fetchCleanNewsDigest;
+}
+
+export interface RunDevilReviewResult { row: DevilReviewRow; evidenceChars: number; }
+
+export const DEVIL_SYSTEM_PROMPT =
+  'Adversarial Polymarket Devil Advocate (isolated context). Challenge the YES/NO thesis using ONLY the supplied live orderbook, tape, UMA, and news facts. Flag resolving traps, opposing OBI/tape, thin liquidity, or contradictory news. Reply with ONE JSON object ONLY: {"verdict":"PROCEED"|"CAUTION"|"KILL","adjPYes":<0.01..0.99>,"reason":"<=140 chars"}.';
+
+export function ensureDevilTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS poly_devil_reviews (
+      id TEXT PRIMARY KEY, market_id TEXT NOT NULL, question TEXT NOT NULL, side TEXT NOT NULL,
+      arm TEXT NOT NULL, verdict TEXT NOT NULL, adj_p_yes REAL, reason TEXT NOT NULL,
+      is_probe INTEGER NOT NULL DEFAULT 0, latency_ms INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_poly_devil_market_created ON poly_devil_reviews(market_id, created_at);
+  `);
+}
+
+export function assignDevilArm(marketId: string, _nowMs = Date.now()): DevilArm {
+  const digest = crypto.createHash('sha256').update(marketId.trim().toLowerCase()).digest();
+  return (digest[0] & 1) === 0 ? 'subagent' : 'inline';
+}
+
+function clampProb(value: number): number {
+  return Number.isFinite(value) ? Math.min(0.99, Math.max(0.01, Math.round(value * 10000) / 10000)) : 0.5;
+}
+
+export function buildDevilEvidence(
+  report: MarketInspectionReport,
+  news: Array<{ title: string; source: string }>,
+  side: 'YES' | 'NO',
+  priorProbYes: number,
+): string {
+  const fmt = (n: number | null | undefined, d = 4) => (n !== null && n !== undefined ? n.toFixed(d) : 'na');
+  const flags = report.uma.flags.map((f) => f.code).slice(0, 4).join(',') || 'none';
+  const tape = report.tape
+    ? `${report.tape.dominantSide} imb=${report.tape.tapeImbalance.toFixed(2)} age=${report.tape.lastTradeAgeSec ?? 'na'}s`
+    : 'none';
+  const headlines =
+    news.length > 0
+      ? news.slice(0, 4).map((n, i) => `${i + 1}. [${n.source.slice(0, 24)}] ${n.title.replace(/\s+/g, ' ').slice(0, 120)}`).join('\n')
+      : 'none';
+  return [
+    `Market: ${report.conditionId} | hrs=${report.hoursToExpiry ?? 'na'}`,
+    `Question: ${report.question.replace(/\s+/g, ' ').trim().slice(0, 180)}`,
+    `Proposed: ${side} | priorPYes=${clampProb(priorProbYes).toFixed(4)} | size=$${report.targetSizeUsd.toFixed(2)}`,
+    `YES: ask=${fmt(report.yes.bestAsk)} vwap=${fmt(report.yes.vwapPrice)} d4c=$${report.yes.depthWithin4cUsd.toFixed(0)} obi=${fmt(report.yes.obi4c, 2)} micro=${fmt(report.yes.microLeadBps, 0)}bps`,
+    `NO : ask=${fmt(report.no.bestAsk)} vwap=${fmt(report.no.vwapPrice)} d4c=$${report.no.depthWithin4cUsd.toFixed(0)} obi=${fmt(report.no.obi4c, 2)} micro=${fmt(report.no.microLeadBps, 0)}bps`,
+    `UMA: ${report.uma.riskLevel} flags=${flags} | Tape: ${tape}`,
+    `News:\n${headlines}`,
+  ].join('\n').slice(0, 2000);
+}
+
+export function parseDevilVerdict(raw: string, fallbackPYes: number): { verdict: DevilVerdict; adjPYes: number; reason: string } {
+  const cleanP = clampProb(fallbackPYes);
+  const fenced = raw.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/i);
+  const candidates = fenced ? [fenced[1]] : (raw.match(/\{[^{}]*\}/g) ?? raw.match(/\{[\s\S]*?\}/g) ?? []);
+  if (candidates.length === 0) return { verdict: 'ERROR', adjPYes: cleanP, reason: 'unparseable-devil-response' };
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    try {
+      const parsed = JSON.parse(candidates[i]) as Record<string, unknown>;
+      const v = typeof parsed.verdict === 'string' ? parsed.verdict.toUpperCase().trim() : '';
+      if (v !== 'PROCEED' && v !== 'CAUTION' && v !== 'KILL') continue;
+      const validRaw =
+        parsed.adjPYes !== null && parsed.adjPYes !== '' && typeof parsed.adjPYes !== 'boolean';
+      const rawProb = validRaw ? (typeof parsed.adjPYes === 'number' ? parsed.adjPYes : Number(parsed.adjPYes)) : NaN;
+      const reason = (typeof parsed.reason === 'string' ? parsed.reason : 'no-reason').replace(/\s+/g, ' ').trim().slice(0, 220);
+      return { verdict: v, adjPYes: Number.isFinite(rawProb) ? clampProb(rawProb) : cleanP, reason: reason || 'no-reason' };
+    } catch {
+      // Try earlier JSON candidate
+    }
+  }
+  return { verdict: 'ERROR', adjPYes: cleanP, reason: 'invalid-or-unparseable-devil-verdict' };
+}
+
+async function callIsolatedDevilModel(
+  evidence: string,
+  priorPYes: number,
+  opts: RunDevilReviewOpts,
+): Promise<{ verdict: DevilVerdict; adjPYes: number; reason: string }> {
+  const baseUrl = (opts.baseUrl || process.env.POLYKIT_DEVIL_BASE_URL || process.env.ANTHROPIC_BASE_URL || 'http://127.0.0.1:8091').replace(/\/+$/, '');
+  const token = opts.apiToken || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_API_KEY || '';
+  const model = opts.model || process.env.ANTHROPIC_MODEL || 'Qwen4-35B-A3B';
+  const headers: Record<string, string> = token
+    ? { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': token, authorization: `Bearer ${token}` }
+    : { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' };
+  try {
+    const resp = await (opts.fetchImpl ?? fetch)(`${baseUrl}/v1/messages`, {
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 60_000),
+      body: JSON.stringify({
+        model,
+        max_tokens: 700,
+        thinking: { type: 'enabled', budget_tokens: 256 },
+        system: DEVIL_SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: evidence }],
+      }),
+    });
+    if (!resp.ok) return { verdict: 'ERROR', adjPYes: clampProb(priorPYes), reason: `http-${resp.status}` };
+    const payload = (await resp.json()) as { content?: Array<{ type?: string; text?: string }> };
+    const text = (payload.content ?? []).filter((b) => b.type === 'text' && typeof b.text === 'string').map((b) => b.text ?? '').join('\n');
+    return parseDevilVerdict(text, priorPYes);
+  } catch (err) {
+    return { verdict: 'ERROR', adjPYes: clampProb(priorPYes), reason: `fetch-err:${(err instanceof Error ? err.message : String(err)).slice(0, 120)}` };
+  }
+}
+
+export async function runDevilReview(opts: RunDevilReviewOpts): Promise<RunDevilReviewResult> {
+  const nowMs = opts.nowMs ?? Date.now();
+  const arm = opts.forceArm ?? assignDevilArm(opts.marketId, nowMs);
+  const report = await (opts.inspectFn ?? inspectMarketLive)(opts.marketId, { sizeUsd: opts.sizeUsd ?? 25, includeTape: true });
+  const priorPYes = clampProb(opts.priorProbYes ?? report.yes.microPrice ?? report.yes.vwapPrice ?? report.yes.bestAsk ?? 0.5);
+  const query = opts.query?.trim() || report.question.split(/\s+/).filter(Boolean).slice(0, 4).join(' ');
+  const news = query ? await (opts.newsFn ?? fetchCleanNewsDigest)(query, { maxItems: 4 }) : [];
+  const evidence = buildDevilEvidence(report, news, opts.side, priorPYes);
+
+  const t0 = Date.now();
+  let out: { verdict: DevilVerdict; adjPYes: number; reason: string } = {
+    verdict: 'PROCEED',
+    adjPYes: priorPYes,
+    reason: 'inline-arm: delegated to primary /poly-live [DEVIL]',
+  };
+  let latencyMs = 0;
+  if (arm === 'subagent') {
+    out = await callIsolatedDevilModel(evidence, priorPYes, opts);
+    latencyMs = Math.max(1, Date.now() - t0);
+  }
+
+  const row: DevilReviewRow = {
+    id: `devil-${nowMs}-${crypto.randomBytes(3).toString('hex')}`,
+    market_id: opts.marketId,
+    question: report.question.slice(0, 240),
+    side: opts.side,
+    arm,
+    verdict: out.verdict,
+    adj_p_yes: out.adjPYes,
+    reason: out.reason,
+    is_probe: opts.isProbe ? 1 : 0,
+    latency_ms: latencyMs,
+    created_at: nowMs,
+  };
+
+  const store = new SqlitePaperStore(opts.dbPath);
+  const resolvedDbPath = store.dbPath;
+  store.close();
+  const db = new DatabaseSync(resolvedDbPath);
+  try {
+    db.exec('PRAGMA busy_timeout = 3000;');
+    ensureDevilTable(db);
+    db.prepare(
+      `INSERT INTO poly_devil_reviews (id, market_id, question, side, arm, verdict, adj_p_yes, reason, is_probe, latency_ms, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(row.id, row.market_id, row.question, row.side, row.arm, row.verdict, row.adj_p_yes, row.reason, row.is_probe, row.latency_ms, row.created_at);
+  } finally {
+    db.close();
+  }
+  return { row, evidenceChars: evidence.length };
+}
