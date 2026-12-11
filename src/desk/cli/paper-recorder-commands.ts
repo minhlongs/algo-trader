@@ -66,6 +66,10 @@ import {
   type ShadowProbeCandidate,
 } from '../paper-recorder/poly-harvest-and-shadow-weapons';
 import {
+  formatCompactQuantMentorLines,
+  formatDetailedQuantMentorReport,
+} from '../paper-recorder/poly-quant-mentor-explainer';
+import {
   currentPostureForStore,
   listMakerAmbushes,
   placeMakerAmbush,
@@ -794,16 +798,82 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             );
           }
         }
-        const harvestTargets = evaluateHarvestCandidates(store.list({ status: 'open' }));
+        const openRows = store.list({ status: 'open' });
+        const harvestTargets = evaluateHarvestCandidates(openRows);
         for (const h of harvestTargets.slice(0, 4)) {
           lines.push(
             `Harvest  : [HARVEST_NOW] ${h.tradeId} ${h.side} mtm=+$${h.mtmPnlUsd.toFixed(2)} (${h.reason}) -> ${h.suggestedCmd}`,
           );
         }
+        const mentorHandoff = readPolySessionHandoff();
+        lines.push(
+          '',
+          ...formatCompactQuantMentorLines({
+            scorecard: card,
+            openTrades: openRows,
+            handoff: mentorHandoff,
+          }),
+        );
         process.stdout.write(lines.join('\n') + '\n');
       } finally {
         store.close();
       }
+    });
+
+  // ── paper-ledger mentor (live Vietnamese Quant Mentor companion) ───────────
+
+  ledgerCmd
+    .command('mentor')
+    .description('Display real-time Vietnamese Quant Mentor explanations across the 5 Quant Pillars (read-only)')
+    .option('--watch', 'Auto-refresh live Quant Mentor view in terminal')
+    .option('--interval <sec>', 'Refresh interval in seconds when using --watch (min 3)', '15')
+    .option('--json', 'Machine-readable JSON output')
+    .action(async (opts: { watch?: boolean; interval?: string; json?: boolean }) => {
+      const renderOnce = (): void => {
+        const store = openStore();
+        try {
+          const card = store.scorecard(Date.now(), 2);
+          const openRows = store.list({ status: 'open' });
+          const handoff = readPolySessionHandoff();
+          if (opts.json) {
+            process.stdout.write(
+              JSON.stringify(
+                {
+                  dbPath: store.dbPath,
+                  scorecard: card,
+                  handoff,
+                  compactLines: formatCompactQuantMentorLines({ scorecard: card, openTrades: openRows, handoff }),
+                },
+                null,
+                2,
+              ) + '\n',
+            );
+            return;
+          }
+          if (opts.watch) process.stdout.write('\x1Bc');
+          process.stdout.write(
+            formatDetailedQuantMentorReport({ scorecard: card, openTrades: openRows, handoff }),
+          );
+        } finally {
+          store.close();
+        }
+      };
+
+      renderOnce();
+      if (!opts.watch || opts.json) return;
+
+      const sec = Math.max(3, Number.isFinite(Number(opts.interval)) ? Math.round(Number(opts.interval)) : 15);
+      await new Promise<void>((resolve) => {
+        const timer = setInterval(renderOnce, sec * 1000);
+        const stop = (): void => {
+          clearInterval(timer);
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+          resolve();
+        };
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+      });
     });
 
   // ── paper-ledger tournament-tick (MTM/CLV + Bandit fast pruning) ────────────
