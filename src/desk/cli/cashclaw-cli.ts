@@ -12,6 +12,7 @@
  *   npx cashclaw trade status             — check live trading state
  *   npx cashclaw backtest                 — run backtest on paper trading history
  *   npx cashclaw backtest --format=json   — backtest results as JSON
+ *   npx cashclaw compliance-check         — VN Decree 284/2026 & #POLY-G10.5 handover check
  *   npx cashclaw doctor                   — environment health checks (5 checks)
  */
 
@@ -21,6 +22,7 @@ import { registerPaperAndBacktestCommands } from './cashclaw-cli-paper';
 import { registerTradeCommands } from './cashclaw-trade-commands';
 import { registerAlphaCommands } from './alpha-commands';
 import { registerPaperLedgerCommands } from './paper-recorder-commands';
+import { registerComplianceHandoverCommands } from './compliance-handover-commands';
 import { wrapCliAction } from './cli-diagnostics';
 
 export function createCashclawProgram(): Command {
@@ -46,6 +48,8 @@ export function createCashclawProgram(): Command {
     .command('paper-ledger')
     .description('PolyKit v3 evolutionary paper-trade ledger, live CLOB inspector, and WS desk');
   registerPaperLedgerCommands(paperLedgerCmd);
+
+  registerComplianceHandoverCommands(program);
 
   program
     .command('doctor')
