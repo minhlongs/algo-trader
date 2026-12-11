@@ -72,7 +72,7 @@ export async function handleDemoTrade(opts: DemoTradeOptions): Promise<void> {
   resetPaperExecutor();
 }
 
-function printResult(result: ExecutionResult, startAccount: PaperAccount): void {
+function printResult(result: ExecutionResult, _startAccount: PaperAccount): void {
   if (!result.success) {
     logger.info(`Result: ${result.message ?? 'Order not filled (simulated market conditions)'}`);
     logger.info(`  Allowed: no`);

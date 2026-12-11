@@ -5,7 +5,6 @@ export class BouchaudEngine {
   public static calculate(params: BouchaudParams): BouchaudResult {
     const { orderSigns, decayExponentBeta: beta, memoryExponentGamma: gamma } = params;
     const gamma0 = params.propagatorScale ?? 1.0;
-    const s0 = params.initialPrice ?? 100.0;
 
     if (beta <= 0.0 || gamma <= 0.0 || gamma >= 1.0) {
       throw new Error('beta must be > 0 and gamma must be in (0, 1)');
