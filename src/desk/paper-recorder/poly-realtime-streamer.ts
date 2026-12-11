@@ -136,6 +136,73 @@ export type EntryOutcome =
     }
   | { entered: false; reason: string };
 
+/**
+ * PM-03 guard: hard stake cap for short-horizon (<24h) barrier entries.
+ * Zero-drift Brownian `sigma1m` first-passage math overestimates OTM barrier
+ * touch probability under <24h horizons because it ignores fat-tail jump risk
+ * (the `2l96a` ETH $1500/15.7h trade sized $41.41 -> -$24.60). Cap short-horizon
+ * stakes at $20 so a single jump cannot breach the daily drawdown halt.
+ */
+export const SHORT_HORIZON_BARRIER_MAX_USD = 20;
+
+/** Horizon (hours) below which a barrier entry is treated as jump-risk dominated. */
+export const SHORT_HORIZON_BARRIER_HOURS = 24;
+
+/**
+ * Fat-tail edge haircut applied to short-horizon barrier candidates.
+ * `computeCryptoBarrierProbYes` assumes continuous zero-drift Brownian motion;
+ * real crypto exhibits jump risk that inflates the true touch probability of
+ * OTM barriers. Shrink the modelled edge by this fraction before sizing so the
+ * Kelly stake reflects residual (post-jump) edge rather than raw model edge.
+ */
+export const SHORT_HORIZON_BARRIER_EDGE_HAIRCUT = 0.5;
+
+/**
+ * Resolve remaining hours-to-expiry for an entry candidate from `endDateIso`.
+ * Returns null when the date is missing/unparseable (guard stays inactive).
+ */
+export function candidateHoursLeft(endDateIso: string | null, now: number): number | null {
+  if (!endDateIso) return null;
+  const endMs = Date.parse(endDateIso);
+  if (!Number.isFinite(endMs)) return null;
+  return (endMs - now) / 3_600_000;
+}
+
+/**
+ * PM-03 short-horizon barrier guard inputs, resolved once per entry.
+ * `hoursLeft` null => guard inactive (no expiry metadata).
+ */
+export interface ShortHorizonBarrierGuard {
+  isShortHorizon: boolean;
+  hoursLeft: number | null;
+  /** Post-haircut edge used for sizing/gating (raw edge * (1 - haircut)). */
+  edgeMultiplier: number;
+  /** Hard stake cap in USD (SHORT_HORIZON_BARRIER_MAX_USD when short-horizon). */
+  maxStakeUsd: number;
+}
+
+/**
+ * Resolve the PM-03 short-horizon barrier guard for a candidate.
+ * A candidate is short-horizon when its strategy arm is `barrier-vol-quant`
+ * (or trigger source `ws-barrier-quant`) AND `hoursLeft < 24`.
+ */
+export function resolveShortHorizonBarrierGuard(
+  candidate: EntryCandidate,
+  now: number,
+): ShortHorizonBarrierGuard {
+  const isBarrier =
+    candidate.strategyArm.trim().toLowerCase() === 'barrier-vol-quant' ||
+    candidate.triggerSource === 'ws-barrier-quant';
+  const hoursLeft = candidateHoursLeft(candidate.endDateIso, now);
+  const isShortHorizon = isBarrier && hoursLeft !== null && hoursLeft < SHORT_HORIZON_BARRIER_HOURS;
+  return {
+    isShortHorizon,
+    hoursLeft,
+    edgeMultiplier: isShortHorizon ? 1 - SHORT_HORIZON_BARRIER_EDGE_HAIRCUT : 1,
+    maxStakeUsd: isShortHorizon ? SHORT_HORIZON_BARRIER_MAX_USD : Number.POSITIVE_INFINITY,
+  };
+}
+
 interface TrackedMarket {
   conditionId: string;
   question: string;
@@ -715,6 +782,12 @@ export async function attemptLiveOrderbookEntry(
     hasSubjective ? 0.09 : baseMinEdge,
   );
 
+  // PM-03 guard: short-horizon (<24h) barrier entries carry fat-tail jump risk that the
+  // zero-drift Brownian model ignores. Haircut the modelled edge before sizing/gating and
+  // cap the stake at SHORT_HORIZON_BARRIER_MAX_USD so one jump cannot breach the daily halt.
+  const shGuard = resolveShortHorizonBarrierGuard(candidate, now);
+  const hairCutEdge = (rawEdge: number): number => rawEdge * shGuard.edgeMultiplier;
+
   const chosenBook = side === 'YES' ? yesBook : noBook;
   const prelimSummary = side === 'YES' ? yPrelim : nPrelim;
   const pWin = side === 'YES' ? candidate.pYes : 1 - candidate.pYes;
@@ -726,7 +799,15 @@ export async function attemptLiveOrderbookEntry(
   if (mode === 'active') {
     const fullKelly = (pWin - prelimSummary.effectiveCostWithFee) / (1 - prelimSummary.effectiveCostWithFee);
     if (!(fullKelly > 0)) return { entered: false, reason: 'non-positive Kelly' };
-    targetUsd = clamp(minTradeUsd, maxTradeUsd, round2(bankroll * 0.25 * banditMult * fullKelly));
+    // PM-03: size on the post-haircut Kelly for short-horizon barrier entries and
+    // hard-cap the stake at SHORT_HORIZON_BARRIER_MAX_USD.
+    const effectiveKelly = shGuard.isShortHorizon ? fullKelly * shGuard.edgeMultiplier : fullKelly;
+    const rawTarget = bankroll * 0.25 * banditMult * effectiveKelly;
+    targetUsd = clamp(
+      minTradeUsd,
+      Math.min(maxTradeUsd, shGuard.maxStakeUsd),
+      round2(rawTarget),
+    );
   }
 
   let finalVwap = computeOrderbookVwap(chosenBook?.asks ?? [], targetUsd, {
@@ -762,6 +843,17 @@ export async function attemptLiveOrderbookEntry(
     return {
       entered: false,
       reason: `netEdge ${(netEdge * 100).toFixed(2)}% < ${(requiredEdge * 100).toFixed(2)}%`,
+    };
+  }
+
+  // PM-03 guard: after the haircut, a short-horizon barrier entry must still clear the
+  // arm edge floor on residual (post-jump) edge — otherwise the model edge was almost
+  // entirely jump-risk premium, not alpha.
+  const hairCutNetEdge = hairCutEdge(netEdge);
+  if (shGuard.isShortHorizon && hairCutNetEdge < requiredEdge - 1e-6) {
+    return {
+      entered: false,
+      reason: `short-horizon barrier hairCutEdge ${(hairCutNetEdge * 100).toFixed(2)}% < ${(requiredEdge * 100).toFixed(2)}% (${shGuard.hoursLeft?.toFixed(1)}h left, jump risk)`,
     };
   }
 

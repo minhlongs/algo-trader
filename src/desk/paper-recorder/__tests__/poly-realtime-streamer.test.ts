@@ -7,12 +7,17 @@ import {
   armMarketFairValue,
   attemptLiveOrderbookEntry,
   computeCryptoBarrierProbYes,
+  candidateHoursLeft,
   MAX_PLAUSIBLE_RAW_EDGE,
   parseCryptoBarrierSpec,
   parseWsPayload,
   PolyRealtimeStreamer,
   readPolySessionHandoff,
+  resolveShortHorizonBarrierGuard,
   runRealtimeWatchSensor,
+  SHORT_HORIZON_BARRIER_EDGE_HAIRCUT,
+  SHORT_HORIZON_BARRIER_HOURS,
+  SHORT_HORIZON_BARRIER_MAX_USD,
   validateThesisSideConsistency,
   writePolySessionHandoff,
   type BatchBooksFetcher,
@@ -640,6 +645,126 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(rawEdge44hzt).toBeGreaterThan(MAX_PLAUSIBLE_RAW_EDGE);
     // Clean edge: pWin=0.62, entryPrice=0.50 → rawEdge=0.12 < 0.35
     expect(0.62 - 0.50).toBeLessThan(MAX_PLAUSIBLE_RAW_EDGE);
+  });
+
+  it('caps short-horizon (<24h) barrier stake at $20 with fat-tail edge haircut (PM-03 2l96a replay)', async () => {
+    // Replay of paper-1796951739098-2l96a: ETH spot=$1462.46 sigma1m=0.102% barrier=1500
+    // ABOVE with 15.7h left. Zero-drift Brownian pYes overestimated the OTM touch; the
+    // unguarded full-Kelly sizing committed $41.41 -> -$24.60. The PM-03 guard must
+    // (a) haircut the modelled edge by SHORT_HORIZON_BARRIER_EDGE_HAIRCUT and
+    // (b) hard-cap the stake at SHORT_HORIZON_BARRIER_MAX_USD ($20).
+    expect(SHORT_HORIZON_BARRIER_MAX_USD).toBe(20);
+    expect(SHORT_HORIZON_BARRIER_HOURS).toBe(24);
+    expect(SHORT_HORIZON_BARRIER_EDGE_HAIRCUT).toBe(0.5);
+
+    const hoursLeft = 15.7;
+    const endDateIso = new Date(t0 + hoursLeft * 3_600_000).toISOString();
+
+    // resolveShortHorizonBarrierGuard activates only for barrier arms < 24h
+    const barrierCandidate = {
+      conditionId: '0xeth1500',
+      question: 'Will Ethereum reach $1,500 before expiry?',
+      description: 'Resolves Yes if Binance ETHUSDT trades at or above $1,500.',
+      endDateIso,
+      yesTokenId: 'tok-eth-y',
+      noTokenId: 'tok-eth-n',
+      pYes: 0.3,
+      confidence: 0.74,
+      strategyArm: 'barrier-vol-quant',
+      thesis:
+        'ETH spot=$1462.46 sigma1m=0.102% barrier=1500 ABOVE (15.7h left); risk: volatility regime jump',
+      triggerSource: 'ws-barrier-quant',
+    };
+    const guard = resolveShortHorizonBarrierGuard(barrierCandidate, t0);
+    expect(guard.isShortHorizon).toBe(true);
+    expect(guard.hoursLeft).toBeCloseTo(hoursLeft, 1);
+    expect(guard.edgeMultiplier).toBe(1 - SHORT_HORIZON_BARRIER_EDGE_HAIRCUT);
+    expect(guard.maxStakeUsd).toBe(SHORT_HORIZON_BARRIER_MAX_USD);
+
+    // Non-barrier arm at same horizon: guard inactive
+    const nonBarrier = resolveShortHorizonBarrierGuard(
+      { ...barrierCandidate, strategyArm: 'overreaction-fade', triggerSource: 'ws-fair-sniper' },
+      t0,
+    );
+    expect(nonBarrier.isShortHorizon).toBe(false);
+    expect(nonBarrier.maxStakeUsd).toBe(Number.POSITIVE_INFINITY);
+
+    // Barrier arm beyond 24h: guard inactive
+    const longHorizon = resolveShortHorizonBarrierGuard(
+      { ...barrierCandidate, endDateIso: new Date(t0 + 48 * 3_600_000).toISOString() },
+      t0,
+    );
+    expect(longHorizon.isShortHorizon).toBe(false);
+
+    // candidateHoursLeft handles missing/unparseable dates defensively
+    expect(candidateHoursLeft(null, t0)).toBeNull();
+    expect(candidateHoursLeft('not-a-date', t0)).toBeNull();
+    expect(candidateHoursLeft(endDateIso, t0)).toBeCloseTo(hoursLeft, 1);
+
+    // Mock CLOB: deep YES book at 0.24 (the 2l96a entry price) so full Kelly would
+    // normally size ~$41 — the guard must cap it at $20.
+    const mockBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<
+        string,
+        { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }
+      >();
+      for (const id of ids) {
+        if (id === 'tok-eth-y') {
+          m.set(id, {
+            bids: [{ price: '0.23', size: '20000' }],
+            asks: [{ price: '0.24', size: '20000' }],
+          });
+        } else {
+          m.set(id, {
+            bids: [{ price: '0.75', size: '20000' }],
+            asks: [{ price: '0.76', size: '20000' }],
+          });
+        }
+      }
+      return m;
+    };
+
+    // Base ledger candidate (pYes=0.30 vs effPrice~0.2426): raw netEdge ~5.7% already
+    // misses the 6% barrier floor, so it is rejected even before the haircut gate.
+    const baseOutcome = await attemptLiveOrderbookEntry(
+      store,
+      barrierCandidate,
+      { now: t0, batchBooksFetcher: mockBooks, minConfidence: 0.6 },
+    );
+    expect(baseOutcome.entered).toBe(false);
+    if (!baseOutcome.entered) {
+      expect(baseOutcome.reason).toMatch(/netEdge/);
+    }
+
+    // pYes=0.34 vs effPrice~0.2426 -> raw netEdge ~9.7% clears the 6% barrier floor, but
+    // the 50% haircut drops residual edge to ~4.9% < 6% -> entry REJECTED as jump-risk.
+    const hairCutCandidate = { ...barrierCandidate, pYes: 0.34 };
+    const hairCutOutcome = await attemptLiveOrderbookEntry(
+      store,
+      hairCutCandidate,
+      { now: t0, batchBooksFetcher: mockBooks, minConfidence: 0.6 },
+    );
+    expect(hairCutOutcome.entered).toBe(false);
+    if (!hairCutOutcome.entered) {
+      expect(hairCutOutcome.reason).toMatch(/short-horizon barrier hairCutEdge/);
+    }
+    expect(store.list({ status: 'open' })).toHaveLength(0);
+
+    // When residual edge still clears the floor (pYes=0.40 -> raw netEdge ~15.7%, haircut
+    // ~7.9% >= 6%), the entry proceeds but the stake is hard-capped at $20, never $41.
+    const cappedCandidate = { ...barrierCandidate, pYes: 0.4 };
+    const cappedOutcome = await attemptLiveOrderbookEntry(
+      store,
+      cappedCandidate,
+      { now: t0, batchBooksFetcher: mockBooks, minConfidence: 0.6 },
+    );
+    expect(cappedOutcome.entered).toBe(true);
+    if (cappedOutcome.entered) {
+      // Unguarded Kelly would size ~$52 (clamped $50); haircut target ~$26 clamps to
+      // exactly the $20 short-horizon cap, and the replayed entry price is ~0.2426.
+      expect(cappedOutcome.sizeUsd).toBe(SHORT_HORIZON_BARRIER_MAX_USD);
+      expect(cappedOutcome.effPrice).toBeCloseTo(0.2426, 2);
+    }
   });
 
   it('armMarketFairValue rejects thesis/side inversion before arming WS sniper', async () => {
