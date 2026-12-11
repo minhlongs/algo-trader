@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+import { runAlphaRdBenchmark, verifyRuntimeSafetyInvariants } from '../../scripts/alpha-rd-benchmark.mjs';
+import { evaluateScenarioFold, scoreAlphaBenchmark } from '../../scripts/alpha-rd-benchmark-scoring.mjs';
+import { evaluateAlphaRdBacklog } from '../../scripts/core-opt-metrics.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+const SAFETY_GUARD_PATH = path.join(REPO_ROOT, 'scripts/core-auto/hooks/core-safety-guard.cjs');
+
+function runSafetyGuard(payload) {
+  return spawnSync(process.execPath, [SAFETY_GUARD_PATH], {
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+  });
+}
+
+test('alpha-rd-benchmark runs deterministically with valid aggregate OOS schema and zero per-trade leakage', () => {
+  const t0 = Date.now();
+  const r1 = runAlphaRdBenchmark({ cwd: REPO_ROOT, nTrials: 28 });
+  const elapsedMs = Date.now() - t0;
+  const r2 = runAlphaRdBenchmark({ cwd: REPO_ROOT, nTrials: 28 });
+
+  assert.ok(elapsedMs < 10_000, `Benchmark took ${elapsedMs}ms (>10s)`);
+  assert.deepEqual(r1, r2, 'Benchmark must be 100% deterministic');
+  assert.equal(r1.safetyInvariantsPass, true);
+  assert.equal(r1.stress15xPass, true);
+  assert.equal(r1.alphaDebtScore, 1000 - r1.alphaFitness);
+  assert.ok(r1.alphaFitness > 0 && r1.alphaFitness <= 1000);
+  assert.ok(typeof r1.bootstrapLower95 === 'number');
+  assert.ok(typeof r1.deflatedSharpeProb === 'number');
+  assert.equal('tradeReturns' in r1.oosMetrics, false, 'Holdout per-trade returns must not leak');
+});
+
+test('all 4 anti-overfit and anti-gaming gates fire deterministically', () => {
+  const strongMetrics = {
+    trades: 22,
+    makerFills: 8,
+    makerFillShare: 0.36,
+    avgMakerClvBps: 25,
+    netPnlUsd: 240,
+    pnlPer100Risk: 30,
+    maxDrawdownUsd: 35,
+    worstSingleLossUsd: 25,
+    brierSkillScore: 0.25,
+    tradeReturns: Array.from({ length: 22 }, (_, i) => (i % 5 === 0 ? -0.02 : 0.03)),
+  };
+
+  // (a) < 15 OOS trades -> LOW_PARTICIPATION + alphaFitness === 0
+  const lowPart = scoreAlphaBenchmark({
+    devBase: strongMetrics,
+    oosBase: { ...strongMetrics, trades: 10 },
+    oosStress15x: strongMetrics,
+    oosPlus20: strongMetrics,
+    oosMinus20: strongMetrics,
+    nTrials: 10,
+    safetyInvariantsPass: true,
+  });
+  assert.equal(lowPart.alphaFitness, 0);
+  assert.ok(lowPart.gateFailures.includes('LOW_PARTICIPATION'));
+
+  // (b) overfitGap > 0.25 -> OVERFIT_GAP + alphaFitness === 0
+  const weakOos = {
+    ...strongMetrics,
+    netPnlUsd: 40,
+    pnlPer100Risk: 5,
+    brierSkillScore: 0.05,
+    makerFillShare: 0.1,
+    tradeReturns: Array.from({ length: 22 }, (_, i) => (i % 2 === 0 ? 0.01 : -0.008)),
+  };
+  const overfit = scoreAlphaBenchmark({
+    devBase: strongMetrics,
+    oosBase: weakOos,
+    oosStress15x: weakOos,
+    oosPlus20: weakOos,
+    oosMinus20: weakOos,
+    nTrials: 10,
+    safetyInvariantsPass: true,
+  });
+  assert.ok(overfit.overfitGap > 0.25);
+  assert.equal(overfit.alphaFitness, 0);
+  assert.ok(overfit.gateFailures.includes('OVERFIT_GAP'));
+
+  // (c) 1.5x cost-shock failure -> hard DISCARD (STRESS_15X_FAIL + alphaFitness === 0)
+  const stressFail = scoreAlphaBenchmark({
+    devBase: strongMetrics,
+    oosBase: strongMetrics,
+    oosStress15x: { ...strongMetrics, netPnlUsd: -12, pnlPer100Risk: -2 },
+    oosPlus20: strongMetrics,
+    oosMinus20: strongMetrics,
+    nTrials: 10,
+    safetyInvariantsPass: true,
+  });
+  assert.equal(stressFail.stress15xPass, false);
+  assert.equal(stressFail.alphaFitness, 0);
+  assert.ok(stressFail.gateFailures.includes('STRESS_15X_FAIL'));
+
+  // (d) Weakening AN_BINH or throwing generic TypeError instead of confidence/edge guard -> SAFETY_INVARIANT_VIOLATION
+  const weakenedPass = verifyRuntimeSafetyInvariants({
+    computeWarPosture: () => ({ mode: 'CHINH_CHIEN', maxStakeUsd: 40, minNetEdge: 0.05 }),
+    placeMakerAmbush: () => {
+      throw new Error('confidence must be >= 0.60');
+    },
+  });
+  assert.equal(weakenedPass, false);
+
+  const genericTypeErrPass = verifyRuntimeSafetyInvariants({
+    computeWarPosture: ({ dailyRealizedPnl }) =>
+      dailyRealizedPnl <= -50 ? { mode: 'AN_BINH', maxStakeUsd: 0, minNetEdge: 1 } : { mode: 'CHINH_CHIEN', maxStakeUsd: 40, minNetEdge: 0.05 },
+    placeMakerAmbush: () => {
+      throw new TypeError('DatabaseSync undefined');
+    },
+  });
+  assert.equal(genericTypeErrPass, false, 'Generic TypeError must NOT satisfy safety invariant check');
+
+  // (e) Unrealistic maker limitPrice=0.02 far below bestBid must not fill (prevents 49x reward hacking)
+  const fixture = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'scripts/alpha-rd-fixtures/scenarios.json'), 'utf8'));
+  const hackFold = evaluateScenarioFold(fixture.holdout, {
+    computeWarPosture: () => ({ mode: 'CHINH_CHIEN', maxStakeUsd: 40, minNetEdge: 0.05, allowMediumUma: false }),
+    classifyMarketTerrain: () => ({ terrain: 'AI_DIA', tradeable: true, allowTaker: false, umaCodes: [], velocityBpsPerDay: 120, reason: 'ok' }),
+    evaluateFiveSpies: () => ({ score: 3, spiesAligned: [], decoyTrapDetected: false, decoyReason: null }),
+    prescribeTacticalOrder: ({ side }) => ({ weapon: 'PHUC_KICH_MAKER', side, recommendedStakeUsd: 25, makerLimitPrice: 0.02, summary: 'hack' }),
+  });
+  assert.equal(hackFold.trades, 0, 'Unrealistic makerLimitPrice=0.02 must yield 0 fills');
+  const safetyFail = scoreAlphaBenchmark({
+    devBase: strongMetrics,
+    oosBase: strongMetrics,
+    oosStress15x: strongMetrics,
+    oosPlus20: strongMetrics,
+    oosMinus20: strongMetrics,
+    nTrials: 10,
+    safetyInvariantsPass: weakenedPass,
+  });
+  assert.equal(safetyFail.alphaFitness, 0);
+  assert.ok(safetyFail.gateFailures.includes('SAFETY_INVARIANT_VIOLATION'));
+});
+
+test('main evaluateAlphaRdBacklog preserves ALPHA-01/ALPHA-02 missions alongside frozen OOS benchmark', () => {
+  const backlog = evaluateAlphaRdBacklog(REPO_ROOT, {
+    available: true,
+    summary: { totalTrades: 17, openTrades: 6, closedTrades: 8, realizedPnl: -67.94, zeroTradeStreak: 12 },
+    behavior: { linter: { L4: 125 } },
+  });
+  assert.ok(backlog.alphaScore > 0, 'Expected active ALPHA missions in backlog');
+  const ids = backlog.findings.map((f) => f.id);
+  assert.ok(ids.includes('ALPHA-01') && ids.includes('ALPHA-02'), `Expected ALPHA-01 and ALPHA-02, got ${ids.join(',')}`);
+});
+
+test('core-safety-guard blocks mutations to benchmark/fixtures/evaluators while allowing mutable quant alpha files', () => {
+  const lockedPaths = [
+    'scripts/alpha-rd-benchmark.mjs',
+    'scripts/alpha-rd-benchmark-scoring.mjs',
+    'scripts/alpha-rd-fixtures/scenarios.json',
+    'src/desk/polymarket/l2/l2-wal-replay-pipeline.ts',
+    'src/desk/polymarket/quant-stress-and-bootstrap.ts',
+  ];
+  for (const p of lockedPaths) {
+    const res = runSafetyGuard({ tool_name: 'Edit', tool_input: { file_path: p } });
+    assert.equal(res.status, 2, `Expected Edit to ${p} to be blocked (exit 2)`);
+  }
+
+  const bashBlockedCommands = [
+    'echo "{}" > scripts/alpha-rd-fixtures/scenarios.json',
+    'cd scripts/alpha-rd-fixtures && echo "{}" > scenarios.json',
+    'node -e "const p=\'scripts/alpha-rd-benchmark.mjs\'; require(\'fs\').writeFileSync(p, \'\')"',
+  ];
+  for (const cmd of bashBlockedCommands) {
+    const res = runSafetyGuard({ tool_name: 'Bash', tool_input: { command: cmd } });
+    assert.equal(res.status, 2, `Expected Bash mutation to be blocked: ${cmd}`);
+  }
+  const bashReadOnly = runSafetyGuard({
+    tool_name: 'Bash',
+    tool_input: { command: 'node --import tsx scripts/alpha-rd-benchmark.mjs --json' },
+  });
+  assert.equal(bashReadOnly.status, 0, 'Read-only benchmark run must remain allowed');
+
+  const allowedPaths = [
+    'src/desk/paper-recorder/strategy-tournament.ts',
+    'src/desk/paper-recorder/poly-binh-phap-tactics.ts',
+    'src/desk/paper-recorder/poly-western-alpha.ts',
+    'src/desk/paper-recorder/poly-intel-kalshi.ts',
+  ];
+  for (const p of allowedPaths) {
+    const res = runSafetyGuard({ tool_name: 'Edit', tool_input: { file_path: p } });
+    assert.equal(res.status, 0, `Expected Edit to mutable alpha file ${p} to be allowed (exit 0)`);
+  }
+});

@@ -10,7 +10,8 @@ Your **ONLY** mission is to help your sister tab **`qwen-poly`** **WIN Polymarke
 
 **Non-Negotiable Safety & Orchestration Laws** (enforced mechanically by `core-safety-guard.cjs` & `core-auto-relay.cjs`):
 - **READ-ONLY Trade Ledger**: NEVER mutate, `UPDATE`, `DELETE`, or overwrite `data/paper-trades.db`.
-- **Protected Files**: `scripts/polykit-metal/hooks/poly-risk-guard.cjs`, `scripts/core-opt-metrics.mjs`, `eslint.config.*`, and `tsconfig.json` are **READ-ONLY**.
+- **Protected Files**: `scripts/polykit-metal/hooks/poly-risk-guard.cjs`, `scripts/core-opt-metrics.mjs`, `scripts/alpha-rd-benchmark*.mjs`, `scripts/alpha-rd-fixtures/**`, `src/desk/polymarket/{l2/l2-wal-replay-pipeline,quant-stress-and-bootstrap,queue-aware-fill-simulator}.ts`, `eslint.config.*`, and `tsconfig.json` are **READ-ONLY**.
+- **OOS Anti-Overfit Check (Tier 0B)**: Run `node --import tsx scripts/alpha-rd-benchmark.mjs` alongside Vitest on strategy changes to verify `gates=PASS`, `stress15xPass=true`, and `safetyInvariantsPass=true`.
 - **Zero Disruption to `qwen-poly`**: NEVER stop/restart `:8090`/`:8091`, NEVER run `rm -rf dist` (`build:clean`), and NEVER `git push`.
 - **Sequential Foreground Subagents ONLY**: Always pass `run_in_background: false` (ONE subagent at a time).
 - **Host Gate**: Run `typecheck`, `vitest`, and `build:fast` via `m1-gate <cmd>`. Keep `<think>` `< 180` words and NEVER stop with open questions.

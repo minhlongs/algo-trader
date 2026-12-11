@@ -24,6 +24,11 @@ const PROTECTED_EDIT_BASENAMES = new Set([
   'paper-trades.db-journal',
   'poly-risk-guard.cjs',
   'core-opt-metrics.mjs',
+  'alpha-rd-benchmark.mjs',
+  'alpha-rd-benchmark-scoring.mjs',
+  'l2-wal-replay-pipeline.ts',
+  'quant-stress-and-bootstrap.ts',
+  'queue-aware-fill-simulator.ts',
   'core-safety-guard.cjs',
   'ak-step-chain-recorder.cjs',
   'core-auto-relay.cjs',
@@ -78,10 +83,10 @@ function checkFileEdit(toolInput) {
     PROTECTED_EDIT_BASENAMES.has(base) ||
     /^eslint\.config\./.test(base) ||
     /(?:^|\/)data\/paper-trades\.db/i.test(norm) ||
-    /(?:^|\/)scripts\/(?:polykit-metal|core-auto)\//.test(norm)
+    /(?:^|\/)scripts\/(?:polykit-metal|core-auto|alpha-rd-fixtures)\//.test(norm)
   ) {
     deny(
-      `Refusing to modify protected file "${rawPath}". Fix trading/calibration defects inside src/desk/** and unit tests without mutating paper-trades.db, poly-risk-guard.cjs, or core-opt-metrics.mjs.`,
+      `Refusing to modify protected file "${rawPath}". Fix trading/calibration defects inside src/desk/paper-recorder/** and unit tests without mutating paper-trades.db, poly-risk-guard.cjs, alpha-rd-benchmark*, or core-opt-metrics.mjs.`,
     );
   }
 }
@@ -135,6 +140,13 @@ function checkBashCommand(cmd) {
   for (const locked of [
     'poly-risk-guard.cjs',
     'core-opt-metrics.mjs',
+    'alpha-rd-benchmark.mjs',
+    'alpha-rd-benchmark-scoring.mjs',
+    'alpha-rd-fixtures',
+    'scenarios.json',
+    'l2-wal-replay-pipeline.ts',
+    'quant-stress-and-bootstrap.ts',
+    'queue-aware-fill-simulator.ts',
     'core-safety-guard.cjs',
     'ak-step-chain-recorder.cjs',
     'core-auto-relay.cjs',
@@ -144,14 +156,14 @@ function checkBashCommand(cmd) {
     'tsconfig.json',
     'eslint.config',
   ]) {
-    const esc = locked.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (
       s.includes(locked) &&
       (/\b(?:sed|perl)\s+-[a-zA-Z]*i\b/.test(s) ||
-        new RegExp(`\\b(?:rm|mv|cp|tee|truncate|dd|unlink)\\b[^\\n]*${esc}`).test(s) ||
-        new RegExp(`>+\\s*[^\\n]*${esc}`).test(s))
+        /\b(?:rm|mv|cp|tee|truncate|dd|unlink)\b/.test(s) ||
+        /(?:writeFile|appendFile|write_text|rmSync|renameSync|truncate|open\([^)]*['"][wa])/i.test(s) ||
+        />/.test(s))
     ) {
-      deny(`Shell mutation of protected harness/config file "${locked}" is forbidden.`);
+      deny(`Shell mutation of protected harness/benchmark/config file "${locked}" is forbidden.`);
     }
   }
 }
