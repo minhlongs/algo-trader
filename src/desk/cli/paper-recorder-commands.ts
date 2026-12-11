@@ -61,6 +61,11 @@ import {
   prescribeTacticalOrder,
 } from '../paper-recorder/poly-binh-phap-tactics';
 import {
+  buildBestShadowProbeCmd,
+  evaluateHarvestCandidates,
+  type ShadowProbeCandidate,
+} from '../paper-recorder/poly-harvest-and-shadow-weapons';
+import {
   currentPostureForStore,
   listMakerAmbushes,
   placeMakerAmbush,
@@ -789,6 +794,12 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             );
           }
         }
+        const harvestTargets = evaluateHarvestCandidates(store.list({ status: 'open' }));
+        for (const h of harvestTargets.slice(0, 4)) {
+          lines.push(
+            `Harvest  : [HARVEST_NOW] ${h.tradeId} ${h.side} mtm=+$${h.mtmPnlUsd.toFixed(2)} (${h.reason}) -> ${h.suggestedCmd}`,
+          );
+        }
         process.stdout.write(lines.join('\n') + '\n');
       } finally {
         store.close();
@@ -1098,6 +1109,10 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           for (const a of rep.adverseAlerts.slice(0, 3)) {
             lines.push(`ALERT!   : ${a.tradeId} (${a.mode}/${a.strategy} ${a.side}) entry=${a.entryPrice.toFixed(3)} liq=${a.liqPrice?.toFixed(3) ?? '-'} clv=${a.clvBps ?? 0}bps | ${a.question.slice(0, 55)}`);
           }
+        }
+        const watchHarvests = evaluateHarvestCandidates(store.list({ status: 'open' }));
+        for (const h of watchHarvests.slice(0, 3)) {
+          lines.push(`HARVEST! : [HARVEST_NOW] ${h.tradeId} ${h.side} mtm=+$${h.mtmPnlUsd.toFixed(2)} (${h.reason}) -> ${h.suggestedCmd}`);
         }
         rep.focusMarkets.forEach((m, idx) => {
           const yEff = m.yes.effectiveCostWithFee?.toFixed(4) ?? '-';
@@ -1439,6 +1454,10 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         for (const a of tick.exitAlerts) {
           packetLines.push(`! [${a.signal}] ${a.tradeId} (${a.mode}/${a.strategy}) ${a.side} mtm=$${a.mtmPnl.toFixed(2)} clv=${a.clvBps}bps | ${a.note}`);
         }
+        const packetHarvests = evaluateHarvestCandidates(openTrades);
+        for (const h of packetHarvests.slice(0, 4)) {
+          packetLines.push(`! [HARVEST_NOW] ${h.tradeId} ${h.side} mtm=+$${h.mtmPnlUsd.toFixed(2)} (${h.reason}) -> ${h.suggestedCmd}`);
+        }
         for (const t of openTrades.slice(0, 12)) {
           packetLines.push(`- ${t.id} ${t.side}@${t.entry_price.toFixed(4)} $${t.size_usd} ${t.strategy} ${t.theme ?? 'untagged'} mtm=${t.mtm_pnl !== null && t.mtm_pnl !== undefined ? `$${t.mtm_pnl.toFixed(2)}` : 'n/a'} clv=${t.clv_bps ?? 'n/a'}`);
         }
@@ -1473,6 +1492,22 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         packetLines.push('', `## Candidates (${inspected.length})`);
 
         let actionableCount = 0;
+        const shadowCandidates: ShadowProbeCandidate[] = [];
+        if (weather) {
+          for (const sig of weather.signals) {
+            shadowCandidates.push({
+              conditionId: sig.conditionId,
+              side: sig.recommendedSide,
+              entryPrice: sig.recommendedSide === 'YES' ? sig.marketYesPrice : 1 - sig.marketYesPrice,
+              probYes: sig.modelProbYes,
+              edgeBps: sig.edgeBps,
+              strategyArm: 'catalyst-news-lag',
+              theme: 'weather',
+              thesis: `METAR ${sig.city}/${sig.icao} ${sig.targetDateIso} ${sig.bucketLabel} [${sig.edgeKind}] edge=${sig.edgeBps}bps`,
+              isWeatherOracle: true,
+            });
+          }
+        }
         if (inspected.length === 0) {
           packetLines.push('CANDIDATES: NONE — all top alpha hits capped/on-cooldown or no uncapped catalyst above floor.');
         } else {
@@ -1523,6 +1558,19 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             const effCost = sideSnap.effectiveCostWithFee ?? sideSnap.bestAsk ?? 0.5;
             const fallbackEdge = posture.mode === 'AN_BINH' ? 0 : Math.max(posture.minNetEdge, 0.06);
             const estPWin = Math.min(0.97, effCost + (item.estimatedEdge ?? fallbackEdge));
+            const shadowEdgeBps = Math.round((estPWin - effCost) * 10_000);
+            if (shadowEdgeBps >= 200) {
+              shadowCandidates.push({
+                conditionId: inspect.conditionId,
+                side: prefSide,
+                entryPrice: effCost,
+                probYes: prefSide === 'YES' ? estPWin : 1 - estPWin,
+                edgeBps: shadowEdgeBps,
+                strategyArm: item.sourceKind?.includes('NEGRISK') ? 'negrisk-structural-arb' : 'macro-consensus-arb',
+                theme: item.theme || 'general',
+                thesis: `Shadow probe (${item.sourceTag}): ${inspect.question.slice(0, 80)}`,
+              });
+            }
             const order = prescribeTacticalOrder({
               posture,
               terrain,
@@ -1561,7 +1609,15 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         if (skippedList.length > 0) {
           packetLines.push('', '## Skipped (initial filter)', ...skippedList.slice(0, 8).map((s) => `- ${s}`));
         }
+        const bestShadow = buildBestShadowProbeCmd({
+          postureMode: posture.mode,
+          zeroTradeStreak: handoff.consecutiveZeroTradeTurns ?? 0,
+          candidates: shadowCandidates,
+        });
         packetLines.push('', '## Verdict', actionableCount > 0 ? `CANDIDATES: ${actionableCount}` : 'CANDIDATES: NONE');
+        if (bestShadow) {
+          packetLines.push(bestShadow.line);
+        }
 
         const packetText = packetLines.join('\n') + '\n';
         if (resolvedOut) {
