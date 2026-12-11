@@ -20,6 +20,10 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  evaluateExtendedAlphaMissions,
+  discoverEvergreenMissions,
+} from './core-opt-evergreen-queue.mjs';
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
@@ -744,6 +748,20 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
     mitigatedIds.push('ALPHA-05');
   }
 
+  // Tier 0B Extended: ALPHA-06 .. ALPHA-08 (D1 Mirror, Brier Calibration, 2.0x Cross-Venue Stress)
+  const extended = evaluateExtendedAlphaMissions(cwd);
+  findings.push(...extended.findings);
+  mitigatedIds.push(...extended.mitigatedIds);
+
+  // Tier 1 Perpetual Evergreen Queue: activates automatically when Tier 0A + Tier 0B reach 0
+  if (
+    findings.length === 0 &&
+    (postmortem?.postmortemScore ?? 0) === 0 &&
+    opts.includeEvergreen !== false
+  ) {
+    findings.push(...discoverEvergreenMissions(cwd));
+  }
+
   const alphaScore = findings.reduce((acc, f) => acc + f.weight, 0);
   return { alphaScore, findings, mitigatedIds };
 }
@@ -855,7 +873,11 @@ async function readCoreHandoff(args, getReport) {
       // Always elevate Tier-0 Trade Post-Mortem or Tier-0B Alpha R&D if active!
       const topMission = report?.postmortem?.findings?.[0] || report?.alpha?.findings?.[0] || null;
       if (topMission && !String(parsed.nextTier || '').includes(topMission.id)) {
-        const tierLabel = topMission.id.startsWith('ALPHA-') ? 'Tier 0B' : 'Tier 0';
+        const tierLabel = topMission.id.startsWith('EVERGREEN-')
+          ? 'Tier 1 Evergreen'
+          : topMission.id.startsWith('ALPHA-')
+            ? 'Tier 0B'
+            : 'Tier 0';
         return {
           ...parsed,
           afterScore: report.debtScore,
@@ -903,7 +925,7 @@ async function readCoreHandoff(args, getReport) {
     kept: lastRow?.kept ?? true,
     completedSummary: lastRow?.completedSummary || 'Synthesized from live trade post-mortem + Alpha R&D backlog',
     nextTier: topMission
-      ? `${topMission.id.startsWith('ALPHA-') ? 'Tier 0B' : 'Tier 0'} (${topMission.id}: ${topMission.title})`
+      ? `${topMission.id.startsWith('EVERGREEN-') ? 'Tier 1 Evergreen' : topMission.id.startsWith('ALPHA-') ? 'Tier 0B' : 'Tier 0'} (${topMission.id}: ${topMission.title})`
       : report.eslintErrors > 0
         ? `PolyKit ESLint Error (${topRules[0] || 'syntax'})`
         : 'IDLE_SLEEP (0 active PolyKit Post-Mortem/Alpha hypotheses)',
