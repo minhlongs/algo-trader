@@ -407,11 +407,33 @@ export function materializeAgentKitHome(cfg, endpoint) {
 
   ensureSecureDir(cfg.claudeHome);
   touchNeverIndex(cfg.claudeHome, false);
-  writeSecureFile(
-    path.join(cfg.claudeHome, '.claude.json'),
-    `${JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', numStartups: 5 }, null, 2)}\n`,
-    0o600,
-  );
+  const trustedEntry = {
+    hasTrustDialogAccepted: true,
+    hasTrustDialogHooksAccepted: true,
+    hasClaudeMdExternalIncludesApproved: false,
+    hasClaudeMdExternalIncludesWarningShown: true,
+  };
+  const claudeJsonPath = path.join(cfg.claudeHome, '.claude.json');
+  let existingClaudeJson = {};
+  try {
+    if (fs.existsSync(claudeJsonPath)) {
+      existingClaudeJson = JSON.parse(fs.readFileSync(claudeJsonPath, 'utf8')) || {};
+    }
+  } catch {
+    existingClaudeJson = {};
+  }
+  const mergedClaudeJson = {
+    ...existingClaudeJson,
+    hasCompletedOnboarding: true,
+    theme: existingClaudeJson.theme || 'dark',
+    numStartups: Math.max(5, Number(existingClaudeJson.numStartups || 0)),
+    projects: {
+      ...(existingClaudeJson.projects || {}),
+      [cfg.repoRoot]: { ...(existingClaudeJson.projects?.[cfg.repoRoot] || {}), ...trustedEntry },
+      [cfg.worktreePath]: { ...(existingClaudeJson.projects?.[cfg.worktreePath] || {}), ...trustedEntry },
+    },
+  };
+  writeSecureFile(claudeJsonPath, `${JSON.stringify(mergedClaudeJson, null, 2)}\n`, 0o600);
 
   // 1. Link curated AgentKit Engineer (`ak-*`) skills into claude-home/skills
   const targetSkillsDir = path.join(cfg.claudeHome, 'skills');
@@ -783,6 +805,9 @@ async function cmdUi(cfg, openTerminal = false) {
       '--dangerously-skip-permissions',
       '--settings',
       cfg.claudeSettingsPath,
+      '--setting-sources',
+      'user,project',
+      '--strict-mcp-config',
       '--model',
       liveEndpoint.model,
       '--effort',
