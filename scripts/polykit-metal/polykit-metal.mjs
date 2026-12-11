@@ -555,6 +555,28 @@ End with a 4-line Vietnamese summary (\`Chiến Thế & Trận Địa\`, \`Quân
 `;
 }
 
+export function buildTrustedClaudeJson(existing, trustedDirs = []) {
+  const base = existing && typeof existing === 'object' ? existing : {};
+  const trustedEntry = {
+    hasTrustDialogAccepted: true,
+    hasTrustDialogHooksAccepted: true,
+    hasClaudeMdExternalIncludesApproved: false,
+    hasClaudeMdExternalIncludesWarningShown: true,
+  };
+  const projects = { ...(base.projects && typeof base.projects === 'object' ? base.projects : {}) };
+  for (const dir of trustedDirs) {
+    if (!dir) continue;
+    projects[dir] = { ...(projects[dir] || {}), ...trustedEntry };
+  }
+  return {
+    ...base,
+    hasCompletedOnboarding: true,
+    theme: base.theme || 'dark',
+    numStartups: Math.max(5, Number(base.numStartups || 0)),
+    projects,
+  };
+}
+
 export function materializeRuntimeFiles(cfg, apiToken) {
   touchNeverIndex(cfg.repoRoot, true);
   ensureSecureDir(cfg.dataHome);
@@ -568,11 +590,20 @@ export function materializeRuntimeFiles(cfg, apiToken) {
   ensureSecureDir(claudeHome);
   touchNeverIndex(claudeHome, false);
   const claudeJsonPath = path.join(claudeHome, '.claude.json');
-  writeSecureFile(
-    claudeJsonPath,
-    `${JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', numStartups: 5 }, null, 2)}\n`,
-    0o600,
-  );
+  let existingClaudeJson = {};
+  try {
+    if (fs.existsSync(claudeJsonPath)) {
+      existingClaudeJson = JSON.parse(fs.readFileSync(claudeJsonPath, 'utf8')) || {};
+    }
+  } catch {
+    existingClaudeJson = {};
+  }
+  const mergedClaudeJson = buildTrustedClaudeJson(existingClaudeJson, [
+    cfg.deskWorkspace,
+    cfg.repoRoot,
+    cfg.home || os.homedir(),
+  ]);
+  writeSecureFile(claudeJsonPath, `${JSON.stringify(mergedClaudeJson, null, 2)}\n`, 0o600);
 
   // 1. Lean isolated desk-workspace (zero 111KB .claude/agents or 3.4MB .claude/skills bloat!)
   const cmdDir = path.join(cfg.deskWorkspace, '.claude', 'commands');

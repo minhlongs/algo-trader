@@ -9,6 +9,7 @@ import {
   pruneRestartWindow,
 } from '../../scripts/polykit-metal/desk-watchdog-core.mjs';
 import { classifyCoreWaveExit } from '../../scripts/core-auto/qwen-code.mjs';
+import { buildTrustedClaudeJson } from '../../scripts/polykit-metal/polykit-metal.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const SAFETY_GUARD_PATH = path.join(REPO_ROOT, 'scripts/core-auto/hooks/core-safety-guard.cjs');
@@ -142,4 +143,17 @@ test('qwen-code classifyCoreWaveExit self-heals transient stale-handoff up to 2x
     });
     assert.equal(res.status, 2, `Expected core-safety-guard to block Bash command: ${cmd}`);
   }
+});
+
+test('polykit-metal buildTrustedClaudeJson preserves existing state and pre-seeds workspace trust', () => {
+  const merged = buildTrustedClaudeJson(
+    { userID: 'keep-me', numStartups: 12, projects: { '/other': { hasTrustDialogAccepted: true } } },
+    ['/Users/macbook/.local/share/polykit-metal/desk-workspace', '/Users/macbook'],
+  );
+  assert.equal(merged.userID, 'keep-me');
+  assert.equal(merged.numStartups, 12);
+  assert.equal(merged.hasCompletedOnboarding, true);
+  assert.equal(merged.projects['/other'].hasTrustDialogAccepted, true);
+  assert.equal(merged.projects['/Users/macbook/.local/share/polykit-metal/desk-workspace'].hasTrustDialogAccepted, true);
+  assert.equal(merged.projects['/Users/macbook'].hasTrustDialogAccepted, true);
 });
