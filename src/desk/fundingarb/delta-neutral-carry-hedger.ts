@@ -19,7 +19,6 @@ export class DeltaNeutralCarryHedger {
     // Total capital split: 1 / (1 + 1/leverage) to spot, remainder to perp margin
     const perpMarginRatio = 1.0 / (leverage + 1.0);
     const perpMarginUsd = capitalUsd * perpMarginRatio;
-    const spotCapitalUsd = capitalUsd - perpMarginUsd;
 
     const notionalPerpUsd = perpMarginUsd * leverage;
     const perpShortQty = notionalPerpUsd / perpMarkPrice;
