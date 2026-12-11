@@ -278,8 +278,29 @@ export class SqlitePaperStore {
     );
   }
 
-  /** Insert a trade as open. Idempotent on id (INSERT OR IGNORE). */
+  /** Insert a trade as open. Idempotent on id (INSERT OR IGNORE).
+   *
+   * Source-side fail-fast guard: rejects non-finite or non-positive entryPrice/
+   * sizeUsd BEFORE the INSERT, so corrupted economics never enter the ledger.
+   * Counterpart to the close-time guard in closeTradeEarlyLive (wave 27) —
+   * without this, a bad row silently poisons exposure math, P&L and
+   * shares = size_usd / entry_price downstream.
+   */
   record(trade: PaperTradeRecordInput): void {
+    // Exclusive upper bound: entryPrice === 1 is unresolvable (computeResolution
+    // and the CLI both reject >= 1), so accepting it would strand the row open.
+    // Guard intentionally precedes INSERT OR IGNORE — invalid economics on a
+    // duplicate id throw rather than being silently ignored.
+    if (!Number.isFinite(trade.entryPrice) || trade.entryPrice <= 0 || trade.entryPrice >= 1) {
+      throw new Error(
+        `Invalid entry_price ${String(trade.entryPrice)} for trade "${trade.id}" — must be a finite number in (0, 1)`,
+      );
+    }
+    if (!Number.isFinite(trade.sizeUsd) || trade.sizeUsd <= 0) {
+      throw new Error(
+        `Invalid size_usd ${String(trade.sizeUsd)} for trade "${trade.id}" — must be a finite positive number`,
+      );
+    }
     const normTheme =
       typeof trade.theme === 'string' && trade.theme.trim()
         ? trade.theme.trim().toLowerCase()

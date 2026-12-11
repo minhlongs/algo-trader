@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { DatabaseSync } from 'node:sqlite';
 import { SqlitePaperStore } from '../sqlite-paper-store';
 import {
   DEFAULT_STRATEGY_ARMS,
@@ -165,31 +166,17 @@ describe('PolyKit v2 Evolutionary Multi-Strategy Bandit Tournament', () => {
   });
 
   it('closeTradeEarlyLive fails fast on corrupted ledger rows without burning CLOB round-trips', async () => {
-    // record() applies no entry_price/size_usd CHECK — corrupted rows can exist in the ledger.
-    store.record({
-      id: 'corrupt-zero-entry',
-      marketId: '0xcorrupt',
-      side: 'YES',
-      sizeUsd: 25,
-      entryPrice: 0,
-      strategy: 'catalyst-news-lag',
-      source: 'qwen',
-      confidence: 0.7,
-      theme: 'us-politics',
-      createdAt: t0,
-    });
-    store.record({
-      id: 'corrupt-zero-size',
-      marketId: '0xcorrupt',
-      side: 'NO',
-      sizeUsd: 0,
-      entryPrice: 0.45,
-      strategy: 'endgame-bond',
-      source: 'qwen',
-      confidence: 0.8,
-      theme: 'us-fiscal',
-      createdAt: t0,
-    });
+    // record() now rejects invalid economics at the source boundary — simulate
+    // legacy corrupted rows (pre-guard) via a raw SQL insert on a second handle.
+    const raw = new DatabaseSync(dbPath);
+    const stmt = raw.prepare(
+      `INSERT INTO paper_trades_v3
+       (id, market_id, side, size_usd, entry_price, strategy, source, confidence, status, created_at, theme, venue, mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 'polymarket', 'active')`,
+    );
+    stmt.run('corrupt-zero-entry', '0xcorrupt', 'YES', 25, 0, 'catalyst-news-lag', 'qwen', 0.7, t0, 'us-politics');
+    stmt.run('corrupt-zero-size', '0xcorrupt', 'NO', 0, 0.45, 'endgame-bond', 'qwen', 0.8, t0, 'us-fiscal');
+    raw.close();
 
     let marketFetches = 0;
     let bookFetches = 0;

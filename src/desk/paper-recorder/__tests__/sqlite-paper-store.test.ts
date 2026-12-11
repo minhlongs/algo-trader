@@ -68,6 +68,32 @@ describe('SqlitePaperStore', () => {
     expect(row!.created_at).toBeGreaterThan(0);
   });
 
+  it('rejects non-positive or non-finite entry_price at record() boundary', () => {
+    expect(() => store.record(makeTrade({ id: 'bad-ep-0', entryPrice: 0 }))).toThrow(/entry_price/);
+    expect(() => store.record(makeTrade({ id: 'bad-ep-neg', entryPrice: -0.4 }))).toThrow(/entry_price/);
+    expect(() => store.record(makeTrade({ id: 'bad-ep-nan', entryPrice: NaN }))).toThrow(/entry_price/);
+    expect(() => store.record(makeTrade({ id: 'bad-ep-inf', entryPrice: Infinity }))).toThrow(/entry_price/);
+    expect(() => store.record(makeTrade({ id: 'bad-ep-gt1', entryPrice: 1.2 }))).toThrow(/entry_price/);
+    expect(() => store.record(makeTrade({ id: 'bad-ep-1', entryPrice: 1 }))).toThrow(/entry_price/);
+    expect(store.get('bad-ep-0')).toBeNull();
+    expect(store.get('bad-ep-nan')).toBeNull();
+    // boundary-valid prices still insert
+    store.record(makeTrade({ id: 'ok-ep-hi', entryPrice: 0.99 }));
+    store.record(makeTrade({ id: 'ok-ep-lo', entryPrice: 0.001 }));
+    expect(store.get('ok-ep-hi')!.entry_price).toBe(0.99);
+  });
+
+  it('rejects non-positive or non-finite size_usd at record() boundary', () => {
+    expect(() => store.record(makeTrade({ id: 'bad-sz-0', sizeUsd: 0 }))).toThrow(/size_usd/);
+    expect(() => store.record(makeTrade({ id: 'bad-sz-neg', sizeUsd: -50 }))).toThrow(/size_usd/);
+    expect(() => store.record(makeTrade({ id: 'bad-sz-nan', sizeUsd: NaN }))).toThrow(/size_usd/);
+    expect(() => store.record(makeTrade({ id: 'bad-sz-inf', sizeUsd: Infinity }))).toThrow(/size_usd/);
+    expect(store.get('bad-sz-0')).toBeNull();
+    expect(store.get('bad-sz-neg')).toBeNull();
+    store.record(makeTrade({ id: 'ok-sz', sizeUsd: 0.01 }));
+    expect(store.get('ok-sz')!.size_usd).toBe(0.01);
+  });
+
   it('insert is idempotent on id (INSERT OR IGNORE)', () => {
     store.record(makeTrade({ id: 'paper-dup' }));
     store.record(makeTrade({ id: 'paper-dup', sizeUsd: 999 }));

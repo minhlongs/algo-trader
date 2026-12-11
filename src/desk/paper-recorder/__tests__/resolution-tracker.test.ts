@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { DatabaseSync } from 'node:sqlite';
 import { SqlitePaperStore, type PaperTradeRecordInput } from '../sqlite-paper-store';
 import {
   computeResolution,
@@ -135,10 +136,21 @@ describe('resolveOpenPaperTrades', () => {
   });
 
   it('skips trades with invalid ledger values instead of settling them', async () => {
-    // entry_price 0 slipped into the ledger (store is lenient; tracker must not settle)
-    store.record(makeTrade({ id: 't-bad', marketId: '0xmarket-alpha', entryPrice: 0 }));
+    // Simulate a legacy corrupted row (entry_price 0) that predates the
+    // record()-boundary guard — raw SQL insert bypasses validation, and the
+    // tracker must still refuse to settle it.
+    store.record(makeTrade({ id: 't-good', marketId: '0xmarket-alpha' }));
+    // Raw SQL insert into the same temp DB file via a second handle — bypasses
+    // the record() guard exactly like a legacy corrupted row would.
+    const raw = new DatabaseSync(path.join(tmpDir, 'paper-trades.db'));
+    raw.exec(
+      `INSERT INTO paper_trades_v3
+       (id, market_id, side, size_usd, entry_price, strategy, source, confidence, status, created_at, venue, mode)
+       VALUES ('t-bad', '0xmarket-alpha', 'YES', 100, 0, 'endgame-v2', 'qwen', 0.8, 'open', 1000, 'polymarket', 'active')`,
+    );
+    raw.close();
     const report = await resolveOpenPaperTrades(store, { fetcher: fixtureFetcher });
-    expect(report.resolved).toBe(0);
+    expect(report.resolved).toBe(1); // only the valid row settles
     expect(report.stillOpen).toBe(1);
     expect(store.get('t-bad')!.status).toBe('open');
   });
