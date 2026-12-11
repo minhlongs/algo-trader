@@ -115,7 +115,6 @@ export class RollingCovarianceEstimator {
 
   public getCorrelations(): Record<EngineId, Record<EngineId, number>> {
     const cov = this.getCovarianceMatrix().matrix;
-    const k = ENGINE_IDS.length;
     const stds = ENGINE_IDS.map((_, i) => Math.sqrt(Math.max(cov[i][i], 1e-12)));
     const corr: Partial<Record<EngineId, Record<EngineId, number>>> = {};
 

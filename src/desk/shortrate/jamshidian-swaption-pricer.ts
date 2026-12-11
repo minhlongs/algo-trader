@@ -34,7 +34,6 @@ export class JamshidianSwaptionPricer {
     const t = optionExpiryYears;
     const T = t + swapTenorYears;
 
-    const B_t_T = this.bondEngine.computeBFactor(a, t, T);
     const sigmaP = (sigma / a) * (1.0 - Math.exp(-a * (T - t))) * Math.sqrt((1.0 - Math.exp(-2.0 * a * t)) / (2.0 * a));
 
     const bondP0T = this.bondEngine.priceZeroCouponBond(params, T).discountFactorP;
