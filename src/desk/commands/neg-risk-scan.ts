@@ -75,7 +75,7 @@ export async function runNegRiskScan(options: {
           lockedProfit,
         });
       }
-    } catch (err) {
+    } catch {
       // Skip market on any error
       continue;
     }

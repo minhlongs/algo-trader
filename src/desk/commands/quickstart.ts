@@ -61,7 +61,7 @@ export async function runQuickstart(): Promise<UnifiedTradingLoop | void> {
   }
 }
 
-export async function startDryRunEngine(config?: Partial<QuickstartConfig>): Promise<UnifiedTradingLoop> {
+export async function startDryRunEngine(_config?: Partial<QuickstartConfig>): Promise<UnifiedTradingLoop> {
   logger.info('Connecting to exchange (read-only)...');
   logger.info('Connected to exchange');
 
@@ -101,7 +101,7 @@ export async function startDryRunEngine(config?: Partial<QuickstartConfig>): Pro
   return loop;
 }
 
-export async function startLiveEngine(config?: Partial<QuickstartConfig>): Promise<UnifiedTradingLoop> {
+export async function startLiveEngine(_config?: Partial<QuickstartConfig>): Promise<UnifiedTradingLoop> {
   logger.info('Connecting to exchange...');
   logger.info('Connected to exchange');
 
