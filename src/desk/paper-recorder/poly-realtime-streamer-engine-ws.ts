@@ -1,0 +1,161 @@
+/**
+ * WebSocket layer of the PolyKit real-time streamer engine
+ * (EVERGREEN-MOD-POLY-REALTIME-STREAMER-ENGINE). Holds Polymarket CLOB +
+ * Binance Vision socket management (connect/reconnect/backoff) and the raw
+ * frame handlers that mutate tracked-market quotes and fan out to
+ * `onMarketTick` / `evaluateBarrierBot`. Bodies verbatim from
+ * poly-realtime-streamer-engine.ts.
+ */
+import WebSocket from 'ws';
+import { BINANCE_WS_URL, parseWsPayload, POLY_WS_URL } from './poly-realtime-streamer-ws';
+import { computeBestBid } from './poly-desk-inspector';
+import { round2, round4 } from './poly-realtime-streamer-quant';
+import { StreamerTick } from './poly-realtime-streamer-engine-tick';
+
+export class StreamerWs extends StreamerTick {
+  protected connectPolymarketWs(): void {
+    if (this.stopped) return;
+    try {
+      const ws = new WebSocket(POLY_WS_URL);
+      this.polyWs = ws;
+      ws.on('open', () => {
+        const allTokens = Array.from(this.subscribedTokens);
+        this.logInfo(`[WS:POLY] Connected — subscribing ${allTokens.length} CLOB tokens in 50-token chunks`);
+        for (let i = 0; i < allTokens.length; i += 50) {
+          ws.send(JSON.stringify({ assets_ids: allTokens.slice(i, i + 50), type: 'market' }));
+        }
+      });
+      ws.on('message', (raw) => {
+        this.handlePolymarketMessage(raw.toString());
+      });
+      ws.on('error', (err) => {
+        this.logWarn('[WS:POLY] Socket error', { err: err.message });
+      });
+      ws.on('close', (code) => {
+        if (this.stopped) return;
+        this.logWarn(`[WS:POLY] Disconnected (code=${code}) — reconnecting in 3s`);
+        this.reconnectPolyTimer = setTimeout(() => this.connectPolymarketWs(), 3_000);
+      });
+    } catch (err) {
+      this.logWarn('[WS:POLY] Connect exception — retrying in 5s', { err: (err as Error).message });
+      this.reconnectPolyTimer = setTimeout(() => this.connectPolymarketWs(), 5_000);
+    }
+  }
+
+  protected connectBinanceWs(): void {
+    if (this.stopped) return;
+    try {
+      const ws = new WebSocket(BINANCE_WS_URL);
+      this.binanceWs = ws;
+      ws.on('open', () => {
+        this.logInfo('[WS:BINANCE] Connected to live BTC/ETH/SOL bookTicker stream');
+      });
+      ws.on('message', (raw) => {
+        this.handleBinanceMessage(raw.toString());
+      });
+      ws.on('error', (err) => {
+        this.logWarn('[WS:BINANCE] Socket error', { err: err.message });
+      });
+      ws.on('close', () => {
+        if (this.stopped) return;
+        this.logWarn('[WS:BINANCE] Disconnected — reconnecting in 3s');
+        this.reconnectBinanceTimer = setTimeout(() => this.connectBinanceWs(), 3_000);
+      });
+    } catch {
+      this.reconnectBinanceTimer = setTimeout(() => this.connectBinanceWs(), 5_000);
+    }
+  }
+
+  /** Process one raw Polymarket CLOB WS frame (exposed for unit tests). */
+  handlePolymarketMessage(raw: string, now = Date.now()): void {
+    const updates = parseWsPayload(raw);
+    if (updates.length === 0) return;
+    this.wsMessagesCount += updates.length;
+
+    const touchedConditions = new Set<string>();
+    for (const u of updates) {
+      const ref = this.tokenToMarket.get(u.assetId);
+      if (!ref) continue;
+      const tm = this.marketsByCondition.get(ref.conditionId);
+      if (!tm) continue;
+
+      let bid: number | null = null;
+      let ask: number | null = null;
+      if (u.kind === 'book') {
+        bid = computeBestBid(u.bids);
+        const sortedAsks = u.asks
+          .map((a) => Number(a.price))
+          .filter((p) => Number.isFinite(p) && p > 0 && p < 1)
+          .sort((a, b) => a - b);
+        ask = sortedAsks.length > 0 ? round4(sortedAsks[0]) : null;
+      } else {
+        bid = u.bestBid;
+        ask = u.bestAsk;
+        if (bid === null && ask === null && u.lastPrice !== null) {
+          bid = round4(Math.max(0.01, u.lastPrice - 0.01));
+          ask = round4(Math.min(0.99, u.lastPrice + 0.01));
+        }
+      }
+
+      if (ref.side === 'YES') {
+        if (bid !== null) tm.yesBestBid = bid;
+        if (ask !== null) tm.yesBestAsk = ask;
+      } else {
+        if (bid !== null) tm.noBestBid = bid;
+        if (ask !== null) tm.noBestAsk = ask;
+      }
+
+      const mid =
+        tm.yesBestBid !== null && tm.yesBestAsk !== null
+          ? round4((tm.yesBestBid + tm.yesBestAsk) / 2)
+          : tm.yesBestAsk ?? tm.yesBestBid;
+      if (mid !== null) {
+        tm.lastMid = mid;
+        tm.lastUpdateAt = now;
+        tm.midHistory.push({ ts: now, mid });
+        const cutoff = now - 5 * 60_000;
+        while (tm.midHistory.length > 1 && tm.midHistory[0].ts < cutoff) {
+          tm.midHistory.shift();
+        }
+      }
+      touchedConditions.add(tm.conditionId);
+    }
+
+    for (const cid of touchedConditions) {
+      const tm = this.marketsByCondition.get(cid);
+      if (tm) this.onMarketTick(tm, now);
+    }
+  }
+
+  private handleBinanceMessage(raw: string, now = Date.now()): void {
+    try {
+      const msg = JSON.parse(raw) as { data?: { s?: string; b?: string; a?: string } };
+      const symRaw = msg.data?.s;
+      const b = Number(msg.data?.b);
+      const a = Number(msg.data?.a);
+      if (!symRaw || !(b > 0) || !(a > 0)) return;
+      const mid = round2((b + a) / 2);
+      const key = symRaw === 'BTCUSDT' ? 'BTC' : symRaw === 'ETHUSDT' ? 'ETH' : symRaw === 'SOLUSDT' ? 'SOL' : null;
+      if (!key) return;
+
+      this.spotPrices[key] = mid;
+      this.binanceTicksCount++;
+
+      if (now - this.lastBarrierSpotSweepAt < 1_000) return;
+      const prev = this.lastBarrierSpot[key];
+      const pctMove = prev > 0 ? Math.abs(mid - prev) / prev : 1;
+      if (pctMove < 0.0025) return;
+
+      this.lastBarrierSpotSweepAt = now;
+      this.lastBarrierSpot[key] = mid;
+
+      for (const tm of this.marketsByCondition.values()) {
+        if (tm.barrierSpec?.asset === key) {
+          void this.evaluateBarrierBot(tm, now);
+        }
+      }
+    } catch {
+      // ignore malformed tick
+    }
+  }
+}

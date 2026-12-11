@@ -1,0 +1,197 @@
+/**
+ * Core state + lifecycle skeleton of the PolyKit real-time streamer engine
+ * (EVERGREEN-MOD-POLY-REALTIME-STREAMER-ENGINE). Holds every shared field,
+ * the constructor, logging/async-tracking helpers, graceful stop, token
+ * subscription, brain-queue insertion, MTM flush and heartbeat. Domain
+ * behaviour lives in the linear mixin chain:
+ * StreamerCore -> Universe -> Execution -> Tick -> Ws -> Brain -> Maintenance
+ * -> Watch -> Lifecycle, which the final `PolyRealtimeStreamer` class extends
+ * verbatim.
+ */
+import WebSocket from 'ws';
+import { logger } from '../../shared/utils/logger';
+import type { FairValueRow, PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
+import type { GammaBinaryMarket } from './qwen-batch-runner';
+import type { BatchBooksFetcher, BrainTask, TrackedMarket } from './poly-realtime-streamer-types';
+import type {
+  PolyStreamerOptions,
+  WatchAdverseAlert,
+  WatchBotExecution,
+  WatchTriggerEvent,
+} from './poly-realtime-streamer-watch-types';
+
+export class StreamerCore {
+  protected readonly store: SqlitePaperStore;
+  protected readonly llmUrl: string;
+  protected readonly llmModel: string;
+  protected readonly maxMarkets: number;
+  protected readonly minEdge: number;
+  protected readonly minConfidence: number;
+  protected readonly fairTtlMs: number;
+  protected readonly bankrollUsd: number;
+  protected readonly maxOpenPositions: number;
+  protected readonly runDurationMs?: number;
+  protected readonly disableNews: boolean;
+  protected readonly disableBinanceWs: boolean;
+  protected readonly silentLogs: boolean;
+  protected readonly marketFetcher?: () => Promise<GammaBinaryMarket[]>;
+  protected readonly batchBooksFetcher?: BatchBooksFetcher;
+  protected readonly pendingAsyncOps = new Set<Promise<unknown>>();
+  protected onWatchEvent?: (ev: {
+    trigger: WatchTriggerEvent;
+    reason: string;
+    conditionId?: string;
+    execution?: WatchBotExecution;
+    adverse?: WatchAdverseAlert;
+  }) => void;
+
+  protected polyWs: WebSocket | null = null;
+  protected binanceWs: WebSocket | null = null;
+  protected stopped = false;
+
+  protected readonly marketsByCondition = new Map<string, TrackedMarket>();
+  protected readonly tokenToMarket = new Map<string, { conditionId: string; side: 'YES' | 'NO' }>();
+  protected readonly subscribedTokens = new Set<string>();
+  protected readonly fairValues = new Map<string, FairValueRow>();
+  protected readonly openTrades = new Map<string, PaperTradeRow>();
+  protected readonly inFlightEntries = new Set<string>();
+  protected readonly inFlightExits = new Set<string>();
+  protected readonly cooldownMap = new Map<string, { at: number; pYes: number }>();
+  protected readonly reauditCooldown = new Map<string, number>();
+  protected readonly shockCooldown = new Map<string, number>();
+  protected readonly seenHeadlines = new Map<string, Set<string>>();
+
+  protected readonly brainQueue: BrainTask[] = [];
+  protected readonly spotPrices: Record<'BTC' | 'ETH' | 'SOL', number> = { BTC: 0, ETH: 0, SOL: 0 };
+  protected readonly sigma1m: Record<'BTC' | 'ETH' | 'SOL', number> = {
+    BTC: 0.0008,
+    ETH: 0.001,
+    SOL: 0.0014,
+  };
+  protected lastBarrierSpotSweepAt = 0;
+  protected lastBarrierSpot: Record<'BTC' | 'ETH' | 'SOL', number> = { BTC: 0, ETH: 0, SOL: 0 };
+
+  protected wsMessagesCount = 0;
+  protected binanceTicksCount = 0;
+  protected sniperEntriesCount = 0;
+  protected barrierEntriesCount = 0;
+  protected qwenCalibrationsCount = 0;
+  protected earlyExitsCount = 0;
+
+  protected timers: ReturnType<typeof setInterval>[] = [];
+  protected reconnectPolyTimer: ReturnType<typeof setTimeout> | null = null;
+  protected reconnectBinanceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(store: SqlitePaperStore, opts: PolyStreamerOptions = {}) {
+    this.store = store;
+    this.llmUrl = (opts.llmUrl ?? 'http://127.0.0.1:8089/v1').replace(/\/+$/, '');
+    this.llmModel = opts.llmModel ?? 'Qwen4-35B-A3B';
+    this.maxMarkets = opts.maxMarkets ?? 60;
+    this.minEdge = opts.minEdge ?? 0.05;
+    this.minConfidence = opts.minConfidence ?? 0.62;
+    this.fairTtlMs = (opts.fairTtlMin ?? 25) * 60_000;
+    this.bankrollUsd = opts.bankrollUsd ?? 1000;
+    this.maxOpenPositions = opts.maxOpenPositions ?? 20;
+    this.runDurationMs = opts.runDurationMs;
+    this.disableNews = opts.disableNews ?? false;
+    this.disableBinanceWs = opts.disableBinanceWs ?? false;
+    this.silentLogs = opts.silentLogs ?? false;
+    this.marketFetcher = opts.marketFetcher;
+    this.batchBooksFetcher = opts.batchBooksFetcher;
+  }
+
+  protected logInfo(msg: string): void {
+    if (!this.silentLogs) logger.info(msg);
+  }
+
+  protected logWarn(msg: string, meta?: Record<string, unknown>): void {
+    if (!this.silentLogs) logger.warn(msg, meta);
+  }
+
+  /** Track background tick-triggered async work so tests can await deterministically. */
+  protected trackAsync<T>(p: Promise<T>): void {
+    this.pendingAsyncOps.add(p);
+    void p.finally(() => {
+      this.pendingAsyncOps.delete(p);
+    });
+  }
+
+  async flushPendingOps(): Promise<void> {
+    while (this.pendingAsyncOps.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingAsyncOps));
+    }
+  }
+
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    for (const t of this.timers) clearInterval(t);
+    this.timers = [];
+    if (this.reconnectPolyTimer) clearTimeout(this.reconnectPolyTimer);
+    if (this.reconnectBinanceTimer) clearTimeout(this.reconnectBinanceTimer);
+    this.flushMtmSnapshot();
+    try {
+      this.polyWs?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      this.binanceWs?.close();
+    } catch {
+      // ignore
+    }
+    this.logInfo('[STREAM:STOP] Real-time multi-bot streamer stopped gracefully');
+  }
+
+  protected subscribeTokens(tokenIds: string[]): void {
+    const clean = tokenIds.filter((t) => !this.subscribedTokens.has(t));
+    if (clean.length === 0) return;
+    for (const t of clean) this.subscribedTokens.add(t);
+
+    if (this.polyWs?.readyState === WebSocket.OPEN) {
+      for (let i = 0; i < clean.length; i += 50) {
+        const chunk = clean.slice(i, i + 50);
+        this.polyWs.send(JSON.stringify({ assets_ids: chunk, type: 'market' }));
+      }
+    }
+  }
+
+  protected enqueueBrainTask(task: BrainTask): void {
+    const existingIdx = this.brainQueue.findIndex(
+      (t) => t.conditionId === task.conditionId && t.tradeId === task.tradeId,
+    );
+    if (existingIdx >= 0) {
+      if (task.priority < this.brainQueue[existingIdx].priority) {
+        this.brainQueue[existingIdx] = task;
+      }
+      return;
+    }
+    if (this.brainQueue.length >= 80 && task.priority >= 3) return;
+    this.brainQueue.push(task);
+    this.brainQueue.sort((a, b) => a.priority - b.priority || a.queuedAt - b.queuedAt);
+  }
+
+  protected flushMtmSnapshot(): void {
+    const now = Date.now();
+    for (const t of this.openTrades.values()) {
+      if (t.mtm_price !== null && t.mtm_pnl !== null && t.clv_bps !== null) {
+        this.store.updateTradeMtm(t.id, {
+          mtmPrice: t.mtm_price,
+          mtmPnl: t.mtm_pnl,
+          clvBps: t.clv_bps,
+          updatedAt: t.mtm_updated_at ?? now,
+        });
+      }
+    }
+  }
+
+  protected logHeartbeat(): void {
+    const activeOpen = Array.from(this.openTrades.values()).filter((t) => (t.mode ?? 'active') === 'active');
+    const mtmSum = activeOpen.reduce((acc, t) => acc + (t.mtm_pnl ?? 0), 0);
+    const stats = this.store.stats();
+    const spots = `BTC=$${this.spotPrices.BTC || '-'} ETH=$${this.spotPrices.ETH || '-'} SOL=$${this.spotPrices.SOL || '-'}`;
+    logger.info(
+      `[STREAM:HEARTBEAT] wsMsgs=${this.wsMessagesCount} binanceTicks=${this.binanceTicksCount} | markets=${this.marketsByCondition.size} fairValues=${this.fairValues.size} qwenQueue=${this.brainQueue.length} | entries(sniper=${this.sniperEntriesCount},barrier=${this.barrierEntriesCount},qwenCal=${this.qwenCalibrationsCount},exits=${this.earlyExitsCount}) | active=${activeOpen.length}/${this.maxOpenPositions} mtm=${mtmSum >= 0 ? '+' : ''}$${mtmSum.toFixed(2)} realized=${stats.totalPnl >= 0 ? '+' : ''}$${stats.totalPnl.toFixed(2)} | ${spots}`,
+    );
+  }
+}

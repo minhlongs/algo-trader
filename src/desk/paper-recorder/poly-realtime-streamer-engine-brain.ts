@@ -1,0 +1,251 @@
+/**
+ * Qwen 4 brain layer of the PolyKit real-time streamer engine
+ * (EVERGREEN-MOD-POLY-REALTIME-STREAMER-ENGINE). Holds the continuous
+ * 1-slot brain loop, live market calibration (inspect + news + fair-value
+ * upsert + P0 stop re-audit + immediate entry), the LLM JSON query helper
+ * with thinking-mode fallback, and the breaking-news delta poller. Bodies
+ * verbatim from poly-realtime-streamer-engine.ts.
+ */
+import { logger } from '../../shared/utils/logger';
+import { inspectMarketLive } from './poly-desk-inspector';
+import { fetchMarketNewsHeadlines, type NewsHeadline } from './qwen-batch-runner';
+import { evaluateStrategyTournament } from './strategy-tournament';
+import { round4 } from './poly-realtime-streamer-quant';
+import { parseBrainVerdict } from './poly-realtime-streamer-engine-parse';
+import type { BrainVerdict } from './poly-realtime-streamer-watch-types';
+import type { FairValueRow } from './sqlite-paper-store';
+import type { BrainTask, TrackedMarket } from './poly-realtime-streamer-types';
+import { StreamerWs } from './poly-realtime-streamer-engine-ws';
+
+export class StreamerBrain extends StreamerWs {
+  protected async runQwenBrainLoop(): Promise<void> {
+    while (!this.stopped) {
+      const task = this.brainQueue.shift();
+      if (!task) {
+        await new Promise((r) => setTimeout(r, 1_500));
+        continue;
+      }
+
+      const tm = this.marketsByCondition.get(task.conditionId);
+      if (!tm) continue;
+
+      try {
+        await this.calibrateWithQwenBrain(tm, task);
+      } catch (err) {
+        logger.warn('[QWEN:ERR] Brain task failed', {
+          conditionId: task.conditionId,
+          err: (err as Error).message,
+        });
+      }
+
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
+  private async calibrateWithQwenBrain(tm: TrackedMarket, task: BrainTask): Promise<void> {
+    const now = Date.now();
+    const midApprox = tm.lastMid ?? 0.5;
+    const [inspectRes, newsRes] = await Promise.allSettled([
+      inspectMarketLive(tm.conditionId, { sizeUsd: 40 }),
+      this.disableNews
+        ? Promise.resolve([] as NewsHeadline[])
+        : fetchMarketNewsHeadlines(
+            {
+              conditionId: tm.conditionId,
+              question: tm.question,
+              description: tm.description,
+              yesPrice: midApprox,
+              noPrice: 1 - midApprox,
+              volume24hr: tm.volume24hr,
+              liquidity: tm.liquidity,
+              endDateIso: tm.endDateIso,
+            },
+            now,
+          ),
+    ]);
+    const report = inspectRes.status === 'fulfilled' ? inspectRes.value : null;
+    const headlines = newsRes.status === 'fulfilled' ? newsRes.value : tm.headlines;
+    if (!report) return;
+    tm.headlines = headlines;
+
+    const board = evaluateStrategyTournament(this.store, { now });
+    const armSummary = board
+      .map((s) => `${s.name} [${s.status.toUpperCase()} kelly=${s.kellyMultiplier.toFixed(2)}x]: ${s.ruleDirective}`)
+      .join('\n');
+
+    const yAsk = report.yes.vwapPrice ?? report.yes.bestAsk;
+    const nAsk = report.no.vwapPrice ?? report.no.bestAsk;
+    const newsLines =
+      headlines.length > 0
+        ? headlines.slice(0, 4).map((h) => `- [${h.source}] ${h.title}`).join('\n')
+        : '- none in last 3d';
+
+    const spotContext =
+      this.spotPrices.BTC > 0
+        ? `Live crypto spots: BTC=$${this.spotPrices.BTC} ETH=$${this.spotPrices.ETH} SOL=$${this.spotPrices.SOL}`
+        : '';
+
+    const systemPrompt = [
+      'You are the continuous real-time Polymarket calibration brain (Paper Mode).',
+      'Think concisely (<350 words) and respond ONLY with valid JSON:',
+      '{"probability": <float 0.02..0.98>, "confidence": <float 0.0..1.0>, "strategyArm": "<one of the 5 arm names>", "reasoning": "<catalyst + main risk in <=160 chars>"}',
+      'Use strategyArm ONLY from: catalyst-news-lag, barrier-vol-quant, endgame-bond, overreaction-fade, macro-consensus-arb.',
+    ].join('\n');
+
+    const userPrompt = [
+      `Trigger: ${task.reason} | Theme: ${report.theme} | Expiry: ${report.endDateIso ?? '?'} (${report.hoursToExpiry ?? '?'}h left)`,
+      `Question: ${report.question}`,
+      `YES book: bid=${report.yes.bestBid ?? '-'} ask=${yAsk ?? '-'} effPrice=$${report.yes.effectiveCostWithFee ?? '-'} (slip=${report.yes.slippageBps}bps)`,
+      `NO  book: bid=${report.no.bestBid ?? '-'} ask=${nAsk ?? '-'} effPrice=$${report.no.effectiveCostWithFee ?? '-'} (slip=${report.no.slippageBps}bps)`,
+      `UMA Risk: ${report.uma.riskLevel} ${report.uma.flags.map((f) => f.code).join(',') || 'NONE'}`,
+      spotContext,
+      `Recent news:\n${newsLines}`,
+      `Rules: ${report.description.replace(/\s+/g, ' ').trim().slice(0, 550)}`,
+      `5 Strategy Arms:\n${armSummary}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const verdict = await this.queryQwenJson(systemPrompt, userPrompt);
+    if (!verdict) return;
+
+    this.qwenCalibrationsCount++;
+    const midNow = report.yes.bestBid !== null && report.yes.bestAsk !== null
+      ? round4((report.yes.bestBid + report.yes.bestAsk) / 2)
+      : tm.lastMid ?? 0.5;
+
+    const fvRow: FairValueRow = {
+      condition_id: tm.conditionId,
+      question: tm.question,
+      yes_token_id: tm.yesTokenId,
+      no_token_id: tm.noTokenId,
+      fair_prob_yes: verdict.probability,
+      confidence: verdict.confidence,
+      strategy_arm: verdict.strategyArm,
+      theme: report.theme,
+      thesis: verdict.reasoning,
+      calibrated_mid: midNow,
+      updated_at: now,
+      expires_at: now + this.fairTtlMs,
+    };
+    this.store.upsertFairValue(fvRow);
+    this.fairValues.set(tm.conditionId, fvRow);
+
+    logger.info(
+      `[QWEN:CAL] pYes=${verdict.probability.toFixed(3)} conf=${verdict.confidence.toFixed(2)} arm=${verdict.strategyArm} mktMid=${midNow.toFixed(3)} (${task.reason}) | ${tm.question.slice(0, 58)}`,
+    );
+
+    // P0 Stop Re-Audit on bleeding open position
+    if (task.tradeId) {
+      const openTrade = this.openTrades.get(task.tradeId);
+      if (openTrade) {
+        const pWin = openTrade.side === 'YES' ? verdict.probability : 1 - verdict.probability;
+        const liveBid = openTrade.side === 'YES' ? report.yes.bestBid : report.no.bestBid;
+        if (liveBid !== null && pWin < liveBid - 0.02) {
+          await this.executeVerifiedEarlyExit(openTrade, tm, 'thesis-broken-reaudit', now);
+          return;
+        }
+      }
+    }
+
+    // Attempt immediate L2 entry if live book clears edge right now
+    await this.fireEntryFromBot(
+      {
+        conditionId: tm.conditionId,
+        question: tm.question,
+        description: tm.description,
+        endDateIso: tm.endDateIso,
+        yesTokenId: tm.yesTokenId,
+        noTokenId: tm.noTokenId,
+        pYes: verdict.probability,
+        confidence: verdict.confidence,
+        strategyArm: verdict.strategyArm,
+        thesis: verdict.reasoning,
+        triggerSource: `qwen-${task.reason.split(' ')[0]}`,
+      },
+      now,
+    );
+  }
+
+  private async queryQwenJson(systemPrompt: string, userPrompt: string): Promise<BrainVerdict | null> {
+    const endpoint = `${this.llmUrl}/chat/completions`;
+    const runCall = async (extra: Record<string, unknown>) => {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: this.llmModel,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature: 0.15,
+          ...extra,
+        }),
+        signal: AbortSignal.timeout(70_000),
+      });
+      if (!resp.ok) return null;
+      const d = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      return parseBrainVerdict(d.choices?.[0]?.message?.content ?? '');
+    };
+
+    try {
+      const primary = await runCall({ max_tokens: 1536 });
+      if (primary) return primary;
+      return await runCall({
+        max_tokens: 400,
+        temperature: 0.1,
+        chat_template_kwargs: { enable_thinking: false },
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  protected async pollBreakingNewsDeltas(): Promise<void> {
+    if (this.stopped) return;
+    const now = Date.now();
+    const topSlice = Array.from(this.marketsByCondition.values())
+      .sort((a, b) => b.volume24hr - a.volume24hr)
+      .slice(0, 18);
+
+    for (const tm of topSlice) {
+      if (this.stopped) break;
+      const headlines = await fetchMarketNewsHeadlines(
+        {
+          conditionId: tm.conditionId,
+          question: tm.question,
+          description: tm.description,
+          yesPrice: tm.lastMid ?? 0.5,
+          noPrice: 1 - (tm.lastMid ?? 0.5),
+          volume24hr: tm.volume24hr,
+          liquidity: tm.liquidity,
+          endDateIso: tm.endDateIso,
+        },
+        now,
+      );
+      if (headlines.length === 0) continue;
+
+      let prevSeen = this.seenHeadlines.get(tm.conditionId);
+      if (!prevSeen) {
+        prevSeen = new Set(headlines.map((h) => h.title.toLowerCase()));
+        this.seenHeadlines.set(tm.conditionId, prevSeen);
+        tm.headlines = headlines;
+        continue;
+      }
+
+      const fresh = headlines.filter((h) => !prevSeen!.has(h.title.toLowerCase()));
+      if (fresh.length > 0) {
+        for (const f of fresh) prevSeen.add(f.title.toLowerCase());
+        tm.headlines = headlines;
+        logger.info(`[NEWS:DELTA] ${fresh.length} new headline(s) for ${tm.question.slice(0, 50)} -> P2 Qwen`);
+        this.enqueueBrainTask({
+          conditionId: tm.conditionId,
+          priority: 2,
+          reason: `news-delta: ${fresh[0].title.slice(0, 40)}`,
+          queuedAt: now,
+        });
+      }
+    }
+  }
+}

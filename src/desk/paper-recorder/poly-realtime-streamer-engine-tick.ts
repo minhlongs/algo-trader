@@ -1,0 +1,218 @@
+/**
+ * Per-tick reaction layer of the PolyKit real-time streamer engine
+ * (EVERGREEN-MOD-POLY-REALTIME-STREAMER-ENGINE). Holds the live MTM/CLV +
+ * instant take-profit path, the deep-adverse P0 re-audit, the PM-05 early
+ * warning, Bot 1 fair-value WS sniper, Bot 2 crypto barrier bot and Bot 3
+ * WS shock detector. Bodies verbatim from poly-realtime-streamer-engine.ts.
+ */
+import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
+import { computeCryptoBarrierProbYes, round2, round4 } from './poly-realtime-streamer-quant';
+import { EARLY_WARNING_CLV_BPS } from './poly-realtime-streamer-risk-guards';
+import type { TrackedMarket } from './poly-realtime-streamer-types';
+import { StreamerExecution } from './poly-realtime-streamer-engine-execution';
+
+export class StreamerTick extends StreamerExecution {
+  protected onMarketTick(tm: TrackedMarket, now: number): void {
+    // 1. Live MTM/CLV & Instant Take-Profit Exit on Open Positions
+    for (const trade of this.openTrades.values()) {
+      if (trade.market_id !== tm.conditionId) continue;
+      const rawBid = trade.side === 'YES' ? tm.yesBestBid : tm.noBestBid;
+      const rawAsk = trade.side === 'YES' ? tm.yesBestAsk : tm.noBestAsk;
+      if (rawBid === null) continue;
+
+      const mid = rawAsk !== null ? (rawBid + rawAsk) / 2 : rawBid;
+      const cat = classifyMarketCategory(`${tm.question} ${tm.theme}`);
+      const feeRate = calcTakerFee(cat, rawBid);
+      const liqPrice = round4(Math.max(0.001, rawBid * (1 - feeRate)));
+      const shares = trade.size_usd / trade.entry_price;
+      const mtmPnl = round2(shares * liqPrice - trade.size_usd);
+      const clvBps = Math.round((mid - trade.entry_price) * 10_000);
+
+      trade.mtm_price = liqPrice;
+      trade.mtm_pnl = mtmPnl;
+      trade.clv_bps = clvBps;
+      trade.mtm_updated_at = now;
+
+      const maxProfit = shares - trade.size_usd;
+      const capturedRatio = maxProfit > 0 ? mtmPnl / maxProfit : 0;
+      if (liqPrice >= 0.95 || (capturedRatio >= 0.78 && mtmPnl >= 7.5)) {
+        this.trackAsync(
+          this.executeVerifiedEarlyExit(trade, tm, liqPrice >= 0.95 ? 'auto-tp-95c' : 'ws-take-profit', now),
+        );
+      } else if (clvBps <= -1000) {
+        // Hard stop-reaudit: position deeply adverse, P0 brain re-audit
+        this.onWatchEvent?.({
+          trigger: 'ADVERSE_OPEN_POSITION',
+          reason: `open trade ${trade.id} clv=${clvBps}bps`,
+          conditionId: tm.conditionId,
+          adverse: {
+            tradeId: trade.id,
+            conditionId: tm.conditionId,
+            mode: trade.mode === 'shadow' ? 'shadow' : 'active',
+            strategy: trade.strategy,
+            side: trade.side,
+            entryPrice: trade.entry_price,
+            liqPrice,
+            mtmPnl,
+            clvBps,
+            question: tm.question,
+          },
+        });
+        const lastAudit = this.reauditCooldown.get(trade.id) ?? 0;
+        if (now - lastAudit > 10 * 60_000) {
+          this.reauditCooldown.set(trade.id, now);
+          this.enqueueBrainTask({
+            conditionId: tm.conditionId,
+            priority: 0,
+            reason: `stop-reaudit clv=${clvBps}bps`,
+            queuedAt: now,
+            tradeId: trade.id,
+          });
+        }
+      } else if (clvBps <= EARLY_WARNING_CLV_BPS) {
+        // PM-05 early-warning: position moderately adverse (e.g. -500 bps on
+        // a 0.65 entry ≈ 9.5% relative decline). Enqueue a P1 brain re-audit so
+        // the Qwen brain evaluates thesis integrity before losses deepen to the
+        // hard -1000 bps threshold. Uses a separate cooldown key to avoid
+        // blocking the hard-stop re-audit when CLV crosses -1000 later.
+        this.onWatchEvent?.({
+          trigger: 'ADVERSE_OPEN_POSITION',
+          reason: `early-warning trade ${trade.id} clv=${clvBps}bps`,
+          conditionId: tm.conditionId,
+          adverse: {
+            tradeId: trade.id,
+            conditionId: tm.conditionId,
+            mode: trade.mode === 'shadow' ? 'shadow' : 'active',
+            strategy: trade.strategy,
+            side: trade.side,
+            entryPrice: trade.entry_price,
+            liqPrice,
+            mtmPnl,
+            clvBps,
+            question: tm.question,
+          },
+        });
+        const earlyKey = `${trade.id}:early`;
+        const lastEarlyAudit = this.reauditCooldown.get(earlyKey) ?? 0;
+        if (now - lastEarlyAudit > 10 * 60_000) {
+          this.reauditCooldown.set(earlyKey, now);
+          this.enqueueBrainTask({
+            conditionId: tm.conditionId,
+            priority: 1,
+            reason: `early-warning-reaudit clv=${clvBps}bps`,
+            queuedAt: now,
+            tradeId: trade.id,
+          });
+        }
+      }
+    }
+
+    // 2. Bot 1: Qwen Fair-Value WS Sniper (<500ms react when WS ask crosses fair prob)
+    const fv = this.fairValues.get(tm.conditionId);
+    if (fv && fv.expires_at > now && fv.confidence >= this.minConfidence) {
+      const yGap = tm.yesBestAsk !== null ? fv.fair_prob_yes - tm.yesBestAsk : -1;
+      const nGap = tm.noBestAsk !== null ? 1 - fv.fair_prob_yes - tm.noBestAsk : -1;
+      if (Math.max(yGap, nGap) >= this.minEdge + 0.003) {
+        this.trackAsync(
+          this.fireEntryFromBot(
+            {
+              conditionId: tm.conditionId,
+              question: tm.question,
+              description: tm.description,
+              endDateIso: tm.endDateIso,
+              yesTokenId: tm.yesTokenId,
+              noTokenId: tm.noTokenId,
+              pYes: fv.fair_prob_yes,
+              confidence: fv.confidence,
+              strategyArm: fv.strategy_arm,
+              thesis: fv.thesis,
+              triggerSource: 'ws-fair-sniper',
+            },
+            now,
+          ),
+        );
+      }
+    }
+
+    // 3. Bot 2: Crypto Spot/Vol Barrier Bot
+    if (tm.barrierSpec) {
+      this.trackAsync(this.evaluateBarrierBot(tm, now));
+    }
+
+    // 4. Bot 3: 5m WS Shock Detector -> P1 Qwen Calibration
+    if (tm.midHistory.length >= 2 && tm.lastMid !== null) {
+      const oldest = tm.midHistory[0];
+      const delta = tm.lastMid - oldest.mid;
+      const lastShock = this.shockCooldown.get(tm.conditionId) ?? 0;
+      if (Math.abs(delta) >= 0.03 && now - lastShock > 3 * 60_000) {
+        this.shockCooldown.set(tm.conditionId, now);
+        const shockReason = `ws-price-shock ${delta > 0 ? '+' : ''}${(delta * 100).toFixed(1)}c (${tm.question.slice(0, 48)})`;
+        this.logInfo(
+          `[WS:SHOCK] ${tm.conditionId.slice(0, 12)} mid ${(oldest.mid * 100).toFixed(1)}c -> ${(tm.lastMid * 100).toFixed(1)}c (${delta > 0 ? '+' : ''}${(delta * 100).toFixed(1)}c in 5m) -> P1 Qwen`,
+        );
+        this.onWatchEvent?.({
+          trigger: 'WS_PRICE_SHOCK',
+          reason: shockReason,
+          conditionId: tm.conditionId,
+        });
+        this.enqueueBrainTask({
+          conditionId: tm.conditionId,
+          priority: 1,
+          reason: shockReason,
+          queuedAt: now,
+        });
+      }
+    }
+  }
+
+  protected async evaluateBarrierBot(tm: TrackedMarket, now: number): Promise<void> {
+    if (!tm.barrierSpec) return;
+    const spot = this.spotPrices[tm.barrierSpec.asset];
+    const sig = this.sigma1m[tm.barrierSpec.asset];
+    if (!(spot > 0) || !(sig > 0)) return;
+
+    const pYes = computeCryptoBarrierProbYes(tm.barrierSpec, spot, sig);
+    if (pYes === null) {
+      this.enqueueBrainTask({
+        conditionId: tm.conditionId,
+        priority: 1,
+        reason: 'barrier-already-crossed-verify',
+        queuedAt: now,
+      });
+      return;
+    }
+
+    const refMid = tm.lastMid ?? 0.5;
+    const rawDiv = Math.abs(pYes - refMid);
+    if (rawDiv > 0.28) {
+      this.enqueueBrainTask({
+        conditionId: tm.conditionId,
+        priority: 1,
+        reason: `barrier-anomaly-div=${(rawDiv * 100).toFixed(1)}%`,
+        queuedAt: now,
+      });
+      return;
+    }
+
+    const yEdge = tm.yesBestAsk !== null ? pYes - tm.yesBestAsk : -1;
+    const nEdge = tm.noBestAsk !== null ? 1 - pYes - tm.noBestAsk : -1;
+    if (Math.max(yEdge, nEdge) < 0.065) return;
+
+    await this.fireEntryFromBot(
+      {
+        conditionId: tm.conditionId,
+        question: tm.question,
+        description: tm.description,
+        endDateIso: tm.endDateIso,
+        yesTokenId: tm.yesTokenId,
+        noTokenId: tm.noTokenId,
+        pYes,
+        confidence: 0.74,
+        strategyArm: 'barrier-vol-quant',
+        thesis: `${tm.barrierSpec.asset} spot=$${spot} sigma1m=${(sig * 100).toFixed(3)}% barrier=${tm.barrierSpec.strike} ${tm.barrierSpec.direction} (${tm.barrierSpec.hoursLeft.toFixed(1)}h left); risk: volatility regime jump`,
+        triggerSource: 'ws-barrier-quant',
+      },
+      now,
+    );
+  }
+}
