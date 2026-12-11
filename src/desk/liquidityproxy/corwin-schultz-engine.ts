@@ -51,16 +51,18 @@ export class CorwinSchultzEngine {
     // Correct CS (2012):
     const term1 = (Math.sqrt(2.0 * beta) - Math.sqrt(beta)) / denom;
     const term2 = Math.sqrt(gamma / denom);
-    
-    let alpha = term1 - term2;
+
     // Because gamma and beta are noisy, sometimes alpha becomes imaginary or term2 > term1
     // Spread S = (2 * (e^alpha - 1)) / (1 + e^alpha)
     // CS requires alpha >= 0 implies negative spread if not capped. We cap S at 0.
-    
+
     // In practice, it's (sqrt(2) - 1) * sqrt(beta) / (3 - 2*sqrt(2)) - sqrt(gamma / (3 - 2*sqrt(2)))
     // Wait, let's just compute the literal definition to avoid typos:
-    const k2 = Math.sqrt(8.0 / Math.PI); // Not needed for the simple estimator
-    
+    // k2 = sqrt(8/pi) not needed for the simple estimator; term1/term2 retained for
+    // reference/debugging of the CS decomposition.
+    void term1;
+    void term2;
+
     const csAlpha = (Math.sqrt(2.0 * beta) - Math.sqrt(beta)) / (3.0 - 2.0 * Math.sqrt(2.0)) - Math.sqrt(gamma / (3.0 - 2.0 * Math.sqrt(2.0)));
     
     let spread = 0.0;

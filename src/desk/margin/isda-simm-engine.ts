@@ -21,8 +21,6 @@ export class IsdaSimmEngine {
     }
 
     let netWeightedDeltaTotal = 0;
-    let netWeightedVegaTotal = 0;
-    let netWeightedCurvatureTotal = 0;
 
     const weightedDeltas: number[] = [];
     const weightedVegas: number[] = [];
@@ -41,8 +39,8 @@ export class IsdaSimmEngine {
       weightedCurvatures.push(wCurv);
 
       netWeightedDeltaTotal += Math.abs(wDelta);
-      netWeightedVegaTotal += Math.abs(wVega);
-      netWeightedCurvatureTotal += Math.abs(wCurv);
+      // Vega & curvature totals intentionally not accumulated here — ISDA SIMM
+      // aggregates vega/curvature via correlation matrix in aggregateSensitivities().
     }
 
     // Concentration scaling factor
