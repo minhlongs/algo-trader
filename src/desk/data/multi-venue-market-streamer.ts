@@ -4,6 +4,7 @@
  */
 
 import { EventEmitter } from 'events';
+import WebSocket from 'ws';
 import { logger } from '../../shared/utils/logger';
 import {
   VENUE_URLS, sendVenueSubscription, createInitialVenueState,
@@ -99,7 +100,7 @@ export class MultiVenueMarketStreamer extends EventEmitter {
     if (!this.isRunning) return;
     try {
       const url = VENUE_URLS[venue];
-      const ws = this.wsFactory ? this.wsFactory(url) : (new (require('ws'))(url) as WebSocketLike);
+      const ws = this.wsFactory ? this.wsFactory(url) : new WebSocket(url);
       this.connections.set(venue, ws);
       ws.on('open', () => this.handleOpen(venue, ws));
       ws.on('message', (data: unknown) => this.handleMessage(venue, data));

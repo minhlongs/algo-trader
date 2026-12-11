@@ -19,7 +19,6 @@ import { Topics } from '../../shared/messaging/topic-schema';
 import { logger } from '../../shared/utils/logger';
 import type { DependencyGraph, GammaMarket } from '../../shared/types/semantic-relationships';
 
-const DEEPSEEK_TIMEOUT_MS = 90_000;
 const RETRY_LIMIT = 3;
 const RETRY_DELAY_MS = 2_000;
 
