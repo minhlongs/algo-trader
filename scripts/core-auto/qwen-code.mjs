@@ -792,6 +792,33 @@ export async function sleepInterruptible(totalSec, pausePath) {
   }
 }
 
+export function classifyCoreWaveExit({
+  pausedReason,
+  consecutiveRecoverableBreakers = 0,
+  maxRecoverableBreakers = 3,
+}) {
+  if (
+    pausedReason === 'hardware-emergency-low-disk' ||
+    pausedReason === 'fast-fail-circuit-breaker'
+  ) {
+    return { action: 'halt', nextConsecutive: consecutiveRecoverableBreakers };
+  }
+  if (
+    pausedReason === 'max-stale-handoff-retries-exceeded' ||
+    pausedReason === 'max-chain-retries-exceeded'
+  ) {
+    const nextConsecutive = consecutiveRecoverableBreakers + 1;
+    return {
+      action: nextConsecutive >= maxRecoverableBreakers ? 'halt' : 'rotate-recover',
+      nextConsecutive,
+    };
+  }
+  if (pausedReason === 'clean-session-rotation') {
+    return { action: 'rotate-clean', nextConsecutive: 0 };
+  }
+  return { action: 'continue', nextConsecutive: 0 };
+}
+
 async function cmdUi(cfg, openTerminal = false) {
   ensureWorktree(cfg);
   const endpoint = await resolveBackendEndpoint(cfg);
@@ -832,6 +859,7 @@ async function cmdUi(cfg, openTerminal = false) {
   }
 
   let fastExits = 0;
+  let consecutiveRecoverableBreakers = 0;
   while (!fs.existsSync(cfg.pausePath)) {
     // Keep worktree synced with main during idle polling so new commits/fixes are immediately visible
     try {
@@ -973,14 +1001,23 @@ async function cmdUi(cfg, openTerminal = false) {
     }
 
     if (fs.existsSync(cfg.pausePath)) break;
-    if (
-      pausedReason === 'hardware-emergency-low-disk' ||
-      pausedReason === 'fast-fail-circuit-breaker' ||
-      pausedReason === 'max-chain-retries-exceeded' ||
-      pausedReason === 'max-stale-handoff-retries-exceeded'
-    ) {
+    const verdict = classifyCoreWaveExit({
+      pausedReason,
+      consecutiveRecoverableBreakers,
+      maxRecoverableBreakers: 3,
+    });
+    consecutiveRecoverableBreakers = verdict.nextConsecutive;
+    if (verdict.action === 'halt') {
       console.error(`[qwen-code] Halting R&D loop due to circuit breaker: ${pausedReason}`);
       process.exit(1);
+    }
+    if (verdict.action === 'rotate-recover') {
+      fastExits = 0;
+      console.warn(
+        `[qwen-code] Recovering from ${pausedReason} (${consecutiveRecoverableBreakers}/3) -> rotating to fresh AgentKit KV session in 3s...`,
+      );
+      await new Promise((r) => setTimeout(r, 3000));
+      continue;
     }
     if (pausedReason === 'idle-no-alpha-hypotheses') {
       const backoffSec = Math.max(30, Number(process.env.QWEN_CODE_IDLE_POLL_SEC) || 300);

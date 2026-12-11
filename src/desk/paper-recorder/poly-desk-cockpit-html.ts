@@ -46,7 +46,7 @@ export function renderDeskCockpitHtml(): string {
 </head>
 <body>
 <div class="top">
-  <div class="brand"><span class="go">POLYKIT &lt;GO&gt;</span><span>QUANT MENTOR COCKPIT</span><span id="posture" class="badge amb">LOADING</span></div>
+  <div class="brand"><span class="go">POLYKIT &lt;GO&gt;</span><span>QUANT MENTOR COCKPIT</span><span id="posture" class="badge amb">LOADING</span><span id="wd" class="badge dim">WD: --</span></div>
   <div class="dim"><span class="dot" id="dot"></span><span id="meta">Connecting SSE...</span></div>
 </div>
 <div class="kpis" id="kpis"></div>
@@ -82,6 +82,11 @@ function render(d) {
   const pb = document.getElementById('posture');
   pb.textContent = String(d.postureMode || 'UNKNOWN');
   pb.className = 'badge ' + (d.postureMode === 'AN_BINH' ? 'neg' : d.postureMode === 'PHONG_NGU' ? 'amb' : 'pos');
+  const wd = d.watchdog || {};
+  const wdb = document.getElementById('wd');
+  const wds = String(wd.status || 'OFF');
+  wdb.textContent = 'WD: ' + wds + (wd.restartsLastHourTotal ? ' (' + num(wd.restartsLastHourTotal) + '/h)' : '');
+  wdb.className = 'badge ' + (wds === 'HEALTHY' ? 'pos' : wds === 'RECOVERING' ? 'amb' : wds === 'DEGRADED_HALT' ? 'neg' : 'dim');
   const ho = d.handoff || {};
   document.getElementById('meta').textContent = 'SEQ #' + num(ho.sessionSeq) + ' | LIVE ' + new Date(d.timestampIso || Date.now()).toLocaleTimeString();
   document.getElementById('seq').textContent = String(ho.lastMode || 'watch');
