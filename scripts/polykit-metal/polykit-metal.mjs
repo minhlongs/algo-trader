@@ -638,6 +638,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
     idleCompaction: false,
     includeGitInstructions: false,
     autoCompactWindow: 100000,
+    claudeMdExcludes: ['**/CLAUDE.md', '**/CLAUDE.local.md'],
     permissions: {
       allow: ['Bash(*)', 'Skill(*)'],
       defaultMode: 'bypassPermissions',
@@ -662,6 +663,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '0',
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: '1',
       CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES: '0',
@@ -1507,6 +1509,7 @@ async function cmdUi(cfg, openTerminal = false) {
       CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK: '1',
       CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS: '1',
       CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1',
+      CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
       CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '0',
       CLAUDE_CODE_NORMALIZE_PREFIX_CACHE: '1',
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',

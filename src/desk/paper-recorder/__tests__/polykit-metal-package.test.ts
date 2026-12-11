@@ -182,6 +182,8 @@ describe('polykit-metal portable Apple Silicon package', () => {
     const settings = JSON.parse(fs.readFileSync(cfg.claudeSettingsPath, 'utf8'));
     expect(settings.fastMode).toBe(true);
     expect(settings.permissions.allow).toContain('Skill(*)');
+    expect(settings.claudeMdExcludes).toContain('**/CLAUDE.md');
+    expect(settings.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS).toBe('1');
     expect(settings.hooks.SessionStart?.[0]?.hooks?.[0]?.command).toContain('poly-session-brief.cjs');
     expect(JSON.stringify(settings.hooks.PreToolUse)).toContain('poly-context-firewall.cjs');
     expect(settings.env.POLYKIT_CYCLE_PACKET).toBe(cfg.cyclePacketPath);
