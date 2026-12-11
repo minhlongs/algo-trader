@@ -14,10 +14,7 @@ import {
 } from './poly-quant-mentor-explainer';
 
 export interface BloombergTuiOpts {
-  columns?: number;
-  color?: boolean;
-  tickIndex?: number;
-  now?: Date;
+  columns?: number; color?: boolean; tickIndex?: number; now?: Date;
 }
 
 const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
@@ -109,25 +106,27 @@ export function renderBloombergQuantTerminal(
   const hRule = (l: string, r: string) => c.dim(`${l}${'─'.repeat(inner)}${r}`);
   const boxRow = (content: string) => `${c.dim('│')} ${padR(truncVis(content, inner - 2), inner - 2)} ${c.dim('│')}`;
 
-  const postureBadge =
-    posture.mode === 'AN_BINH'
-      ? c.red(`[${posture.mode}]`)
-      : posture.mode === 'PHONG_NGU'
-        ? c.amber(`[${posture.mode}]`)
-        : c.green(`[${posture.mode}]`);
+  const postureBadge = posture.mode === 'AN_BINH'
+    ? c.red(`[${posture.mode}]`)
+    : posture.mode === 'PHONG_NGU' ? c.amber(`[${posture.mode}]`) : c.green(`[${posture.mode}]`);
 
-  const titleLeft = `${c.hdr(' POLYKIT <GO> ')} ${c.amber('QUANT MENTOR TERMINAL')} ${postureBadge}`;
-  const titleRight = `${c.dim(`SEQ #${ho.sessionSeq ?? '?'}`)} ${pulse} ${c.dim(hhmmss)}`;
+  const shortHdr = cols < 82;
+  const titleLeft = shortHdr
+    ? `${c.hdr(' POLYKIT <GO> ')} ${postureBadge}`
+    : `${c.hdr(' POLYKIT <GO> ')} ${c.amber('QUANT MENTOR')} ${postureBadge}`;
+  const titleRight = `${c.dim(`#${ho.sessionSeq ?? '?'}`)} ${pulse} ${c.dim(hhmmss)}`;
   const headerGap = Math.max(1, inner - 2 - visLen(titleLeft) - visLen(titleRight));
 
   const pnlStr = dailyPnl >= 0 ? c.green(`+$${dailyPnl.toFixed(2)}`) : c.red(`-$${Math.abs(dailyPnl).toFixed(2)}`);
   const mtmStr = openMtm >= 0 ? c.green(`+$${openMtm.toFixed(2)}`) : c.red(`-$${Math.abs(openMtm).toFixed(2)}`);
-  const oosBar = barGauge(closed / 30, 10, c.cyan, c.dim);
+  const oosBar = barGauge(closed / 30, shortHdr ? 8 : 10, c.cyan, c.dim);
   const streakStr = streak >= 5 ? c.amber(`${streak} [SHADOW]`) : c.green(`${streak} [OK]`);
   const brierStr = brier !== null ? c.cyan(brier.toFixed(3)) : c.dim('n/a');
 
   const kpiLine1 = `${c.dim('DAILY PNL:')} ${padR(pnlStr, 10)} ${c.dim('OPEN MTM:')} ${padR(mtmStr, 9)} ${c.dim('OPEN:')} ${openCount}/20`;
-  const kpiLine2 = `${c.dim('OOS SAMPLE:')} ${closed}/30 [${oosBar}]   ${c.dim('STREAK:')} ${padR(streakStr, 13)} ${c.dim('BRIER:')} ${brierStr}`;
+  const kpiLine2 = shortHdr
+    ? `${c.dim('OOS:')} ${closed}/30 [${oosBar}] ${c.dim('STRK:')} ${padR(streakStr, 11)} ${c.dim('BRIER:')} ${brierStr}`
+    : `${c.dim('OOS SAMPLE:')} ${closed}/30 [${oosBar}]   ${c.dim('STREAK:')} ${padR(streakStr, 13)} ${c.dim('BRIER:')} ${brierStr}`;
 
   const out: string[] = [
     hRule('┌', '┐'),
@@ -142,32 +141,24 @@ export function renderBloombergQuantTerminal(
   if (input.openTrades.length === 0) {
     out.push(boxRow(c.dim('  (Chua co vi the mo nao trong so paper-trades.db)')));
   } else {
-    out.push(boxRow(c.dim('ID      SIDE  ENTRY    MTM($)     CLV(bps)   HEATMAP      STATUS')));
+    const tight = cols < 74;
+    out.push(boxRow(c.dim(tight ? 'ID     SIDE ENTRY  MTM($)   CLV      HEAT     STATUS' : 'ID      SIDE  ENTRY    MTM($)     CLV(bps)   HEATMAP      STATUS')));
     const sorted = [...input.openTrades].sort((a, b) => finiteOr(b.clv_bps, -9999) - finiteOr(a.clv_bps, -9999));
     for (const t of sorted.slice(0, 8)) {
-      const id = padR(shortTradeId(t.id), 7);
-      const side = padR(String(t.side || '?').toUpperCase(), 4);
-      const entry = padR(Number.isFinite(t.entry_price) ? t.entry_price.toFixed(3) : 'n/a', 7);
+      const id = padR(shortTradeId(t.id), tight ? 6 : 7);
+      const side = padR(String(t.side || '?').toUpperCase(), tight ? 3 : 4);
+      const entry = padR(Number.isFinite(t.entry_price) ? t.entry_price.toFixed(3) : 'n/a', tight ? 6 : 7);
       const mtm = finiteOr(t.mtm_pnl, 0);
-      const mtmCol = padR(mtm >= 0 ? c.green(`+$${mtm.toFixed(2)}`) : c.red(`-$${Math.abs(mtm).toFixed(2)}`), 10);
+      const mtmCol = padR(mtm >= 0 ? c.green(`+$${mtm.toFixed(2)}`) : c.red(`-$${Math.abs(mtm).toFixed(2)}`), tight ? 8 : 10);
       const clv = t.clv_bps != null && Number.isFinite(t.clv_bps) ? t.clv_bps : null;
-      const clvCol = padR(
-        clv === null ? c.dim('n/a') : clv >= 0 ? c.green(`+${clv}bps`) : c.red(`${clv}bps`),
-        10,
-      );
-      const heat =
-        clv === null
-          ? c.dim('░░░░░░░░░░')
-          : barGauge(Math.abs(clv) / 600, 10, clv >= 0 ? c.green : c.red, c.dim);
+      const clvCol = padR(clv === null ? c.dim('n/a') : clv >= 0 ? c.green(`+${clv}bp`) : c.red(`${clv}bp`), tight ? 8 : 10);
+      const hw = tight ? 7 : 10;
+      const heat = clv === null ? c.dim('░'.repeat(hw)) : barGauge(Math.abs(clv) / 600, hw, clv >= 0 ? c.green : c.red, c.dim);
       const h = harvestMap.get(t.id);
       const status = h
         ? c.hdr(' HARVEST ')
-        : clv !== null && clv >= 50
-          ? c.green('HOLD (+CLV)')
-          : clv !== null && clv <= -50
-            ? c.red('WATCH (-CLV)')
-            : c.dim('NEUTRAL');
-      out.push(boxRow(`${c.bold(id)} ${side}  ${entry}  ${mtmCol} ${clvCol} ${heat}   ${status}`));
+        : clv !== null && clv >= 50 ? c.green('HOLD') : clv !== null && clv <= -50 ? c.red('WATCH') : c.dim('NEUT');
+      out.push(boxRow(tight ? `${c.bold(id)} ${side} ${entry} ${mtmCol} ${clvCol} ${heat} ${status}` : `${c.bold(id)} ${side}  ${entry}  ${mtmCol} ${clvCol} ${heat}   ${status}`));
     }
   }
 
@@ -194,6 +185,7 @@ export function renderBloombergQuantTerminal(
     }
   }
 
-  out.push(hRule('└', '┘'), c.dim('  Ctrl+C de thoat  |  paper-ledger mentor --watch --interval 3  |  100% Read-Only Paper Mode'));
+  const footer = truncVis('  Ctrl+C: thoat | paper-ledger desk-ui: Bloomberg Web | Read-Only Paper', cols);
+  out.push(hRule('└', '┘'), c.dim(footer));
   return out.join('\n') + '\n';
 }

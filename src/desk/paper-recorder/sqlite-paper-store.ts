@@ -234,8 +234,14 @@ export class SqlitePaperStore {
   private readonly db: DatabaseSync;
   readonly dbPath: string;
 
-  constructor(dbPath?: string) {
+  constructor(dbPath?: string, opts: { readOnly?: boolean } = {}) {
     this.dbPath = dbPath ?? getPaperDbPath();
+    if (opts.readOnly) {
+      this.db = new DatabaseSync(this.dbPath, { readOnly: true });
+      this.db.exec('PRAGMA query_only = ON;');
+      this.db.exec('PRAGMA busy_timeout = 5000;');
+      return;
+    }
     const dir = path.dirname(this.dbPath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     this.db = new DatabaseSync(this.dbPath);

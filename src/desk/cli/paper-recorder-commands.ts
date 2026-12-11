@@ -34,6 +34,7 @@ import { registerPolyDevilCommands } from './poly-devil-commands';
 import { registerPolyIntelCommands } from './poly-intel-commands';
 import { registerPolyProofCommands } from './poly-proof-commands';
 import { registerPolyWeatherCommands } from './poly-weather-commands';
+import { startDeskCockpitServer } from '../paper-recorder/poly-desk-cockpit-server';
 import {
   closeTradeEarlyLive,
   evaluateStrategyTournament,
@@ -910,6 +911,33 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           process.off('SIGINT', stop);
           process.off('SIGTERM', stop);
           resolve();
+        };
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+      });
+    });
+
+  // ── paper-ledger desk-ui (Bloomberg Dark Web Cockpit on 127.0.0.1) ──────────
+
+  ledgerCmd
+    .command('desk-ui')
+    .description('Launch localhost-only (127.0.0.1) Bloomberg Dark Web Cockpit with realtime SSE stream')
+    .option('--port <n>', 'Local TCP port on 127.0.0.1 (default: 4190)', '4190')
+    .option('--interval <sec>', 'SSE push interval in seconds (default: 3)', '3')
+    .option('--db <path>', 'Override SQLite paper-trades.db path (auto-detects live main DB by default)')
+    .action(async (opts: { port?: string; interval?: string; db?: string }) => {
+      const rawPort = opts.port?.trim() ? Number(opts.port) : Number.NaN;
+      const port = Number.isInteger(rawPort) ? Math.max(1024, Math.min(65535, rawPort)) : 4190;
+      const rawInt = opts.interval?.trim() ? Number(opts.interval) : Number.NaN;
+      const intervalMs = Math.max(1, Number.isFinite(rawInt) ? Math.round(rawInt) : 3) * 1000;
+      const handle = await startDeskCockpitServer({ port, intervalMs, dbPath: opts.db });
+      logger.info(`POLYKIT <GO> Bloomberg Web Cockpit running at ${handle.url} (127.0.0.1 read-only, SSE ${intervalMs / 1000}s)`);
+      logger.info('Press Ctrl+C to stop.');
+      await new Promise<void>((resolve) => {
+        const stop = (): void => {
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+          void handle.close().finally(resolve);
         };
         process.once('SIGINT', stop);
         process.once('SIGTERM', stop);

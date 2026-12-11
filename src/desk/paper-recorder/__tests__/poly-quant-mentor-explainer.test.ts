@@ -158,6 +158,20 @@ describe('poly-quant-mentor-explainer', () => {
     expect(nanTui).toContain('[AN_BINH]');
     expect(nanTui).toContain('┌' + '─'.repeat(82) + '┐');
 
+    // Narrow 74-col color mode: header must keep amber pill + LIVE timestamp intact and footer <= 74 chars
+    const narrowColor = renderBloombergQuantTerminal(
+      {
+        scorecard: sampleScorecard,
+        openTrades: [],
+        handoff: { sessionSeq: 529, lastMode: 'watch' },
+      },
+      { columns: 74, color: true, tickIndex: 0, now: new Date('2026-12-11T23:18:22') },
+    );
+    const narrowLines = narrowColor.trim().split('\n');
+    expect(narrowLines[1]).toContain('\x1b[48;5;214;38;5;16;1m POLYKIT <GO> \x1b[0m');
+    expect(narrowLines[1]).toContain('23:18:22');
+    expect(narrowLines[narrowLines.length - 1].replace(ansiStrip, '').length).toBeLessThanOrEqual(74);
+
     // Narrow non-color mode: every box border line must fit <= 68 visible chars
     const narrowPlain = renderBloombergQuantTerminal(
       { scorecard: sampleScorecard, openTrades: [], handoff: null },
