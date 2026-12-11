@@ -8,8 +8,7 @@
  */
 
 import type { SafeguardStatus } from '../risk/circuit-breaker-safeguard-types';
-import type { SmartRoutePlan, VenueBookSnapshot, OutcomeSide, OrderAction } from './pm-sor-types';
-import type { TwoSidedQuote } from '../mm/dynamic-lp-types';
+import type { SmartRoutePlan, OutcomeSide, OrderAction } from './pm-sor-types';
 
 export interface OrderIntent {
   readonly intentId: string;
