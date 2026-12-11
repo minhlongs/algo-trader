@@ -12,7 +12,6 @@ import {
   type StrategyPaperProfile,
   type PaperToLiveEvaluationResult,
   type GatingCriteriaConfig,
-  type StrategyTradingTier,
   DEFAULT_GATING_CONFIG,
 } from './live-trading-gating-types';
 import { evaluatePaperToLiveGating } from './live-trading-gating-evaluator';

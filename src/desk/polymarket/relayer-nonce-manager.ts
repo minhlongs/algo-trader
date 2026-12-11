@@ -3,7 +3,6 @@
  * Provides a local memory lock mechanism for nonce management.
  * In production, this can be extended to use Redis or other distributed locks.
  */
-import { logger } from '../../shared/utils/logger';
 
 export class RelayerNonceManager {
   private nonce = 0;
