@@ -245,6 +245,27 @@ function stripHarmlessRedirects(cmd) {
     .replace(/(^|[\s;|&()])\d*>&\d+(?=\s|[;|&()]|$)/g, '$1');
 }
 
+function computeTailRiskStakeCap(price, maxTradeUsd = 50, minTradeUsd = 10, opts = {}) {
+  const lowThreshold = opts.tailLowPrice ?? 0.25;
+  const highThreshold = opts.tailHighPrice ?? 0.85;
+  const ratio = opts.tailRiskStakeRatio ?? 0.35;
+  if (price < lowThreshold) {
+    return {
+      capped: true,
+      maxStake: Math.max(minTradeUsd, Math.round(maxTradeUsd * ratio * 100) / 100),
+      band: `long-shot (<${lowThreshold})`,
+    };
+  }
+  if (price > highThreshold) {
+    return {
+      capped: true,
+      maxStake: Math.max(minTradeUsd, Math.round(maxTradeUsd * ratio * 100) / 100),
+      band: `extreme-favorite (>${highThreshold})`,
+    };
+  }
+  return { capped: false, maxStake: maxTradeUsd, band: null };
+}
+
 function computeDynamicPostureLimits(dailyPnl, openMtmPnl, maxDailyLoss, baseMinEdge, baseMaxStake, brierScore = null) {
   const maxLoss = Math.abs(maxDailyLoss ?? 50);
   const daily = Math.round(Number(dailyPnl || 0) * 100) / 100;
@@ -406,12 +427,12 @@ function validateAddSegment(segment, opts, isAmbush = false) {
 
   const pWin = side === 'YES' ? prob : 1 - prob;
   const netEdge = pWin - price;
-  const minEdge = opts.minEdge ?? 0.05;
+  const minEdge = mode === 'shadow' ? (opts.shadowMinEdge ?? 0.02) : (opts.minEdge ?? 0.05);
   if (netEdge < minEdge - 1e-6) {
     return {
       blocked: true,
       code: 'P3_INSUFFICIENT_EDGE',
-      reason: `Net edge ${(netEdge * 100).toFixed(2)}% < required ${(minEdge * 100).toFixed(2)}% (side=${side}, pWin=${pWin.toFixed(4)}, price=${price.toFixed(4)}).`,
+      reason: `Net edge ${(netEdge * 100).toFixed(2)}% < required ${(minEdge * 100).toFixed(2)}% for mode=${mode} (side=${side}, pWin=${pWin.toFixed(4)}, price=${price.toFixed(4)}).`,
     };
   }
   if (netEdge > 0.35 + 1e-6) {
@@ -427,12 +448,21 @@ function validateAddSegment(segment, opts, isAmbush = false) {
   const minTradeUsd = opts.minTradeUsd ?? 10;
   const fullKelly = (pWin - price) / (1 - price);
   const rawQuarterKelly = bankroll * 0.25 * fullKelly;
+  const tailCap = computeTailRiskStakeCap(price, maxTradeUsd, minTradeUsd, opts);
 
   if (!Number.isFinite(size) || size < minTradeUsd || size > maxTradeUsd) {
     return {
       blocked: true,
       code: 'P3_SIZE_BOUNDS',
       reason: `--size $${flags['size']} outside allowed bounds [$${minTradeUsd}, $${maxTradeUsd}].`,
+    };
+  }
+  if (mode === 'active' && tailCap.capped && size > tailCap.maxStake + 1e-6) {
+    const makerHint = isAmbush ? '' : ' and prefer `poly-ledger ambush` (0% maker fee)';
+    return {
+      blocked: true,
+      code: 'P3_TAIL_RISK_STAKE_CAP',
+      reason: `--size $${size.toFixed(2)} exceeds tail-risk stake cap $${tailCap.maxStake.toFixed(2)} for ${tailCap.band} at price=${price.toFixed(4)}. Reduce size <= $${tailCap.maxStake.toFixed(2)}${makerHint}.`,
     };
   }
 
@@ -718,6 +748,14 @@ function validateBasketSegment(segment, opts) {
         blocked: true,
         code: 'P3_INSUFFICIENT_EDGE',
         reason: `Basket leg ${mkt} edge ${(legEdge * 100).toFixed(2)}% outside [2.0%, 35.0%].`,
+      };
+    }
+    const legTailCap = computeTailRiskStakeCap(px, maxTradeUsd, 5, opts);
+    if (legTailCap.capped && sz > legTailCap.maxStake + 1e-6) {
+      return {
+        blocked: true,
+        code: 'P3_TAIL_RISK_STAKE_CAP',
+        reason: `Basket leg ${mkt} stake $${sz.toFixed(2)} exceeds tail-risk cap $${legTailCap.maxStake.toFixed(2)} for ${legTailCap.band} at price=${px.toFixed(4)}.`,
       };
     }
     seenMarkets.add(mkt);
@@ -1072,6 +1110,7 @@ if (require.main === module) {
     evaluateToolCall,
     requireDevilReview,
     computeDynamicPostureLimits,
+    computeTailRiskStakeCap,
     queryActiveBrierAndAmbushes,
     tokenizeShellArgs,
     foldLineContinuations,

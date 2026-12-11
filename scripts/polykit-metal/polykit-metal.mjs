@@ -532,17 +532,18 @@ Execute one closed-loop PolyKit v4 Sun Tzu cycle on this single hot Metal KV slo
    - If \`Thu Quân\` or \`! [STOP_LOSS_WARNING]\` is listed, execute verified \`poly-ledger close-early <tradeId> --reason stop-loss\`.
    - If \`Đổi Quân [QUÂN_TRANH]\` shows a >=2.5x higher-velocity setup clearing \`Chiến Thế\` edge/UMA gates, execute \`poly-ledger close-early <weakId> --reason capital-rotation\` to free the theme slot.
 3. **FAST-GATE (0 actionable non-vetoed candidates, 0 exits/swaps, 0 pruned arms)**:
+   - If \`AN_BINH\` is active or \`zeroTradeStreak >= 10\`, do NOT spin idle: load \`poly-postmortem\` or \`poly-autoresearch\` once per streak to audit closed losers and evolve \`poly_strategies\` past generation 1, then log at most 1 \`SHADOW_PROBE\` (\`--mode shadow --size 25\`, requires \`>= 2%\` edge, \`$0\` active risk) if any non-vetoed market clears \`>= 2%\` edge.
    \`\`\`bash
    poly-ledger handoff --write --mode-ran deep-tournament --entered 0 --skip-markets "<comma-ids>" --skip-ttl-min 30 --watch-pos "<open-pos>" --summary "<Chiến Thế + reason>" --first-step "Run poly-ledger watch --timeout 35 --top 2" && poly-ledger scorecard
    \`\`\`
 4. **1-SLOT SUN TZU WAR-ROOM (when >= 1 actionable candidate survives Terrain/Decoy filter)**:
    - \`[LAWYER]\`: Audit UMA oracle source, 1m wick traps, ET/UTC cutoffs, NegRisk rules -> \`SAFE | CAUTION | AVOID\`.
    - \`[DEVIL]\`: For active candidates run \`poly-ledger devil --market <id> --side <YES|NO> --prob <pYes> --size <usd> --query "<3-5 words>"\`. If \`arm=subagent\` & \`KILL\`, skip; if \`CAUTION\`, adopt \`adjPYes\`. If \`arm=inline\`, run <=1 \`poly-ledger news "<3-5 words>" --limit 5\` and penalize opposing \`OBI4c\`/\`Tape\`.
-   - \`[EXECUTOR]\`: Obey \`Chiến Thế\` \`minEdge\` & \`maxStake\`:
-     * Thin book (\`ÁI_ĐỊA\`) or \`<3/5\` spies -> \`poly-ledger ambush ...\` (0%-fee resting Maker bid below \`bestAsk\`).
+   - \`[EXECUTOR]\`: Obey \`Chiến Thế\` \`minEdge\`, \`maxStake\`, and tail-risk cap (\`price < 0.25\` or \`> 0.85\` capped at \`<= $17.50\`):
+     * Thin book (\`ÁI_ĐỊA\`), \`<3/5\` spies, or tail price (\`<0.25\`/\`>0.85\`) -> prefer \`poly-ledger ambush ...\` (0%-fee resting Maker bid below \`bestAsk\`).
      * Coupled 2-leg NegRisk event -> \`poly-ledger add-basket ...\` (\`CHINH\` + \`KY\` within \`maxStake\`).
      * \`>=3/5\` spies on \`THÔNG_ĐỊA\`/\`TRANH_ĐỊA\` -> \`poly-ledger add ...\` (\`HỎA_CÔNG_TAKER\`).
-     * \`SHADOW_PROBE\` (\`AN_BINH\`) -> at most 1 \`poly-ledger add --mode shadow --size 25 ...\` per cycle ($0-risk learning, no devil needed).
+     * \`SHADOW_PROBE\` (\`AN_BINH\`) -> at most 1 \`poly-ledger add --mode shadow --size 25 ...\` per cycle (\`>= 2%\` edge, \`$0\`-risk learning, no devil needed).
      * Finish with \`poly-ledger handoff --write ... && poly-ledger scorecard\`.
 
 ### Path B — When \`NextMode\` is \`watch\`
