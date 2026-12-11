@@ -106,7 +106,7 @@ export class LsmcEngine {
       let beta: number[] = new Array(basisTerms).fill(0);
       try {
         beta = LsmcMath.ols(X_reg, Y_reg);
-      } catch (e) {
+      } catch {
         // Fallback if matrix is singular (rare in large MC, but possible if spots are identical)
         // just keep the zero beta, meaning continuation value = 0 (always exercise if ITM)
       }

@@ -6,13 +6,6 @@
 import { ClobClient as PolymarketClobClient, Chain, Side } from '@polymarket/clob-client';
 import { logger } from '../../shared/utils/logger';
 
-// SDK is ESM with .ts imports in .d.ts — TS commonjs resolver may lose types.
-// Define the shape we rely on locally so the compiler doesn't widen to `unknown`.
-interface SdkOrderBook {
-  bids?: Array<{ price: string; size: string }>;
-  asks?: Array<{ price: string; size: string }>;
-}
-
 // Re-export SDK enums so downstream consumers don't need direct SDK dependency
 export { Chain, Side };
 
