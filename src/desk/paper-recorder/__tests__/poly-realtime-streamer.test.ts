@@ -1133,4 +1133,147 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(reauditCooldown.has('pm05-p0-upgrade:early')).toBe(true);
     expect(reauditCooldown.has('pm05-p0-upgrade')).toBe(true);
   });
+
+  it('ALPHA-02: blocks unverified Taker YES < 0.15 and requires passive Maker or >=8% adjusted edge on YES < 0.25', async () => {
+    const t0 = Date.UTC(2026, 11, 11, 9, 0, 0);
+    const end = new Date(t0 + 72 * 3_600_000).toISOString();
+
+    // EXTREME_LONGSHOT_YES: YES @ 0.12 (< 0.15) — Taker blocked without oracle
+    // pYes=0.22 vs effPrice~0.12 -> raw edge 10% clears base floor, but Taker blocked
+    const extremeLongshot = {
+      conditionId: '0xextreme',
+      question: 'Will BTC reach $200k?',
+      description: 'Resolves Yes if Binance 1m hits $200k',
+      endDateIso: end,
+      yesTokenId: 'tok-yes-extreme',
+      noTokenId: 'tok-no-extreme',
+      pYes: 0.22,
+      confidence: 0.7,
+      strategyArm: 'catalyst-news-lag',
+      thesis: 'BTC momentum',
+      triggerSource: 'ws-fair-value',
+      hasPrimarySourceOracle: false,
+    };
+
+    const extremeBooks: BatchBooksFetcher = async () => {
+      const m = new Map();
+      m.set('tok-yes-extreme', {
+        bids: [{ price: 0.11, size: 1000 }],
+        asks: [{ price: 0.12, size: 500 }],
+      });
+      m.set('tok-no-extreme', {
+        bids: [{ price: 0.88, size: 1000 }],
+        asks: [{ price: 0.89, size: 500 }],
+      });
+      return m;
+    };
+
+    const extremeResult = await attemptLiveOrderbookEntry(store, extremeLongshot, {
+      now: t0,
+      batchBooksFetcher: extremeBooks,
+    });
+    expect(extremeResult.entered).toBe(false);
+    expect(extremeResult.entered === false && extremeResult.reason).toContain('EXTREME_LONGSHOT_YES');
+    expect(extremeResult.entered === false && extremeResult.reason).toContain('blocked');
+
+    // RETAIL_LONGSHOT_YES: YES @ 0.20 (< 0.25) — Taker requires >=8% adjusted edge
+    // pYes=0.30 vs effPrice~0.20 -> raw edge 10% clears floor, haircut 3% -> 7% < 8% hurdle
+    const retailLongshot = {
+      conditionId: '0xretail',
+      question: 'Will ETH reach $10k?',
+      description: 'Resolves Yes if Binance 1m hits $10k',
+      endDateIso: end,
+      yesTokenId: 'tok-yes-retail',
+      noTokenId: 'tok-no-retail',
+      pYes: 0.30,
+      confidence: 0.7,
+      strategyArm: 'catalyst-news-lag',
+      thesis: 'ETH breakout',
+      triggerSource: 'ws-fair-value',
+      hasPrimarySourceOracle: false,
+    };
+
+    const retailBooks: BatchBooksFetcher = async () => {
+      const m = new Map();
+      m.set('tok-yes-retail', {
+        bids: [{ price: 0.19, size: 1000 }],
+        asks: [{ price: 0.20, size: 500 }],
+      });
+      m.set('tok-no-retail', {
+        bids: [{ price: 0.80, size: 1000 }],
+        asks: [{ price: 0.81, size: 500 }],
+      });
+      return m;
+    };
+
+    const retailResult = await attemptLiveOrderbookEntry(store, retailLongshot, {
+      now: t0,
+      batchBooksFetcher: retailBooks,
+    });
+    expect(retailResult.entered).toBe(false);
+    expect(retailResult.entered === false && retailResult.reason).toContain('RETAIL_LONGSHOT_YES');
+
+    // Oracle-exempt: YES @ 0.12 with primary-source oracle — Taker allowed
+    // pYes=0.22 vs effPrice~0.12 -> raw edge 10%, no haircut with oracle -> clears
+    const oracleExempt = {
+      ...extremeLongshot,
+      conditionId: '0xoracle',
+      hasPrimarySourceOracle: true,
+    };
+
+    const oracleBooks: BatchBooksFetcher = async () => {
+      const m = new Map();
+      m.set('tok-yes-extreme', {
+        bids: [{ price: 0.11, size: 1000 }],
+        asks: [{ price: 0.12, size: 500 }],
+      });
+      m.set('tok-no-extreme', {
+        bids: [{ price: 0.88, size: 1000 }],
+        asks: [{ price: 0.89, size: 500 }],
+      });
+      return m;
+    };
+
+    const oracleResult = await attemptLiveOrderbookEntry(store, oracleExempt, {
+      now: t0,
+      batchBooksFetcher: oracleBooks,
+    });
+    expect(oracleResult.entered).toBe(true);
+
+    // RETAIL_LONGSHOT_YES positive path: YES @ 0.20 with adjusted edge >= 8% — Taker allowed
+    // pYes=0.32 vs effPrice~0.20 -> raw edge 12%, haircut 3% -> adjusted edge 9% >= 8%
+    const retailPositive = {
+      conditionId: '0xretail-positive',
+      question: 'Will SOL reach $500?',
+      description: 'Resolves Yes if Binance 1m hits $500',
+      endDateIso: end,
+      yesTokenId: 'tok-yes-retail-pos',
+      noTokenId: 'tok-no-retail-pos',
+      pYes: 0.32,
+      confidence: 0.7,
+      strategyArm: 'catalyst-news-lag',
+      thesis: 'SOL breakout',
+      triggerSource: 'ws-fair-value',
+      hasPrimarySourceOracle: false,
+    };
+
+    const retailPositiveBooks: BatchBooksFetcher = async () => {
+      const m = new Map();
+      m.set('tok-yes-retail-pos', {
+        bids: [{ price: 0.19, size: 1000 }],
+        asks: [{ price: 0.20, size: 500 }],
+      });
+      m.set('tok-no-retail-pos', {
+        bids: [{ price: 0.80, size: 1000 }],
+        asks: [{ price: 0.81, size: 500 }],
+      });
+      return m;
+    };
+
+    const retailPositiveResult = await attemptLiveOrderbookEntry(store, retailPositive, {
+      now: t0,
+      batchBooksFetcher: retailPositiveBooks,
+    });
+    expect(retailPositiveResult.entered).toBe(true);
+  });
 });

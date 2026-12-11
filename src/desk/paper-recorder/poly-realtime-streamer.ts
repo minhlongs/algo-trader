@@ -51,6 +51,7 @@ import {
   evolveStrategyArm,
   type StrategyLeaderboardEntry,
 } from './strategy-tournament';
+import { evaluateLongshotCalibrationGuard, formatLongshotCalibrationLine } from './poly-longshot-guard';
 
 export const POLY_WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws/market';
 export const BINANCE_WS_URL =
@@ -96,6 +97,8 @@ export interface EntryCandidate {
   strategyArm: string;
   thesis: string;
   triggerSource: string;
+  /** ALPHA-02: True only when backed by a hard external physical/cross-venue oracle (e.g. METAR, Kalshi). */
+  hasPrimarySourceOracle?: boolean;
 }
 
 export interface BookSnapshot {
@@ -927,6 +930,25 @@ export async function attemptLiveOrderbookEntry(
     return {
       entered: false,
       reason: `short-horizon barrier hairCutEdge ${(hairCutNetEdge * 100).toFixed(2)}% < ${(requiredEdge * 100).toFixed(2)}% (${shGuard.hoursLeft?.toFixed(1)}h left, jump risk)`,
+    };
+  }
+
+  // ALPHA-02: Jon-Becker favorite-longshot calibration guard — block unverified Taker YES
+  // entries below 0.15 and require passive Maker or >=8% adjusted edge on YES below 0.25
+  // (exempt verified oracle signals backed by METAR/Kalshi).
+  // TODO: When METAR/Weather oracle is wired into entry candidates, callers MUST set
+  // hasPrimarySourceOracle=true for oracle-backed signals to bypass the haircut.
+  const longshotGuard = evaluateLongshotCalibrationGuard({
+    side,
+    entryPrice: finalVwap.effectiveCostWithFee,
+    rawNetEdge: netEdge,
+    executionStyle: 'TAKER',
+    hasPrimarySourceOracle: candidate.hasPrimarySourceOracle === true,
+  });
+  if (!longshotGuard.allowTaker) {
+    return {
+      entered: false,
+      reason: formatLongshotCalibrationLine(longshotGuard),
     };
   }
 
