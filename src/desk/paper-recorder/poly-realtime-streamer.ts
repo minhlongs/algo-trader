@@ -203,6 +203,51 @@ export function resolveShortHorizonBarrierGuard(
   };
 }
 
+/**
+ * PM-04 guard: canonicalize a crypto barrier market into an `ASSET:strike` signature
+ * (e.g. `BTC:40000`) from free-form thesis/question text, mirroring the read-only
+ * post-mortem's `extractBarrierGroupKey` grouping so live entry gating and ledger
+ * diagnostics agree on what "the same barrier" means.
+ *
+ * The ledger's `paper_trades_v3` table has no `question` column — barrier identity is
+ * only recoverable from the `thesis` text that `evaluateBarrierBot` writes at entry
+ * (`"BTC spot=$... barrier=40000 ABOVE (...)"`). Two distinct Polymarket markets/tenors
+ * on the exact same underlying asset+strike (the `paper-1796939420181-kex20` /
+ * `paper-1796936188606-yplrn` BTC:40000 pair) each pass the per-conditionId duplicate
+ * check, then both consume slots of the 2-slot theme cap and lock out every other BTC
+ * opportunity (zeroTradeStreak=31).
+ *
+ * Returns null when no unambiguous asset+barrier signature is present (guard inactive).
+ * `k`/`K` suffixes are expanded (`40K` -> `40000`) and thousands separators stripped.
+ */
+export function extractBarrierSignature(text: string | null | undefined): string | null {
+  const src = String(text ?? '');
+  const m = src.match(/\b(BTC|ETH|SOL)(?:USDT|USD)?\b.*?\bbarrier\s*[=:]?\s*\$?([\d,.]+k?)/i);
+  if (!m) return null;
+  const asset = m[1].toUpperCase();
+  const rawStrike = m[2].toLowerCase().replace(/,/g, '');
+  const strike = rawStrike.endsWith('k')
+    ? String(Number(rawStrike.slice(0, -1)) * 1000)
+    : rawStrike;
+  if (!/^\d+(\.\d+)?$/.test(strike)) return null;
+  return `${asset}:${strike}`;
+}
+
+/**
+ * PM-04 guard: true when any open ACTIVE ledger trade already holds the same barrier
+ * signature. Scans open active rows' theses (the only barrier-identity source in the
+ * ledger) via `extractBarrierSignature`; a null candidate signature (non-barrier
+ * market) is never a duplicate.
+ */
+export function hasDuplicateBarrierStrike(
+  store: SqlitePaperStore,
+  candidateSignature: string | null,
+): boolean {
+  if (!candidateSignature) return false;
+  const openRows = store.list({ status: 'open', mode: 'active', limit: 200 });
+  return openRows.some((row) => extractBarrierSignature(row.thesis) === candidateSignature);
+}
+
 interface TrackedMarket {
   conditionId: string;
   question: string;
@@ -714,6 +759,18 @@ export async function attemptLiveOrderbookEntry(
   if (mode === 'active') {
     if (store.hasOpenTradeForMarket(candidate.conditionId)) {
       return { entered: false, reason: 'duplicate open active market' };
+    }
+    // PM-04 guard: two distinct markets/tenors on the exact same underlying asset+strike
+    // barrier (e.g. BTC:40000) must not consume both slots of the 2-slot theme cap.
+    // The per-conditionId check above cannot see this — barrier identity lives only in
+    // the recorded thesis text, so match the candidate's signature against open rows.
+    const candidateBarrierSig =
+      extractBarrierSignature(candidate.thesis) ?? extractBarrierSignature(candidate.question);
+    if (hasDuplicateBarrierStrike(store, candidateBarrierSig)) {
+      return {
+        entered: false,
+        reason: `duplicate barrier strike ${candidateBarrierSig} already open (PM-04 theme-cap lockout guard)`,
+      };
     }
     if (store.countOpen() >= maxOpen) {
       return { entered: false, reason: `max active open (${maxOpen}) reached` };

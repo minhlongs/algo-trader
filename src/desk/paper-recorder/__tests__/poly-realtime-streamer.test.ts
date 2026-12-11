@@ -8,6 +8,8 @@ import {
   attemptLiveOrderbookEntry,
   computeCryptoBarrierProbYes,
   candidateHoursLeft,
+  extractBarrierSignature,
+  hasDuplicateBarrierStrike,
   MAX_PLAUSIBLE_RAW_EDGE,
   parseCryptoBarrierSpec,
   parseWsPayload,
@@ -765,6 +767,130 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       expect(cappedOutcome.sizeUsd).toBe(SHORT_HORIZON_BARRIER_MAX_USD);
       expect(cappedOutcome.effPrice).toBeCloseTo(0.2426, 2);
     }
+  });
+
+  // ── PM-04 replay: duplicate asset+strike barrier lockout guard ────────────────
+  //
+  // Ledger evidence: paper-1796939420181-kex20 (market 0xbtc40k-a) and
+  // paper-1796936188606-yplrn (market 0xbtc40k-b) are two DISTINCT Polymarket markets
+  // on the exact same BTC:40000 barrier. attemptLiveOrderbookEntry's duplicate check
+  // (hasOpenTradeForMarket) is per-conditionId, so both passed, then both consumed
+  // slots of the 2-slot 'btc' theme cap — locking out every other BTC opportunity
+  // (zeroTradeStreak=31). The fix canonicalizes barrier identity from thesis text
+  // (the only barrier source in paper_trades_v3) via extractBarrierSignature and
+  // rejects same-strike entries before the theme cap is consulted.
+
+  it('extractBarrierSignature canonicalizes ASSET:strike incl. 40K expansion and returns null without barrier', () => {
+    // Live ledger theses (kex20 / yplrn fixtures) both canonicalize to BTC:40000
+    expect(extractBarrierSignature('Binance BTCUSDT spot 47402, barrier 40K = -15.6% away')).toBe('BTC:40000');
+    expect(extractBarrierSignature('Binance BTCUSDT spot 47358, barrier 40K = -15.5% away')).toBe('BTC:40000');
+    // Bot thesis format written by evaluateBarrierBot
+    expect(
+      extractBarrierSignature('[ws-barrier-quant] BTC spot=$47350 sigma1m=0.090% barrier=40000 BELOW (30.0h left); risk: volatility regime jump'),
+    ).toBe('BTC:40000');
+    // Comma + $ formatting, k-suffix expansion, other assets
+    expect(extractBarrierSignature('BTC spot=$90,000 barrier=$90,000 ABOVE (48h left)')).toBe('BTC:90000');
+    expect(extractBarrierSignature('ETH barrier=1500 ABOVE (15.7h left)')).toBe('ETH:1500');
+    expect(extractBarrierSignature('SOL barrier: 200k ABOVE')).toBe('SOL:200000');
+    // No barrier keyword / empty / null => guard inactive
+    expect(extractBarrierSignature('Will Bitcoin reach $90,000 before Sunday?')).toBeNull();
+    expect(extractBarrierSignature('BoE historically holds rates; edge on NO side')).toBeNull();
+    expect(extractBarrierSignature('')).toBeNull();
+    expect(extractBarrierSignature(null)).toBeNull();
+    expect(extractBarrierSignature(undefined)).toBeNull();
+  });
+
+  it('hasDuplicateBarrierStrike matches open active theses only (PM-04 kex20/yplrn replay)', async () => {
+    // Seed the exact ledger state: two open active BTC:40000 trades on distinct conditionIds
+    store.record({
+      id: 'paper-kex20',
+      marketId: '0xbtc40k-a',
+      side: 'YES',
+      sizeUsd: 20,
+      entryPrice: 0.3448,
+      strategy: 'barrier-vol-quant',
+      source: 'qwen',
+      confidence: 0.7,
+      estProb: 0.47,
+      thesis: '[ws-barrier-quant] Binance BTCUSDT spot 47402, barrier 40K = -15.6% away (edge=12.5%)',
+      theme: 'btc',
+      mode: 'active',
+      createdAt: t0 - 7_200_000,
+    });
+    store.record({
+      id: 'paper-yplrn',
+      marketId: '0xbtc40k-b',
+      side: 'YES',
+      sizeUsd: 20,
+      entryPrice: 0.3464,
+      strategy: 'barrier-vol-quant',
+      source: 'qwen',
+      confidence: 0.7,
+      estProb: 0.45,
+      thesis: '[ws-barrier-quant] Binance BTCUSDT spot 47358, barrier 40K = -15.5% away (edge=10.4%)',
+      theme: 'btc',
+      mode: 'active',
+      createdAt: t0 - 3_600_000,
+    });
+
+    expect(hasDuplicateBarrierStrike(store, 'BTC:40000')).toBe(true);
+    // Different strike / asset / non-barrier => guard inactive
+    expect(hasDuplicateBarrierStrike(store, 'BTC:45000')).toBe(false);
+    expect(hasDuplicateBarrierStrike(store, 'ETH:1500')).toBe(false);
+    expect(hasDuplicateBarrierStrike(store, null)).toBe(false);
+
+    // Replay: a THIRD distinct market on the same BTC:40000 barrier must be rejected
+    // by the duplicate-barrier-strike guard (not merely the theme cap).
+    const thirdSameStrike = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xbtc40k-c',
+        question: 'Will Bitcoin close below $40,000 on Binance at expiry?',
+        description: 'Resolves Yes if BTCUSDT 1m close < $40,000.',
+        endDateIso: new Date(t0 + 30 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-btc40k-c-y',
+        noTokenId: 'tok-btc40k-c-n',
+        pYes: 0.4,
+        confidence: 0.72,
+        strategyArm: 'barrier-vol-quant',
+        thesis: '[ws-barrier-quant] BTC spot=$47350 sigma1m=0.090% barrier=40000 BELOW (30.0h left); risk: volatility regime jump',
+        triggerSource: 'ws-barrier-quant',
+      },
+      { now: t0, minConfidence: 0.6 },
+    );
+    expect(thirdSameStrike.entered).toBe(false);
+    if (!thirdSameStrike.entered) {
+      expect(thirdSameStrike.reason).toMatch(/duplicate barrier strike BTC:40000/);
+    }
+
+    // Control: a candidate on a DIFFERENT strike (BTC:45000) passes the PM-04 guard —
+    // it is not rejected for duplicate barrier strike (theme cap may still apply).
+    const diffStrike = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xbtc45k-d',
+        question: 'Will Bitcoin close below $45,000 on Binance at expiry?',
+        description: 'Resolves Yes if BTCUSDT 1m close < $45,000.',
+        endDateIso: new Date(t0 + 30 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-btc45k-d-y',
+        noTokenId: 'tok-btc45k-d-n',
+        pYes: 0.4,
+        confidence: 0.72,
+        strategyArm: 'barrier-vol-quant',
+        thesis: '[ws-barrier-quant] BTC spot=$47350 sigma1m=0.090% barrier=45000 BELOW (30.0h left); risk: volatility regime jump',
+        triggerSource: 'ws-barrier-quant',
+      },
+      { now: t0, minConfidence: 0.6 },
+    );
+    expect(diffStrike.entered).toBe(false);
+    if (!diffStrike.entered) {
+      // Must NOT be the barrier guard; theme cap (2/2 btc) is the expected blocker here
+      expect(diffStrike.reason).not.toMatch(/duplicate barrier strike/);
+      expect(diffStrike.reason).toMatch(/theme cap/);
+    }
+
+    // No third trade was recorded — ledger still holds exactly the two seeded rows
+    expect(store.list({ status: 'open' })).toHaveLength(2);
   });
 
   it('armMarketFairValue rejects thesis/side inversion before arming WS sniper', async () => {
