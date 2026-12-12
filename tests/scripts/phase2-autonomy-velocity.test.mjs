@@ -141,10 +141,25 @@ test('P2-4: core-safety-guard escalates to C6_WAVE_ABORT after 3 loop trips & de
     assert.match(t3.stderr, /C6_WAVE_ABORT/);
     assert.ok(fs.existsSync(path.join(tmpDir, 'wave-abort.json')));
 
-    // Expired guard (>10m old) resets loopTrips so a future wave is never permanently locked out
+    // An Edit call must NOT bypass an active wave-abort.json
+    const editRes = spawnSync(process.execPath, [guardPath], {
+      input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: 'src/desk/paper-recorder/foo.ts' } }),
+      encoding: 'utf8',
+      env: { ...process.env, QWEN_CODE_STATE_DIR: tmpDir },
+    });
+    assert.equal(editRes.status, 0);
+    assert.equal(runBash('echo after-edit-bypass').status, 2);
+
+    // Expired guard + expired wave-abort (>10m old) resets so a future wave is never permanently locked out
     const guardJson = path.join(tmpDir, 'bash-loop-guard.json');
+    const abortJson = path.join(tmpDir, 'wave-abort.json');
     fs.writeFileSync(guardJson, JSON.stringify({ history: [{ cmd: 'echo old', ts: 1 }], loopTrips: 3, updatedAtMs: 1 }));
+    fs.writeFileSync(abortJson, JSON.stringify({ code: 'C6_WAVE_ABORT', loopTrips: 3, abortedAtMs: 1 }));
     assert.equal(runBash('echo fresh-wave').status, 0);
+
+    // New Phase 2 harness scripts are protected from Bash mutation
+    assert.equal(runBash('rm -f scripts/core-auto/experiment-ledger.mjs').status, 2);
+    assert.equal(runBash('echo x > scripts/polykit-metal/poly-supervisor-preflight.mjs').status, 2);
 
     // Watchdog 30m degraded-cooldown auto-decay
     const baseMs = Date.UTC(2026, 11, 12, 10, 0, 0);

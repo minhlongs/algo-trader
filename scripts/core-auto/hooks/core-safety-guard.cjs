@@ -31,6 +31,8 @@ const PROTECTED_EDIT_BASENAMES = new Set([
   'mission-leases.json',
   'safe-main-merge.mjs',
   'safe-main-merge-gates.mjs',
+  'experiment-ledger.mjs',
+  'poly-supervisor-preflight.mjs',
   'desk-watchdog.mjs',
   'desk-watchdog-core.mjs',
   'alpha-rd-benchmark.mjs',
@@ -46,6 +48,8 @@ const PROTECTED_EDIT_BASENAMES = new Set([
   'qwen-code.mjs',
   'chain-core.json',
   'relay-core.json',
+  'bash-loop-guard.json',
+  'wave-abort.json',
   'tsconfig.json',
 ]);
 
@@ -272,9 +276,31 @@ function checkFileEdit(toolInput) {
   }
 }
 
+function isWaveAbortActive(stateDir, now = Date.now()) {
+  if (!stateDir) return false;
+  const abortPath = path.join(stateDir, 'wave-abort.json');
+  try {
+    if (!fs.existsSync(abortPath)) return false;
+    const parsed = JSON.parse(fs.readFileSync(abortPath, 'utf8'));
+    const abortedAtMs = Number(parsed?.abortedAtMs || 0);
+    if (abortedAtMs > 0 && now - abortedAtMs < 10 * 60 * 1000) return true;
+    try { fs.rmSync(abortPath, { force: true }); } catch { /* ignore */ }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function checkBashCommand(cmd) {
   const s = String(cmd || '');
   if (!s.trim()) return;
+
+  const abortStateDir = String(process.env.QWEN_CODE_STATE_DIR || '').trim();
+  if (isWaveAbortActive(abortStateDir)) {
+    deny(
+      'C6_WAVE_ABORT: Wave was already aborted due to repeated tool loops. Emit a 2-line abort summary and EXIT immediately.',
+    );
+  }
 
   if (/paper-trades\.db/i.test(s)) {
     const isAllowedMetricsRead =
@@ -339,6 +365,8 @@ function checkBashCommand(cmd) {
     'mission-leases.json',
     'safe-main-merge.mjs',
     'safe-main-merge-gates.mjs',
+    'experiment-ledger.mjs',
+    'poly-supervisor-preflight.mjs',
     'desk-watchdog.mjs',
     'desk-watchdog-core.mjs',
     'alpha-rd-benchmark.mjs',
@@ -356,6 +384,8 @@ function checkBashCommand(cmd) {
     'qwen-code.mjs',
     'chain-core.json',
     'relay-core.json',
+    'bash-loop-guard.json',
+    'wave-abort.json',
     'tsconfig.json',
     'eslint.config',
   ]) {
@@ -437,11 +467,11 @@ function evaluateGuard(payload) {
   const input = payload?.tool_input || payload?.toolInput || {};
 
   if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') {
+    checkFileEdit(input);
     const stateDir = String(process.env.QWEN_CODE_STATE_DIR || '').trim();
-    if (stateDir) {
+    if (stateDir && !isWaveAbortActive(stateDir)) {
       try { fs.rmSync(path.join(stateDir, 'bash-loop-guard.json'), { force: true }); } catch { /* ignore */ }
     }
-    checkFileEdit(input);
   } else if (tool === 'Bash' || tool === 'PowerShell') {
     checkBashCommand(input.command || input.cmd || '');
   }
