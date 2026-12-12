@@ -356,6 +356,32 @@ function checkBashCommand(cmd) {
       deny(`Shell mutation of protected harness/benchmark/config file "${locked}" is forbidden.`);
     }
   }
+  const stateDir = String(process.env.QWEN_CODE_STATE_DIR || '').trim();
+  if (stateDir) {
+    const norm = s.trim().replace(/\s+/g, ' ');
+    const guardPath = path.join(stateDir, 'bash-loop-guard.json');
+    const now = Date.now();
+    let prev = { cmd: '', count: 0, updatedAtMs: 0 };
+    try {
+      if (fs.existsSync(guardPath)) {
+        prev = JSON.parse(fs.readFileSync(guardPath, 'utf8')) || prev;
+      }
+    } catch {
+      prev = { cmd: '', count: 0, updatedAtMs: 0 };
+    }
+    const nextCount = prev.cmd === norm && now - Number(prev.updatedAtMs || 0) < 10 * 60 * 1000 ? Number(prev.count || 0) + 1 : 1;
+    try {
+      fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(guardPath, JSON.stringify({ cmd: norm, count: nextCount, updatedAtMs: now }), { mode: 0o600 });
+    } catch {
+      // Non-fatal state write
+    }
+    if (nextCount >= 3) {
+      deny(
+        `C6_REPEAT_TOOL_LOOP: You already ran "${norm.slice(0, 80)}" ${nextCount} times in a row. STOP repeating the same Bash command — write your final wave summary / handoff and end your turn now.`,
+      );
+    }
+  }
 }
 
 function evaluateGuard(payload) {
@@ -363,6 +389,10 @@ function evaluateGuard(payload) {
   const input = payload?.tool_input || payload?.toolInput || {};
 
   if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') {
+    const stateDir = String(process.env.QWEN_CODE_STATE_DIR || '').trim();
+    if (stateDir) {
+      try { fs.rmSync(path.join(stateDir, 'bash-loop-guard.json'), { force: true }); } catch { /* ignore */ }
+    }
     checkFileEdit(input);
   } else if (tool === 'Bash' || tool === 'PowerShell') {
     checkBashCommand(input.command || input.cmd || '');

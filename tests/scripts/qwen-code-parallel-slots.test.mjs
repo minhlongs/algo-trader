@@ -193,4 +193,25 @@ test('resolveBackendEndpoint locks ALL qwen-code slots to Colab :20129 and never
   }
 });
 
+test('core-safety-guard breaks degenerate consecutive identical Bash loops on 3rd repeat (C6_REPEAT_TOOL_LOOP)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-guard-'));
+  const guardPath = path.join(REPO_ROOT, 'scripts/core-auto/hooks/core-safety-guard.cjs');
+  try {
+    const runBash = (cmd) =>
+      spawnSync(process.execPath, [guardPath], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: cmd } }),
+        env: { ...process.env, QWEN_CODE_STATE_DIR: stateDir },
+        encoding: 'utf8',
+      });
+    assert.equal(runBash('git log --oneline -1').status, 0);
+    assert.equal(runBash('git log --oneline -1').status, 0);
+    const third = runBash('git log --oneline -1');
+    assert.equal(third.status, 2);
+    assert.match(third.stderr, /C6_REPEAT_TOOL_LOOP/);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
 
