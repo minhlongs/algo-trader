@@ -23,8 +23,10 @@ ALIAS="${ALIAS:-qwen4-code}"
 CHAT_TEMPLATE="${CHAT_TEMPLATE:-}"
 ENABLE_TUNNEL="${ENABLE_TUNNEL:-1}"
 
-VRAM_MB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -dc '0-9' || echo 24000)"
-GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n1 || echo 'Unknown GPU')"
+VRAM_MB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | awk 'NR==1{gsub(/[^0-9]/,""); print}' || true)"
+VRAM_MB="${VRAM_MB:-24000}"
+GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | awk 'NR==1{print}' || true)"
+GPU_NAME="${GPU_NAME:-Unknown GPU}"
 
 if (( VRAM_MB >= 75000 )); then
   CTX_SIZE="${CTX_SIZE:-262144}"
@@ -78,9 +80,16 @@ if [[ -n "${CHAT_TEMPLATE}" && -f "${CHAT_TEMPLATE}" ]]; then
   ARGS+=(--chat-template-file "${CHAT_TEMPLATE}")
 fi
 
+KEY_FILE=""
+LLAMA_PID=""
+cleanup() {
+  [[ -n "${LLAMA_PID}" ]] && kill "${LLAMA_PID}" 2>/dev/null || true
+  [[ -n "${KEY_FILE}" ]] && rm -f "${KEY_FILE}" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
 if [[ -n "${API_KEY:-}" ]]; then
-  KEY_FILE="/tmp/colab-llama-api-key.secret"
-  umask 077
+  KEY_FILE="$(umask 077 && mktemp /tmp/colab-llama-api-key.XXXXXX)"
   printf '%s' "${API_KEY}" > "${KEY_FILE}"
   ARGS+=(--api-key-file "${KEY_FILE}")
 fi
@@ -89,15 +98,26 @@ if [[ "${ENABLE_TUNNEL}" == "1" ]] && command -v cloudflared >/dev/null 2>&1; th
   echo "[colab-max-speed] Starting llama-server + cloudflared (http2)..."
   "${LLAMA_BIN}" "${ARGS[@]}" >/tmp/colab-llama.log 2>&1 &
   LLAMA_PID=$!
-  trap 'kill "${LLAMA_PID}" 2>/dev/null || true' EXIT
+  READY=0
   for _ in $(seq 1 60); do
+    if ! kill -0 "${LLAMA_PID}" 2>/dev/null; then
+      echo "[colab-max-speed] ERROR: llama-server exited prematurely:" >&2
+      tail -n 30 /tmp/colab-llama.log >&2 || true
+      exit 1
+    fi
     if curl -fsS "http://${HOST}:${PORT}/health" >/dev/null 2>&1; then
       echo "[colab-max-speed] llama-server READY (PID ${LLAMA_PID})"
+      READY=1
       break
     fi
     sleep 2
   done
-  exec cloudflared tunnel --no-autoupdate --protocol http2 --url "http://${HOST}:${PORT}"
+  if [[ "${READY}" != "1" ]]; then
+    echo "[colab-max-speed] ERROR: llama-server readiness timed out after 120s" >&2
+    tail -n 30 /tmp/colab-llama.log >&2 || true
+    exit 1
+  fi
+  cloudflared tunnel --no-autoupdate --protocol http2 --url "http://${HOST}:${PORT}"
 else
-  exec "${LLAMA_BIN}" "${ARGS[@]}"
+  "${LLAMA_BIN}" "${ARGS[@]}"
 fi
