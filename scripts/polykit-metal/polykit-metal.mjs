@@ -680,7 +680,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
 
   const planForCtx = computeMetalServerPlan(detectAppleHardware(), { modelPath: cfg.modelPath });
   const maxContextTokens = Number(planForCtx.perSlotCtxSize || 65536);
-  const autoCompactTokens = Math.floor(maxContextTokens * 0.85);
+  const autoCompactPct = String(Math.min(85, Math.max(25, Number(process.env.POLYKIT_AUTOCOMPACT_PCT || 85))));
   const maxTranscriptBytes = maxContextTokens <= 32768 ? 160_000 : 360_000;
   const settings = {
     $schema: 'https://json.schemastore.org/claude-code-settings.json',
@@ -694,7 +694,6 @@ export function materializeRuntimeFiles(cfg, apiToken) {
     precomputeCompactionEnabled: false,
     idleCompaction: false,
     includeGitInstructions: false,
-    autoCompactWindow: autoCompactTokens,
     claudeMdExcludes: ['**/CLAUDE.md', '**/CLAUDE.local.md'],
     permissions: {
       allow: ['Bash(*)', 'Skill(*)'],
@@ -732,7 +731,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(maxContextTokens),
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(autoCompactTokens),
+      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: autoCompactPct,
       POLYKIT_MAX_TRANSCRIPT_BYTES: String(process.env.POLYKIT_MAX_TRANSCRIPT_BYTES || maxTranscriptBytes),
       CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '1000',
       CLAUDE_CODE_MODEL_CAPABILITIES:
@@ -1652,8 +1651,8 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
     if (flags.hasExcludeDynamic) claudeArgs.push('--exclude-dynamic-system-prompt-sections');
     const uiPlan = computeMetalServerPlan(detectAppleHardware(), { modelPath: cfg.modelPath });
     const uiMaxCtx = Number(uiPlan.perSlotCtxSize || 65536);
-    const uiAutoCompact = Math.floor(uiMaxCtx * 0.85);
-    if (flags.hasAutocompact) claudeArgs.push('--autocompact', `${Math.floor(uiAutoCompact / 1000)}k`);
+    const uiAutoCompactPct = String(Math.min(85, Math.max(25, Number(process.env.POLYKIT_AUTOCOMPACT_PCT || 85))));
+    if (flags.hasAutocompact) claudeArgs.push('--autocompact', 'auto');
     if (flags.hasSystemPromptSnapshot) claudeArgs.push('--system-prompt-snapshot', 'on');
     if (flags.hasSystemPrompt) {
       claudeArgs.push('--system-prompt', LEAN_DESK_SYSTEM_PROMPT);
@@ -1697,8 +1696,9 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
       LIVE_TRADING_ENABLED: 'false',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(uiMaxCtx),
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(uiAutoCompact),
+      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: uiAutoCompactPct,
     };
+    delete childEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
     delete childEnv.ANTHROPIC_API_KEY;
     delete childEnv.ORCA_AGENT_HOOK_PORT;
     delete childEnv.ORCA_AGENT_HOOK_TOKEN;
