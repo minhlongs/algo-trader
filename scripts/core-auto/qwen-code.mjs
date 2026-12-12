@@ -336,40 +336,54 @@ function readExistingOmniCredentials(home) {
   return null;
 }
 
-export async function resolveBackendEndpoint(cfg) {
-  if (process.env.QWEN_CODE_BASE_URL && process.env.QWEN_CODE_AUTH_TOKEN) {
+export async function resolveBackendEndpoint(cfg, env = process.env, probeFn = probeTcpPort) {
+  if (env.QWEN_CODE_BASE_URL && env.QWEN_CODE_AUTH_TOKEN) {
     return {
       mode: 'explicit-env',
-      baseUrl: process.env.QWEN_CODE_BASE_URL.replace(/\/+$/, ''),
-      token: process.env.QWEN_CODE_AUTH_TOKEN.trim(),
-      model: process.env.QWEN_CODE_MODEL || 'qwen4-code',
-      maxContextTokens: process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || '147456',
+      baseUrl: env.QWEN_CODE_BASE_URL.replace(/\/+$/, ''),
+      token: env.QWEN_CODE_AUTH_TOKEN.trim(),
+      model: env.QWEN_CODE_MODEL || 'qwen4-code',
+      maxContextTokens: env.QWEN_CODE_MAX_CONTEXT_TOKENS || '65536',
     };
   }
 
-  // Primary: Colab L4 (`qwen4-code`, 163k context) via OmniRoute `:20129` (zero local Metal GPU contention with qwen-poly!)
+  const metalKeyFile = path.join(cfg.home, '.local', 'share', 'polykit-metal', 'api-key.secret');
+  const tryMetal = async () => {
+    if (fs.existsSync(metalKeyFile) && (await probeFn('127.0.0.1', 8091))) {
+      return {
+        mode: 'local-metal-gateway-8091',
+        baseUrl: 'http://127.0.0.1:8091',
+        token: fs.readFileSync(metalKeyFile, 'utf8').trim(),
+        model: 'Qwen4-35B-A3B',
+        maxContextTokens: '65536',
+      };
+    }
+    return null;
+  };
+
+  // Slot 2+ prefers Local Metal Gateway `:8091` (M1 Max 64GB) by default so Slot 1 (Colab L4) and Slot 2 (Local Metal)
+  // run on 2 dedicated GPUs with 0% KV cache contention. Override via QWEN_CODE_SLOT2_BACKEND=colab.
+  const preferMetalForSlot = Number(cfg.slot || 1) >= 2 && String(env.QWEN_CODE_SLOT2_BACKEND || 'metal').toLowerCase() !== 'colab';
+  if (preferMetalForSlot) {
+    const metal = await tryMetal();
+    if (metal) return metal;
+  }
+
+  // Primary for Slot 1 (and fallback for Slot 2 if Local Metal is offline): Colab L4 (`qwen4-code`) via OmniRoute `:20129`
   const omni = readExistingOmniCredentials(cfg.home);
-  if (omni && (await probeTcpPort('127.0.0.1', 20129))) {
+  if (omni && (await probeFn('127.0.0.1', 20129))) {
     return {
       mode: 'colab-omniroute-20129',
       baseUrl: omni.baseUrl,
       token: omni.token,
       model: 'qwen4-code',
-      maxContextTokens: '147456',
-    };
-  }
-
-  // Fallback: Local Always-On Metal Gateway (`:8091`, Slot #2 on 2-slot 65k unified KV)
-  const metalKeyFile = path.join(cfg.home, '.local', 'share', 'polykit-metal', 'api-key.secret');
-  if (fs.existsSync(metalKeyFile) && (await probeTcpPort('127.0.0.1', 8091))) {
-    return {
-      mode: 'local-metal-gateway-8091',
-      baseUrl: 'http://127.0.0.1:8091',
-      token: fs.readFileSync(metalKeyFile, 'utf8').trim(),
-      model: 'Qwen4-35B-A3B',
       maxContextTokens: '65536',
     };
   }
+
+  // Fallback for Slot 1: Local Always-On Metal Gateway (`:8091`)
+  const metalFallback = await tryMetal();
+  if (metalFallback) return metalFallback;
 
   if (omni) {
     return {
@@ -377,12 +391,12 @@ export async function resolveBackendEndpoint(cfg) {
       baseUrl: omni.baseUrl,
       token: omni.token,
       model: 'qwen4-code',
-      maxContextTokens: '147456',
+      maxContextTokens: '65536',
     };
   }
 
   throw new Error(
-    'No reachable Qwen4 backend found for qwen-code (checked :20129 OmniRoute and :8091 polykit-metal gateway).',
+    'No reachable Qwen4 backend found for qwen-code (checked :8091 polykit-metal gateway and :20129 OmniRoute).',
   );
 }
 

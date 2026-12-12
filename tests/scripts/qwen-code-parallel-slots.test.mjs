@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveQwenCodeConfig } from '../../scripts/core-auto/qwen-code.mjs';
+import { resolveBackendEndpoint, resolveQwenCodeConfig } from '../../scripts/core-auto/qwen-code.mjs';
 import { claimMissionForSlot, readActiveLeases, releaseSlotLease } from '../../scripts/core-auto/mission-lease.mjs';
 import { runSafeMainMerge } from '../../scripts/core-auto/safe-main-merge.mjs';
 import { discoverEvergreenMissions } from '../../scripts/core-opt-evergreen-queue.mjs';
@@ -159,4 +159,31 @@ test('pickMissionForSlot honors claimed lease and gives Slot 2 a disjoint missio
     fs.rmSync(leaseRootDir, { recursive: true, force: true });
   }
 });
+
+test('resolveBackendEndpoint routes Slot 2 to Local Metal :8091 by default while Slot 1 stays on Colab :20129', async () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-slot2-metal-'));
+  try {
+    fs.mkdirSync(path.join(fakeHome, '.local', 'share', 'polykit-metal'), { recursive: true });
+    fs.writeFileSync(path.join(fakeHome, '.local', 'share', 'polykit-metal', 'api-key.secret'), 'metal-secret-token\n');
+    fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, '.claude', 'settings.json'),
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:20129/api', ANTHROPIC_AUTH_TOKEN: 'omni-token' } }),
+    );
+    const alwaysUp = async () => true;
+    const ep1 = await resolveBackendEndpoint({ home: fakeHome, slot: 1 }, {}, alwaysUp);
+    const ep2 = await resolveBackendEndpoint({ home: fakeHome, slot: 2 }, {}, alwaysUp);
+    const ep2Colab = await resolveBackendEndpoint({ home: fakeHome, slot: 2 }, { QWEN_CODE_SLOT2_BACKEND: 'colab' }, alwaysUp);
+
+    assert.equal(ep1.mode, 'colab-omniroute-20129');
+    assert.equal(ep1.model, 'qwen4-code');
+    assert.equal(ep2.mode, 'local-metal-gateway-8091');
+    assert.equal(ep2.baseUrl, 'http://127.0.0.1:8091');
+    assert.equal(ep2.model, 'Qwen4-35B-A3B');
+    assert.equal(ep2Colab.mode, 'colab-omniroute-20129');
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
 
