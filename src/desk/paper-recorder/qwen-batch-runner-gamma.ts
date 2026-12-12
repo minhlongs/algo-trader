@@ -1,0 +1,162 @@
+/**
+ * Qwen Batch Runner — Gamma market sweep & filtering companion
+ * (EVERGREEN-MOD-QWEN-BATCH-RUNNER).
+ *
+ * Extracted verbatim from the original monolithic qwen-batch-runner.ts.
+ */
+
+import { logger } from '../../shared/utils/logger';
+import type { GammaBinaryMarket, QwenBatchOptions } from './qwen-batch-runner-types';
+
+const GAMMA_BASE_URL =
+  'https://gamma-api.polymarket.com/markets?closed=false&active=true&order=volume24hr&ascending=false&limit=100';
+const GAMMA_OFFSETS = [0, 100, 200];
+
+function parseJsonStringArray(raw: unknown): string[] | null {
+  if (Array.isArray(raw)) return raw.map((x) => String(x));
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map((x) => String(x)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function finiteOrNull(val: unknown): number | null {
+  if (val === undefined || val === null || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Filter raw Gamma API market objects down to liquid, tight-spread,
+ * non-settled, strictly binary Yes/No markets compatible with CLOB resolution.
+ */
+export function parseGammaMarkets(
+  raw: Array<Record<string, unknown>>,
+  opts: Pick<
+    QwenBatchOptions,
+    'minVolume24h' | 'minLiquidity' | 'maxSpread' | 'maxDaysToExpiry' | 'now'
+  > = {},
+): GammaBinaryMarket[] {
+  const minVolume24h = opts.minVolume24h ?? 10_000;
+  const minLiquidity = opts.minLiquidity ?? 5_000;
+  const maxSpread = opts.maxSpread ?? 0.04;
+  const maxDaysToExpiry = opts.maxDaysToExpiry ?? 45;
+  const now = opts.now ?? Date.now();
+  const minEndMs = now + 3_600_000;
+  const maxEndMs = maxDaysToExpiry > 0 ? now + maxDaysToExpiry * 86_400_000 : Infinity;
+
+  const out: GammaBinaryMarket[] = [];
+  for (const m of raw) {
+    if (m['closed'] === true) continue;
+    const conditionId = typeof m['conditionId'] === 'string' ? m['conditionId'].trim() : '';
+    const question = typeof m['question'] === 'string' ? m['question'].trim() : '';
+    if (!conditionId || !question) continue;
+
+    // Require strict ["Yes", "No"] binary outcomes so CLOB settlement maps cleanly
+    const outcomes = parseJsonStringArray(m['outcomes']);
+    if (!outcomes || outcomes.length !== 2) continue;
+    if (outcomes[0].trim().toLowerCase() !== 'yes' || outcomes[1].trim().toLowerCase() !== 'no') {
+      continue;
+    }
+
+    const prices = parseJsonStringArray(m['outcomePrices']);
+    if (!prices || prices.length !== 2) continue;
+    const yesPrice = parseFloat(prices[0]);
+    const noPrice = parseFloat(prices[1]);
+    if (
+      !Number.isFinite(yesPrice) ||
+      !Number.isFinite(noPrice) ||
+      yesPrice < 0.06 ||
+      yesPrice > 0.94 ||
+      noPrice < 0.06 ||
+      noPrice > 0.94
+    ) {
+      continue;
+    }
+
+    const volume24hr = Number(m['volume24hr'] ?? 0);
+    const liquidity = Number(m['liquidity'] ?? 0);
+    if (!Number.isFinite(volume24hr) || volume24hr < minVolume24h) continue;
+    if (!Number.isFinite(liquidity) || liquidity < minLiquidity) continue;
+
+    const spread = finiteOrNull(m['spread']);
+    if (spread !== null && spread > maxSpread) continue;
+
+    const endStr =
+      typeof m['endDate'] === 'string' && m['endDate'].trim()
+        ? m['endDate'].trim()
+        : typeof m['endDateIso'] === 'string' && m['endDateIso'].trim()
+          ? m['endDateIso'].trim()
+          : null;
+
+    if (endStr) {
+      const endMs = Date.parse(endStr);
+      if (!Number.isFinite(endMs) || endMs < minEndMs || endMs > maxEndMs) continue;
+    }
+
+    const tokenIds = parseJsonStringArray(m['clobTokenIds']);
+    const yesTokenId = tokenIds && tokenIds.length === 2 ? tokenIds[0].trim() : null;
+    const noTokenId = tokenIds && tokenIds.length === 2 ? tokenIds[1].trim() : null;
+
+    out.push({
+      conditionId,
+      question,
+      description: typeof m['description'] === 'string' ? m['description'] : '',
+      yesPrice,
+      noPrice,
+      volume24hr,
+      liquidity,
+      endDateIso: endStr,
+      bestBid: finiteOrNull(m['bestBid']),
+      bestAsk: finiteOrNull(m['bestAsk']),
+      spread,
+      oneHourPriceChange: finiteOrNull(m['oneHourPriceChange']),
+      oneDayPriceChange: finiteOrNull(m['oneDayPriceChange']),
+      oneWeekPriceChange: finiteOrNull(m['oneWeekPriceChange']),
+      yesTokenId: yesTokenId || null,
+      noTokenId: noTokenId || null,
+    });
+  }
+  return out;
+}
+
+export async function fetchLiquidBinaryMarkets(
+  opts: Pick<
+    QwenBatchOptions,
+    'minVolume24h' | 'minLiquidity' | 'maxSpread' | 'maxDaysToExpiry' | 'now'
+  > = {},
+): Promise<GammaBinaryMarket[]> {
+  try {
+    const pages = await Promise.allSettled(
+      GAMMA_OFFSETS.map(async (offset) => {
+        const resp = await fetch(`${GAMMA_BASE_URL}&offset=${offset}`, {
+          headers: { 'User-Agent': 'algo-trader/3.1' },
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!resp.ok) return [] as Array<Record<string, unknown>>;
+        const data = (await resp.json()) as unknown;
+        return Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
+      }),
+    );
+
+    const seen = new Set<string>();
+    const merged: Array<Record<string, unknown>> = [];
+    for (const res of pages) {
+      if (res.status !== 'fulfilled') continue;
+      for (const item of res.value) {
+        const cid = typeof item['conditionId'] === 'string' ? item['conditionId'].trim() : '';
+        if (!cid || seen.has(cid)) continue;
+        seen.add(cid);
+        merged.push(item);
+      }
+    }
+
+    return parseGammaMarkets(merged, opts);
+  } catch (err) {
+    logger.warn('[QwenBatch] Gamma API fetch failed', { err: (err as Error).message });
+    return [];
+  }
+}

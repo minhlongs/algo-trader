@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as barrelModule from '../qwen-batch-runner';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -483,6 +484,109 @@ describe('qwen-batch-runner', () => {
       expect(report.candidates).toHaveLength(1);
       expect(report.candidates[0].conditionId).toBe('0xhigh-cat');
       expect(report.candidates[0].catalystScore).toBeGreaterThan(5);
+    });
+  });
+
+  // ── EVERGREEN-MOD-QWEN-BATCH-RUNNER: barrel parity regression tests ──────
+  // The 1036-LOC monolith was split into a barrel + 9 companions. These tests
+  // pin that 100% of the original public surface is re-exported verbatim and
+  // that companion wiring preserves behaviour end-to-end.
+  describe('barrel export parity (modularization guard)', () => {
+    const barrel = barrelModule as unknown as Record<string, unknown>;
+
+    it('re-exports every original public function from a companion module', () => {
+      const expectedFunctions = [
+        'resolveDefaults',
+        'parseGammaMarkets',
+        'fetchLiquidBinaryMarkets',
+        'extractSearchKeywords',
+        'fetchMarketNewsHeadlines',
+        'enrichMarketsWithNews',
+        'computeCatalystScore',
+        'createFastTriageRunner',
+        'parseCalibrationJson',
+        'createQwenCalibrator',
+        'computeExecutableEntry',
+        'computeQuarterKellySize',
+        'runQwenBatchCycle',
+        'fetchCryptoSpotPrices',
+        'runMarketRadar',
+      ];
+      for (const name of expectedFunctions) {
+        expect(typeof barrel[name], `missing export: ${name}`).toBe('function');
+      }
+    });
+
+    it('exposes the original LLM endpoint defaults unchanged', () => {
+      expect(barrel['DEFAULT_LLM_URL']).toBe('http://127.0.0.1:8088/v1');
+      expect(barrel['DEFAULT_LLM_MODEL']).toBe('Qwen4-35B-A3B');
+    });
+
+    it('resolveDefaults keeps original fallback chain and hard defaults', () => {
+      const cfg = barrel['resolveDefaults']({});
+      expect(cfg.llmUrl).toBe('http://127.0.0.1:8088/v1');
+      expect(cfg.llmModel).toBe('Qwen4-35B-A3B');
+      expect(cfg.minEdge).toBe(0.055);
+      expect(cfg.minConfidence).toBe(0.65);
+      expect(cfg.maxSpread).toBe(0.04);
+      expect(cfg.minTradeUsd).toBe(10);
+      expect(cfg.maxTradeUsd).toBe(50);
+      expect(cfg.strategy).toBe('qwen-calibration-v1');
+      expect(cfg.source).toBe('qwen');
+    });
+
+    it('companion-backed cycle still records an edge trade end-to-end', async () => {
+      const market: GammaBinaryMarket = {
+        conditionId: '0xbarrel-e2e',
+        question: 'Will the barrel guard hold?',
+        description: 'Resolves Yes if guard holds.',
+        yesPrice: 0.3,
+        noPrice: 0.7,
+        volume24hr: 80_000,
+        liquidity: 30_000,
+        endDateIso: new Date(now + 5 * 86_400_000).toISOString(),
+        bestBid: 0.29,
+        bestAsk: 0.31,
+        spread: 0.02,
+      };
+      const report = await runQwenBatchCycle(store, {
+        now,
+        dryRun: false,
+        marketFetcher: async () => [market],
+        newsFetcher: async () => [],
+        llmCalibrator: async () => ({ probability: 0.55, confidence: 0.8, reasoning: 'edge' }),
+        resolutionFetcher: async () => null,
+      });
+      expect(report.recorded).toBe(1);
+      expect(report.items[0].action).toBe('recorded');
+      expect(report.items[0].side).toBe('YES');
+      expect(store.countOpen()).toBe(1);
+    });
+
+    it('companion-backed radar ranks catalyst candidates without LLM', async () => {
+      const report = await runMarketRadar(store, {
+        now,
+        topK: 2,
+        marketFetcher: async () => [
+          {
+            conditionId: '0xradar-a',
+            question: 'Radar candidate A?',
+            description: '',
+            yesPrice: 0.4,
+            noPrice: 0.6,
+            volume24hr: 50_000,
+            liquidity: 20_000,
+            endDateIso: new Date(now + 3 * 86_400_000).toISOString(),
+            oneDayPriceChange: 0.1,
+          },
+        ],
+        spotFetcher: async () => ({ BTC: 90000 }),
+        newsFetcher: async () => [],
+        resolutionFetcher: async () => null,
+      });
+      expect(report.candidates).toHaveLength(1);
+      expect(report.candidates[0].conditionId).toBe('0xradar-a');
+      expect(report.spotPrices).toEqual({ BTC: 90000 });
     });
   });
 });
