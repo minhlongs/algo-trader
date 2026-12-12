@@ -347,29 +347,8 @@ export async function resolveBackendEndpoint(cfg, env = process.env, probeFn = p
     };
   }
 
-  const metalKeyFile = path.join(cfg.home, '.local', 'share', 'polykit-metal', 'api-key.secret');
-  const tryMetal = async () => {
-    if (fs.existsSync(metalKeyFile) && (await probeFn('127.0.0.1', 8091))) {
-      return {
-        mode: 'local-metal-gateway-8091',
-        baseUrl: 'http://127.0.0.1:8091',
-        token: fs.readFileSync(metalKeyFile, 'utf8').trim(),
-        model: 'Qwen4-35B-A3B',
-        maxContextTokens: '65536',
-      };
-    }
-    return null;
-  };
-
-  // Slot 2+ prefers Local Metal Gateway `:8091` (M1 Max 64GB) by default so Slot 1 (Colab L4) and Slot 2 (Local Metal)
-  // run on 2 dedicated GPUs with 0% KV cache contention. Override via QWEN_CODE_SLOT2_BACKEND=colab.
-  const preferMetalForSlot = Number(cfg.slot || 1) >= 2 && String(env.QWEN_CODE_SLOT2_BACKEND || 'metal').toLowerCase() !== 'colab';
-  if (preferMetalForSlot) {
-    const metal = await tryMetal();
-    if (metal) return metal;
-  }
-
-  // Primary for Slot 1 (and fallback for Slot 2 if Local Metal is offline): Colab L4 (`qwen4-code`) via OmniRoute `:20129`
+  // Strict GPU isolation: ALL qwen-code slots are Colab-only via OmniRoute `:20129` (`qwen4-code`).
+  // Never fall back to Local M1 Max Metal `:8091` (reserved 100% exclusively for `qwen-poly`).
   const omni = readExistingOmniCredentials(cfg.home);
   if (omni && (await probeFn('127.0.0.1', 20129))) {
     return {
@@ -380,10 +359,6 @@ export async function resolveBackendEndpoint(cfg, env = process.env, probeFn = p
       maxContextTokens: '65536',
     };
   }
-
-  // Fallback for Slot 1: Local Always-On Metal Gateway (`:8091`)
-  const metalFallback = await tryMetal();
-  if (metalFallback) return metalFallback;
 
   if (omni) {
     return {
@@ -396,7 +371,7 @@ export async function resolveBackendEndpoint(cfg, env = process.env, probeFn = p
   }
 
   throw new Error(
-    'No reachable Qwen4 backend found for qwen-code (checked :8091 polykit-metal gateway and :20129 OmniRoute).',
+    'No Colab OmniRoute (:20129) credentials found for qwen-code (Local Metal :8091 is strictly reserved for qwen-poly).',
   );
 }
 
