@@ -647,7 +647,7 @@ describe('strategy-tournament-tick', () => {
         resolutionFetcher,
       });
 
-      expect(report.leaderboard).toHaveLength(8);
+      expect(report.leaderboard).toHaveLength(9);
       expect(report.leaderboard.every((entry) => entry.name)).toBe(true);
     });
 

@@ -39,7 +39,7 @@ describe('strategy-tournament-seeding', () => {
     it('seeds all 8 default strategy arms', () => {
       const arms = ensureTournamentStrategies(store, t0);
       expect(arms).toHaveLength(DEFAULT_STRATEGY_ARMS.length);
-      expect(arms).toHaveLength(8);
+      expect(arms).toHaveLength(9);
 
       const names = arms.map((a) => a.name);
       for (const arm of DEFAULT_STRATEGY_ARMS) {
@@ -145,12 +145,12 @@ describe('strategy-tournament-seeding', () => {
 
       const arms = ensureTournamentStrategies(store, t0);
 
-      expect(arms).toHaveLength(8);
+      expect(arms).toHaveLength(9);
 
       const activeArms = arms.filter((a) => a.status === 'active');
       const prunedArms = arms.filter((a) => a.status === 'pruned');
 
-      expect(activeArms).toHaveLength(6);
+      expect(activeArms).toHaveLength(7);
       expect(prunedArms).toHaveLength(2);
 
       expect(activeArms[0].name).toBe('macro-consensus-arb');
@@ -197,7 +197,7 @@ describe('strategy-tournament-seeding', () => {
       const t2 = t0 + 5000;
       const arms = ensureTournamentStrategies(store, t2);
 
-      expect(arms).toHaveLength(8);
+      expect(arms).toHaveLength(9);
       for (const arm of arms) {
         expect(arm.updated_at).toBe(t1);
       }
