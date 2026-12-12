@@ -44,8 +44,12 @@ import type {
 } from './sqlite-paper-store-types';
 
 import { SCHEMA_SQL, migrateColumns } from './sqlite-paper-store-schema';
-import { validateTradeRecord, validateResolution, validateEarlyExit } from './sqlite-paper-store-validation';
-import { computeBrierScorecard, aggregateThemeExposure, computeStats } from './sqlite-paper-store-analytics';
+import { validateTradeRecord } from './sqlite-paper-store-validation';
+import { computeBrierScorecard, computeStats } from './sqlite-paper-store-analytics';
+import { listTrades, getTrade, hasOpenTradeForMarket, hasOpenTradeForStrategy, countOpen, countOpenForTheme, getOpenByTheme, getDailyRealizedPnl } from './sqlite-paper-store-queries';
+import { markResolved, updateTradeMtm, closeEarly } from './sqlite-paper-store-mutations';
+import { seedStrategies, listStrategies, getStrategy, updateStrategyBandit, evolveStrategyRule } from './sqlite-paper-store-strategy-arms';
+import { upsertFairValue, listFairValues, getFairValue } from './sqlite-paper-store-fair-values';
 
 /** Default DB path: $PAPER_TRADES_DB or <cwd>/data/paper-trades.db */
 export function getPaperDbPath(): string {
@@ -136,95 +140,42 @@ export class SqlitePaperStore {
 
   /** List trades, newest first. Defaults to mode='active' unless 'shadow' or 'all' is requested. */
   list(opts: ListOptions = {}): PaperTradeRow[] {
-    const where: string[] = [];
-    const params: Array<string | number> = [];
-    if (opts.status) { where.push('status = ?'); params.push(opts.status); }
-    if (opts.source) { where.push('source = ?'); params.push(opts.source); }
-    if (opts.strategy) { where.push('strategy = ?'); params.push(opts.strategy); }
-    const modeFilter = opts.mode ?? 'active';
-    if (modeFilter !== 'all') {
-      where.push("COALESCE(mode, 'active') = ?");
-      params.push(modeFilter);
-    }
-    const limit = opts.limit && opts.limit > 0 ? opts.limit : 100;
-    const offset = opts.offset && opts.offset > 0 ? opts.offset : 0;
-    params.push(limit);
-    params.push(offset);
-    const sql = `SELECT * FROM paper_trades_v3
-      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-      ORDER BY created_at DESC, id DESC
-      LIMIT ? OFFSET ?`;
-    return this.db.prepare(sql).all(...params) as unknown as PaperTradeRow[];
+    return listTrades(this.db, opts);
   }
 
   /** Get one trade by id, or null. */
   get(id: string): PaperTradeRow | null {
-    const row = this.db.prepare('SELECT * FROM paper_trades_v3 WHERE id = ?').get(id);
-    return (row as unknown as PaperTradeRow) ?? null;
+    return getTrade(this.db, id);
   }
 
   /** Return true when the ledger already holds an open ACTIVE trade for marketId. */
   hasOpenTradeForMarket(marketId: string): boolean {
-    const row = this.db
-      .prepare(
-        "SELECT 1 AS found FROM paper_trades_v3 WHERE market_id = ? AND status = 'open' AND COALESCE(mode, 'active') = 'active' LIMIT 1",
-      )
-      .get(marketId);
-    return Boolean(row);
+    return hasOpenTradeForMarket(this.db, marketId);
   }
 
   /** Check duplicate open trade for a specific (marketId, strategy, mode) tuple. */
   hasOpenTradeForStrategy(marketId: string, strategy: string, mode: 'active' | 'shadow'): boolean {
-    const row = this.db
-      .prepare(
-        "SELECT 1 AS found FROM paper_trades_v3 WHERE market_id = ? AND strategy = ? AND COALESCE(mode, 'active') = ? AND status = 'open' LIMIT 1",
-      )
-      .get(marketId, strategy, mode);
-    return Boolean(row);
+    return hasOpenTradeForStrategy(this.db, marketId, strategy, mode);
   }
 
   /** Return the count of currently open ACTIVE trades in the ledger. */
   countOpen(): number {
-    const row = this.db
-      .prepare(
-        "SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'open' AND COALESCE(mode, 'active') = 'active'",
-      )
-      .get() as { cnt?: number } | undefined;
-    return Number(row?.cnt ?? 0);
+    return countOpen(this.db);
   }
 
   /** Return count of currently open ACTIVE trades sharing a normalized correlation theme. */
   countOpenForTheme(theme: string): number {
-    const norm = theme.trim().toLowerCase();
-    if (!norm) return 0;
-    const row = this.db
-      .prepare(
-        "SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'open' AND COALESCE(mode, 'active') = 'active' AND theme = ?",
-      )
-      .get(norm) as { cnt?: number } | undefined;
-    return Number(row?.cnt ?? 0);
+    return countOpenForTheme(this.db, theme);
   }
 
   /** Group open ACTIVE positions by theme (untagged rows grouped under 'untagged'). */
   getOpenByTheme(): Record<string, ThemeExposure> {
-    const rows = this.db
-      .prepare(
-        "SELECT theme, size_usd FROM paper_trades_v3 WHERE status = 'open' AND COALESCE(mode, 'active') = 'active'",
-      )
-      .all() as unknown as Array<{ theme: string | null; size_usd: number }>;
-    return aggregateThemeExposure(rows);
+    return getOpenByTheme(this.db);
   }
 
   /** Realized P&L on ACTIVE trades closed since the start of the current UTC day. */
   getDailyRealizedPnl(nowMs = Date.now()): number {
-    const d = new Date(nowMs);
-    const utcDayStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-    const row = this.db
-      .prepare(
-        "SELECT COALESCE(SUM(pnl), 0) AS total FROM paper_trades_v3 WHERE status = 'closed' AND COALESCE(mode, 'active') = 'active' AND closed_at >= ?",
-      )
-      .get(utcDayStart) as { total?: number } | undefined;
-    return Number(row?.total ?? 0);
+    return getDailyRealizedPnl(this.db, nowMs);
   }
 
   /** Compute Brier calibration scorecard, theme exposure, and daily/total P&L. */
@@ -273,16 +224,7 @@ export class SqlitePaperStore {
    * is unknown or already closed (resolution is idempotent).
    */
   markResolved(id: string, res: PaperTradeResolution): boolean {
-    validateResolution(id, res);
-    const result = this.db
-      .prepare(
-        `UPDATE paper_trades_v3
-         SET status = 'closed', exit_price = ?, pnl = ?, closed_at = ?,
-             resolution_source = ?, resolved_outcome = ?, exit_reason = 'clob-resolved'
-         WHERE id = ? AND status = 'open'`
-      )
-      .run(res.exitPrice, res.pnl, res.resolvedAt, res.resolutionSource, res.outcome, id);
-    return Number(result.changes) > 0;
+    return markResolved(this.db, id, res);
   }
 
   /** Update live CLOB mark-to-market price, unrealized P&L, and CLV bps on an open trade. */
@@ -290,14 +232,7 @@ export class SqlitePaperStore {
     id: string,
     mtm: { mtmPrice: number; mtmPnl: number; clvBps: number; updatedAt: number },
   ): boolean {
-    const result = this.db
-      .prepare(
-        `UPDATE paper_trades_v3
-         SET mtm_price = ?, mtm_pnl = ?, clv_bps = ?, mtm_updated_at = ?
-         WHERE id = ? AND status = 'open'`,
-      )
-      .run(mtm.mtmPrice, mtm.mtmPnl, mtm.clvBps, mtm.updatedAt, id);
-    return Number(result.changes) > 0;
+    return updateTradeMtm(this.db, id, mtm);
   }
 
   /** Close an open trade early into live CLOB bid liquidity before market resolution. */
@@ -305,49 +240,20 @@ export class SqlitePaperStore {
     id: string,
     payload: { exitPrice: number; pnl: number; reason: string; closedAt: number },
   ): boolean {
-    validateEarlyExit(id, payload);
-    const result = this.db
-      .prepare(
-        `UPDATE paper_trades_v3
-         SET status = 'closed', exit_price = ?, pnl = ?, closed_at = ?,
-             resolution_source = 'clob-early-exit', exit_reason = ?, mtm_price = ?, mtm_pnl = ?
-         WHERE id = ? AND status = 'open'`,
-      )
-      .run(
-        payload.exitPrice,
-        payload.pnl,
-        payload.closedAt,
-        payload.reason,
-        payload.exitPrice,
-        payload.pnl,
-        id,
-      );
-    return Number(result.changes) > 0;
+    return closeEarly(this.db, id, payload);
   }
 
   /** Seed default tournament strategy arms idempotently (INSERT OR IGNORE). */
   seedStrategies(arms: Array<{ name: string; ruleDirective: string }>, nowMs = Date.now()): void {
-    const stmt = this.db.prepare(
-      `INSERT OR IGNORE INTO poly_strategies
-       (name, status, kelly_multiplier, alpha, beta, generation, rule_directive, prune_reason, updated_at)
-       VALUES (?, 'active', 1.0, 2.0, 2.0, 1, ?, NULL, ?)`,
-    );
-    for (const arm of arms) {
-      stmt.run(arm.name, arm.ruleDirective, nowMs);
-    }
+    seedStrategies(this.db, arms, nowMs);
   }
 
   listStrategies(): StrategyArmRow[] {
-    return this.db
-      .prepare('SELECT * FROM poly_strategies ORDER BY status ASC, kelly_multiplier DESC, name ASC')
-      .all() as unknown as StrategyArmRow[];
+    return listStrategies(this.db);
   }
 
   getStrategy(name: string): StrategyArmRow | null {
-    const row = this.db
-      .prepare('SELECT * FROM poly_strategies WHERE name = ?')
-      .get(name.trim().toLowerCase());
-    return (row as unknown as StrategyArmRow) ?? null;
+    return getStrategy(this.db, name);
   }
 
   updateStrategyBandit(
@@ -361,120 +267,24 @@ export class SqlitePaperStore {
       updatedAt?: number;
     },
   ): void {
-    if (update.updatedAt !== undefined) {
-      this.db
-        .prepare(
-          `UPDATE poly_strategies
-           SET status = ?, kelly_multiplier = ?, alpha = ?, beta = ?, prune_reason = ?, updated_at = ?
-           WHERE name = ?`,
-        )
-        .run(
-          update.status,
-          update.kellyMultiplier,
-          update.alpha,
-          update.beta,
-          update.pruneReason,
-          update.updatedAt,
-          name,
-        );
-    } else {
-      this.db
-        .prepare(
-          `UPDATE poly_strategies
-           SET status = ?, kelly_multiplier = ?, alpha = ?, beta = ?, prune_reason = ?
-           WHERE name = ?`,
-        )
-        .run(
-          update.status,
-          update.kellyMultiplier,
-          update.alpha,
-          update.beta,
-          update.pruneReason,
-          name,
-        );
-    }
+    updateStrategyBandit(this.db, name, update);
   }
 
   evolveStrategyRule(name: string, newRuleDirective: string, nowMs = Date.now()): StrategyArmRow {
-    const norm = name.trim().toLowerCase();
-    const existing = this.getStrategy(norm);
-    if (!existing) {
-      this.db
-        .prepare(
-          `INSERT INTO poly_strategies
-           (name, status, kelly_multiplier, alpha, beta, generation, rule_directive, prune_reason, updated_at)
-           VALUES (?, 'pruned', 0, 2.0, 2.0, 2, ?, 'evolved-new-arm-awaiting-shadow-proof', ?)`,
-        )
-        .run(norm, newRuleDirective.trim(), nowMs);
-      return this.getStrategy(norm)!;
-    }
-    this.db
-      .prepare(
-        `UPDATE poly_strategies
-         SET generation = generation + 1, rule_directive = ?, updated_at = ?
-         WHERE name = ?`,
-      )
-      .run(newRuleDirective.trim(), nowMs, norm);
-    return this.getStrategy(norm)!;
+    return evolveStrategyRule(this.db, name, newRuleDirective, nowMs);
   }
 
   /** Insert or update Qwen calibrated fair YES probability for continuous WS sniping. */
   upsertFairValue(input: FairValueRow): void {
-    this.db
-      .prepare(
-        `INSERT INTO poly_fair_values
-         (condition_id, question, yes_token_id, no_token_id, fair_prob_yes, confidence,
-          strategy_arm, theme, thesis, calibrated_mid, updated_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(condition_id) DO UPDATE SET
-           question = excluded.question,
-           yes_token_id = excluded.yes_token_id,
-           no_token_id = excluded.no_token_id,
-           fair_prob_yes = excluded.fair_prob_yes,
-           confidence = excluded.confidence,
-           strategy_arm = excluded.strategy_arm,
-           theme = excluded.theme,
-           thesis = excluded.thesis,
-           calibrated_mid = excluded.calibrated_mid,
-           updated_at = excluded.updated_at,
-           expires_at = excluded.expires_at`,
-      )
-      .run(
-        input.condition_id,
-        input.question,
-        input.yes_token_id,
-        input.no_token_id,
-        input.fair_prob_yes,
-        input.confidence,
-        input.strategy_arm,
-        input.theme,
-        input.thesis,
-        input.calibrated_mid,
-        input.updated_at,
-        input.expires_at,
-      );
+    upsertFairValue(this.db, input);
   }
 
   listFairValues(opts: { activeOnly?: boolean; nowMs?: number; limit?: number } = {}): FairValueRow[] {
-    const nowMs = opts.nowMs ?? Date.now();
-    const limit = opts.limit && opts.limit > 0 ? opts.limit : 100;
-    if (opts.activeOnly) {
-      return this.db
-        .prepare(
-          'SELECT * FROM poly_fair_values WHERE expires_at > ? ORDER BY confidence DESC, updated_at DESC LIMIT ?',
-        )
-        .all(nowMs, limit) as unknown as FairValueRow[];
-    }
-    return this.db
-      .prepare('SELECT * FROM poly_fair_values ORDER BY updated_at DESC LIMIT ?')
-      .all(limit) as unknown as FairValueRow[];
+    return listFairValues(this.db, opts);
   }
 
   getFairValue(conditionId: string): FairValueRow | null {
-    const row = this.db
-      .prepare('SELECT * FROM poly_fair_values WHERE condition_id = ?')
-      .get(conditionId);
-    return (row as unknown as FairValueRow) ?? null;
+    return getFairValue(this.db, conditionId);
   }
 
   /** Aggregate stats over ACTIVE trades — the real source for P&L claims. */

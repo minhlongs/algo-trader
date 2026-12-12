@@ -6,6 +6,8 @@
  * - Types & interfaces (sqlite-paper-store-types.ts)
  * - Validation guards (sqlite-paper-store-validation.ts)
  * - Analytics helpers (sqlite-paper-store-analytics.ts)
+ * - Strategy arms operations (sqlite-paper-store-strategy-arms.ts)
+ * - Fair values operations (sqlite-paper-store-fair-values.ts)
  *
  * All public exports remain unchanged; these tests ensure 100% behavioral parity.
  */
@@ -25,6 +27,8 @@ import type { PaperTradeRecordInput } from '../sqlite-paper-store-types';
 import { SCHEMA_SQL, migrateColumns } from '../sqlite-paper-store-schema';
 import { validateTradeRecord, validateResolution, validateEarlyExit } from '../sqlite-paper-store-validation';
 import { computeBrierScorecard, aggregateThemeExposure, computeStats } from '../sqlite-paper-store-analytics';
+import { seedStrategies, listStrategies, getStrategy, updateStrategyBandit, evolveStrategyRule } from '../sqlite-paper-store-strategy-arms';
+import { upsertFairValue, listFairValues, getFairValue } from '../sqlite-paper-store-fair-values';
 
 describe('SQLite Paper Store Modularization', () => {
   let tmpDir: string;
@@ -599,6 +603,186 @@ describe('SQLite Paper Store Modularization', () => {
         closedAt: Date.now(),
       };
       expect(() => validateEarlyExit('test-inf', payload)).toThrow(/Invalid early-exit pnl/);
+    });
+  });
+
+  describe('Strategy Arms Module (sqlite-paper-store-strategy-arms.ts)', () => {
+    let db: DatabaseSync;
+
+    beforeEach(() => {
+      db = new DatabaseSync(dbPath);
+      db.exec(SCHEMA_SQL);
+      migrateColumns(db);
+    });
+
+    afterEach(() => {
+      db.close();
+    });
+
+    it('seedStrategies inserts arms idempotently', () => {
+      const arms = [
+        { name: 'momentum', ruleDirective: 'Buy breakouts' },
+        { name: 'mean-reversion', ruleDirective: 'Fade extremes' },
+      ];
+      seedStrategies(db, arms, 1700000000000);
+      const rows = listStrategies(db);
+      expect(rows.length).toBe(2);
+      expect(rows[0].name).toBe('mean-reversion'); // sorted by name ASC
+      expect(rows[1].name).toBe('momentum');
+
+      // Second call is idempotent (INSERT OR IGNORE)
+      seedStrategies(db, arms, 1700000001000);
+      expect(listStrategies(db).length).toBe(2);
+    });
+
+    it('getStrategy returns arm by name (case-insensitive)', () => {
+      seedStrategies(db, [{ name: 'breakout', ruleDirective: 'Buy momentum' }], 1700000000000);
+      const arm = getStrategy(db, 'BREAKOUT');
+      expect(arm).not.toBeNull();
+      expect(arm!.name).toBe('breakout');
+      expect(arm!.kelly_multiplier).toBe(1.0);
+    });
+
+    it('updateStrategyBandit updates status and kelly_multiplier', () => {
+      seedStrategies(db, [{ name: 'test-arm', ruleDirective: 'Test' }], 1700000000000);
+      updateStrategyBandit(db, 'test-arm', {
+        status: 'pruned',
+        kellyMultiplier: 0.5,
+        alpha: 1.0,
+        beta: 3.0,
+        pruneReason: 'poor-performance',
+        updatedAt: 1700000002000,
+      });
+      const arm = getStrategy(db, 'test-arm');
+      expect(arm!.status).toBe('pruned');
+      expect(arm!.kelly_multiplier).toBe(0.5);
+      expect(arm!.prune_reason).toBe('poor-performance');
+    });
+
+    it('evolveStrategyRule increments generation and updates rule', () => {
+      seedStrategies(db, [{ name: 'evolve-me', ruleDirective: 'Old rule' }], 1700000000000);
+      const evolved = evolveStrategyRule(db, 'evolve-me', 'New rule', 1700000003000);
+      expect(evolved.generation).toBe(2);
+      expect(evolved.rule_directive).toBe('New rule');
+    });
+
+    it('evolveStrategyRule creates new arm as pruned if not found', () => {
+      const created = evolveStrategyRule(db, 'new-arm', 'Fresh rule', 1700000004000);
+      expect(created.name).toBe('new-arm');
+      expect(created.status).toBe('pruned');
+      expect(created.generation).toBe(2);
+      expect(created.prune_reason).toBe('evolved-new-arm-awaiting-shadow-proof');
+    });
+  });
+
+  describe('Fair Values Module (sqlite-paper-store-fair-values.ts)', () => {
+    let db: DatabaseSync;
+
+    beforeEach(() => {
+      db = new DatabaseSync(dbPath);
+      db.exec(SCHEMA_SQL);
+      migrateColumns(db);
+    });
+
+    afterEach(() => {
+      db.close();
+    });
+
+    it('upsertFairValue inserts and updates on conflict', () => {
+      const fv1 = {
+        condition_id: 'cond-1',
+        question: 'Will BTC hit 100k?',
+        yes_token_id: 'yes-1',
+        no_token_id: 'no-1',
+        fair_prob_yes: 0.6,
+        confidence: 0.8,
+        strategy_arm: 'momentum',
+        theme: 'btc',
+        thesis: 'Bull run',
+        calibrated_mid: 0.58,
+        updated_at: 1700000000000,
+        expires_at: 1700086400000,
+      };
+      upsertFairValue(db, fv1);
+      const fetched = getFairValue(db, 'cond-1');
+      expect(fetched).not.toBeNull();
+      expect(fetched!.fair_prob_yes).toBe(0.6);
+
+      // Upsert with new value
+      const fv2 = { ...fv1, fair_prob_yes: 0.7, updated_at: 1700000001000 };
+      upsertFairValue(db, fv2);
+      const updated = getFairValue(db, 'cond-1');
+      expect(updated!.fair_prob_yes).toBe(0.7);
+      expect(updated!.updated_at).toBe(1700000001000);
+    });
+
+    it('listFairValues returns all when activeOnly=false', () => {
+      const nowMs = 1700000000000;
+      upsertFairValue(db, {
+        condition_id: 'exp-1',
+        question: 'Expired?',
+        yes_token_id: 'y1',
+        no_token_id: 'n1',
+        fair_prob_yes: 0.5,
+        confidence: 0.9,
+        strategy_arm: 'test',
+        theme: 'test',
+        thesis: 'test',
+        calibrated_mid: 0.5,
+        updated_at: nowMs,
+        expires_at: nowMs - 1000, // expired
+      });
+      upsertFairValue(db, {
+        condition_id: 'active-1',
+        question: 'Active?',
+        yes_token_id: 'y2',
+        no_token_id: 'n2',
+        fair_prob_yes: 0.6,
+        confidence: 0.8,
+        strategy_arm: 'test',
+        theme: 'test',
+        thesis: 'test',
+        calibrated_mid: 0.55,
+        updated_at: nowMs,
+        expires_at: nowMs + 10000, // active
+      });
+      const all = listFairValues(db, { activeOnly: false, nowMs, limit: 10 });
+      expect(all.length).toBe(2);
+    });
+
+    it('listFairValues filters to active when activeOnly=true', () => {
+      const nowMs = 1700000000000;
+      upsertFairValue(db, {
+        condition_id: 'exp-2',
+        question: 'Expired?',
+        yes_token_id: 'y1',
+        no_token_id: 'n1',
+        fair_prob_yes: 0.5,
+        confidence: 0.9,
+        strategy_arm: 'test',
+        theme: 'test',
+        thesis: 'test',
+        calibrated_mid: 0.5,
+        updated_at: nowMs,
+        expires_at: nowMs - 1000, // expired
+      });
+      upsertFairValue(db, {
+        condition_id: 'active-2',
+        question: 'Active?',
+        yes_token_id: 'y2',
+        no_token_id: 'n2',
+        fair_prob_yes: 0.6,
+        confidence: 0.8,
+        strategy_arm: 'test',
+        theme: 'test',
+        thesis: 'test',
+        calibrated_mid: 0.55,
+        updated_at: nowMs,
+        expires_at: nowMs + 10000, // active
+      });
+      const activeOnly = listFairValues(db, { activeOnly: true, nowMs, limit: 10 });
+      expect(activeOnly.length).toBe(1);
+      expect(activeOnly[0].condition_id).toBe('active-2');
     });
   });
 
