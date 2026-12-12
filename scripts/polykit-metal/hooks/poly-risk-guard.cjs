@@ -1100,8 +1100,8 @@ function isFailClosedRiskTarget(hookData) {
   const toolName = String(hookData.tool_name || hookData.toolName || '');
   if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return true;
   if (toolName === 'Bash' || toolName === 'PowerShell') {
-    const cmd = String(hookData.tool_input?.command || hookData.toolInput?.command || '');
-    return /\b(poly-ledger|cashclaw)\b[\s\S]*\b(add|ambush|add-basket)\b/i.test(cmd);
+    const cmd = foldLineContinuations(String(hookData.tool_input?.command || hookData.toolInput?.command || ''));
+    return /\b(poly-ledger|paper-ledger|cashclaw)\b[\s\S]*\b(add|ambush|add-basket)\b/i.test(cmd);
   }
   return false;
 }
