@@ -276,7 +276,7 @@ export function resolveLlamaBin(cfg) {
   return whichSync('llama', [path.join(cfg.home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']);
 }
 
-export function findGgufPart1(rootDir) {
+export function findGgufPart1(rootDir, preferredQuant = '') {
   if (!rootDir || !fs.existsSync(rootDir)) return '';
   const hits = [];
   const visited = new Set();
@@ -318,6 +318,12 @@ export function findGgufPart1(rootDir) {
   };
   walk(rootDir);
   hits.sort();
+  if (preferredQuant) {
+    const escaped = String(preferredQuant).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const prefRe = new RegExp(`${escaped}.*00001-of-\\d+\\.gguf$|${escaped}\\.gguf$`, 'i');
+    const prefHit = hits.find((p) => prefRe.test(p));
+    if (prefHit) return prefHit;
+  }
   const iq4Part1 = hits.find(
     (p) => /UD-IQ4_XS.*00001-of-\d+\.gguf$/i.test(p) || /UD-IQ4_XS\.gguf$/i.test(p),
   );
@@ -327,7 +333,9 @@ export function findGgufPart1(rootDir) {
 }
 
 function resolveModelPath(cfg) {
-  return findGgufPart1(cfg.modelDir) || findGgufPart1(cfg.legacyModelDir);
+  const plan = computeMetalServerPlan(detectAppleHardware(cfg.dataHome));
+  const preferredQuant = plan.recommendedQuant || '';
+  return findGgufPart1(cfg.modelDir, preferredQuant) || findGgufPart1(cfg.legacyModelDir, preferredQuant);
 }
 
 function probeClaudeFlags(claudeBin) {
@@ -548,7 +556,7 @@ Execute one closed-loop PolyKit v4 Sun Tzu cycle on this single hot Metal KV slo
 
 ### Path B — When \`NextMode\` is \`watch\`
 1. Run \`poly-ledger watch --timeout 35 --top 2\` in \`Bash\` (auto-sweeps 0%-fee Maker Ambushes, up to 2 waves).
-2. On \`ALERT!\` or uncapped mispricing >= \`Chiến Thế\` \`minEdge\`: run \`poly-ledger scout-packet --deep --out ${cyclePacketPath} && cat ${cyclePacketPath}\` and execute Step 4 above.
+2. On \`ALERT!\` or uncapped mispricing >= \`Chiến Thế\` \`minEdge\`: run \`poly-ledger scout-packet --deep --out ${cyclePacketPath} && head -n 120 ${cyclePacketPath}\` and execute Step 4 above.
 3. After 2 quiet waves: run \`poly-ledger handoff --write --mode-ran watch --entered 0 --skip-markets "<ids>" --watch-pos "<pos>" --summary "2 quiet WS waves" --first-step "Run deep-tournament Binh Pháp scan" && poly-ledger scorecard\`.
 
 End with a 4-line Vietnamese summary (\`Chiến Thế & Trận Địa\`, \`Quân Lệnh Thi Hành\`, \`Scorecard & Phục Kích\`, \`WatchPos & NextMode\`).
@@ -584,6 +592,16 @@ export function materializeRuntimeFiles(cfg, apiToken) {
   ensureSecureDir(cfg.stateDir);
   fs.mkdirSync(cfg.binDir, { recursive: true });
   fs.mkdirSync(path.join(cfg.repoRoot, 'data'), { recursive: true });
+
+  // Runtime harness manifest integrity check (~2ms): warn on drift, fail-closed when POLYKIT_STRICT_MANIFEST=1
+  const harnessState = inspectHarnessState(cfg);
+  if (harnessState.status === 'DRIFT') {
+    const msg = `[polykit-metal] WARN: harness/manifest.json drift detected (${harnessState.driftedFiles.join(', ')}); run 'polykit-metal harness-manifest --write' after verified edits.`;
+    if (process.env.POLYKIT_STRICT_MANIFEST === '1') {
+      throw new Error(msg);
+    }
+    console.warn(msg);
+  }
 
   // 0. Isolated clean CLAUDE_CONFIG_DIR so personal ~/.claude/CLAUDE.md (5k+ tokens) never bloats Turn 1
   const claudeHome = cfg.claudeHome || path.join(cfg.dataHome, 'claude-home');
@@ -652,15 +670,14 @@ export function materializeRuntimeFiles(cfg, apiToken) {
   const dbPath = path.join(cfg.repoRoot, 'data', 'paper-trades.db');
   const handoffPath = path.join(cfg.repoRoot, 'data', 'poly-next-input.json');
   const briefPath = cfg.sessionBriefHookPath || path.join(__dirname, 'hooks', 'poly-session-brief.cjs');
-  const firewallPath = cfg.contextFirewallHookPath || path.join(__dirname, 'hooks', 'poly-context-firewall.cjs');
   const hookCmdBrief = `${shQuote(nodeBin)} ${shQuote(briefPath)}`;
-  const hookCmdFirewall = `${shQuote(nodeBin)} ${shQuote(firewallPath)}`;
   const hookCmdGuard = `${shQuote(nodeBin)} ${shQuote(cfg.riskGuardHookPath)}`;
   const hookCmdRelay = `${shQuote(nodeBin)} ${shQuote(cfg.relayHookPath)}`;
 
   const planForCtx = computeMetalServerPlan(detectAppleHardware(), { modelPath: cfg.modelPath });
   const maxContextTokens = Number(planForCtx.perSlotCtxSize || 65536);
   const autoCompactTokens = Math.floor(maxContextTokens * 0.85);
+  const maxTranscriptBytes = maxContextTokens <= 32768 ? 160_000 : 360_000;
   const settings = {
     $schema: 'https://json.schemastore.org/claude-code-settings.json',
     model: 'Qwen4-35B-A3B',
@@ -712,6 +729,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(maxContextTokens),
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(autoCompactTokens),
+      POLYKIT_MAX_TRANSCRIPT_BYTES: String(process.env.POLYKIT_MAX_TRANSCRIPT_BYTES || maxTranscriptBytes),
       CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '1000',
       CLAUDE_CODE_MODEL_CAPABILITIES:
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
@@ -724,14 +742,11 @@ export function materializeRuntimeFiles(cfg, apiToken) {
           hooks: [{ type: 'command', command: hookCmdBrief }],
         },
       ],
+      // Single-process PreToolUse: poly-risk-guard.cjs runs poly-context-firewall.cjs in-process for Bash/PowerShell
       PreToolUse: [
         {
           matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell',
           hooks: [{ type: 'command', command: hookCmdGuard }],
-        },
-        {
-          matcher: 'Bash|PowerShell',
-          hooks: [{ type: 'command', command: hookCmdFirewall }],
         },
       ],
       Stop: [{ hooks: [{ type: 'command', command: hookCmdRelay }] }],
@@ -1368,6 +1383,52 @@ async function cmdStatus(cfg) {
     } catch {
       // Ignore
     }
+    if (!cfg.isRemoteEndpoint && gatewayHealthy) {
+      try {
+        const gwM = await httpRequestJson({
+          baseUrl: cfg.gatewayUrl,
+          reqPath: '/gateway/metrics',
+          timeoutMs: 2000,
+        });
+        if (gwM.ok && gwM.json) {
+          const m = gwM.json;
+          const kvStr = m.kvCacheHitPct !== null && m.kvCacheHitPct !== undefined ? `${m.kvCacheHitPct}%` : 'n/a';
+          console.log(
+            `Gateway Telemetry : msgs=${m.messagesTotal ?? 0} active=${m.activeMessageRequests ?? 0}/${m.maxConcurrentMessages ?? 3} kvHit=${kvStr} 429=${m.status429 ?? 0} 504=${m.status504 ?? 0} idleKills=${m.idleKills ?? 0} maxTokCut=${m.maxTokensTruncated ?? 0}`,
+          );
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    if (!cfg.isRemoteEndpoint) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 2000);
+        const mHeaders = apiToken ? { Authorization: `Bearer ${apiToken}` } : {};
+        const mResp = await fetch(`${cfg.directBackendUrl}/metrics`, { headers: mHeaders, signal: ctrl.signal });
+        clearTimeout(t);
+        if (mResp.ok) {
+          const txt = await mResp.text();
+          const metricVal = (re) => {
+            const match = txt.match(re);
+            return match ? Number(match[1]) : null;
+          };
+          const promptTps = metricVal(/^llamacpp:prompt_tokens_seconds\s+([0-9.eE+-]+)/m);
+          const predTps = metricVal(/^llamacpp:predicted_tokens_seconds\s+([0-9.eE+-]+)/m);
+          const draftTotal = metricVal(/^llamacpp:n_draft_tokens_total\s+([0-9.eE+-]+)/m);
+          const draftAcc = metricVal(/^llamacpp:n_draft_tokens_accepted_total\s+([0-9.eE+-]+)/m);
+          const mtpStr = draftTotal && draftTotal > 0 && draftAcc !== null ? `${((draftAcc / draftTotal) * 100).toFixed(1)}%` : 'n/a';
+          if (promptTps !== null || predTps !== null) {
+            console.log(
+              `Metal Telemetry   : prompt=${promptTps !== null ? promptTps.toFixed(1) : 'n/a'} tok/s | gen=${predTps !== null ? predTps.toFixed(1) : 'n/a'} tok/s | MTP-5 accept=${mtpStr}`,
+            );
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
   }
   if (!cfg.isRemoteEndpoint) {
     if (procs.length > 0) {
@@ -1570,7 +1631,7 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
         timeout: 10_000,
       }).trim();
     } catch {
-      handoffText = `NextMode: deep-tournament | FirstStep: Run poly-ledger scout-packet --deep --out ${cfg.cyclePacketPath} && cat ${cfg.cyclePacketPath}`;
+      handoffText = `NextMode: deep-tournament | FirstStep: Run poly-ledger scout-packet --deep --out ${cfg.cyclePacketPath} && head -n 120 ${cfg.cyclePacketPath}`;
     }
 
     const prompt = `/poly-live\n\n${handoffText}`;
@@ -1607,6 +1668,10 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
       POLYKIT_STATE_DIR: cfg.stateDir,
       POLYKIT_CYCLE_PACKET: cfg.cyclePacketPath,
       POLYKIT_SESSION_STARTED_AT_MS: String(startTs),
+      POLYKIT_PROMPT_INCLUDES_HANDOFF: '1',
+      POLYKIT_MAX_TRANSCRIPT_BYTES: String(
+        process.env.POLYKIT_MAX_TRANSCRIPT_BYTES || (uiMaxCtx <= 32768 ? 160_000 : 360_000),
+      ),
       PAPER_TRADES_DB: path.join(cfg.repoRoot, 'data', 'paper-trades.db'),
       POLY_HANDOFF_PATH: path.join(cfg.repoRoot, 'data', 'poly-next-input.json'),
       CLAUDE_CODE_MAX_THINKING_TOKENS: String(process.env.POLYKIT_MAX_THINKING_TOKENS || '256'),

@@ -109,6 +109,10 @@ function buildSessionBriefText(opts = {}) {
 
   const baseHead = `${headerLines.join('\n')}\n`;
   const tail = `\n${playbookLine}`;
+  // Avoid duplicating ~250-350 handoff tokens on Turn 1 when polykit-metal ui already injects handoff into the user prompt
+  if (process.env.POLYKIT_PROMPT_INCLUDES_HANDOFF === '1') {
+    return `${baseHead}${playbookLine}`.slice(0, MAX_BRIEF_CHARS);
+  }
   const roomForHandoff = Math.max(40, MAX_BRIEF_CHARS - baseHead.length - tail.length);
   const clippedHandoff =
     compactHandoff.length > roomForHandoff ? `${compactHandoff.slice(0, roomForHandoff - 3)}...` : compactHandoff;

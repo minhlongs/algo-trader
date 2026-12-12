@@ -21,10 +21,14 @@ const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { lintCycle, appendLintRecord } = require('./poly-quant-linter.cjs');
 
-function readCyclePacketQuiet(maxBytes = 65536) {
+function readCyclePacketQuiet(maxBytes = 65536, minMtimeMs = 0) {
   const pktPath = process.env.POLYKIT_CYCLE_PACKET;
   if (!pktPath || !fs.existsSync(pktPath)) return '';
   try {
+    if (minMtimeMs > 0) {
+      const st = fs.statSync(pktPath);
+      if (st.mtimeMs < minMtimeMs) return '';
+    }
     return fs.readFileSync(pktPath, 'utf8').slice(0, maxBytes);
   } catch {
     return '';
@@ -104,8 +108,9 @@ function formatCompactPoly(h) {
   const prevMode = h.lastMode || 'watch';
   const forceDeepRotation = zeroStreak >= 6 && prevMode === 'watch';
   const nextMode = forceDeepRotation ? 'deep-tournament' : (h.recommendedNextMode || 'watch');
+  const pktPath = process.env.POLYKIT_CYCLE_PACKET || '/tmp/poly-cycle-packet.md';
   const firstStep = forceDeepRotation
-    ? 'Run `poly-ledger scout-packet --limit 12` (anti-starvation rotation after >=6 zero-trade watch turns; keep strict risk & UMA vetoes)'
+    ? `Run \`poly-ledger scout-packet --limit 12 --out ${pktPath} && head -n 120 ${pktPath}\` (anti-starvation rotation after >=6 zero-trade watch turns; keep strict risk & UMA vetoes)`
     : String(h.firstSafeStep || '').slice(0, 220);
   return [
     `Seq=#${h.sessionSeq ?? 0} | PrevMode=${prevMode} (entered=${h.tradesEnteredLastTurn ?? 0}, zeroStreak=${zeroStreak})`,
@@ -407,7 +412,7 @@ function main() {
   }
 
   const prevLintRetries = sameSession ? Number(prevTracker.lintRetries || 0) : 0;
-  const packetText = readCyclePacketQuiet();
+  const packetText = readCyclePacketQuiet(65536, cycleBaselineMs);
   const lint = lintCycle({
     lastMessage: payload.last_assistant_message,
     handoff,
@@ -579,6 +584,7 @@ if (require.main === module) {
   module.exports = {
     resolvePaths,
     formatCompactPoly,
+    readCyclePacketQuiet,
     classifyAppleHardware,
     computeAdaptiveQuietCooldownMs,
     verifyInContextWarRoom,

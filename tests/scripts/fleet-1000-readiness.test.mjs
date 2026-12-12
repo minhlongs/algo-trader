@@ -1,15 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 import { computeDeterministicJitterMs, shouldRunMultiAssetShadowScan } from '../../scripts/polykit-metal/desk-watchdog-core.mjs';
-import { pruneOldTranscripts } from '../../scripts/polykit-metal/polykit-metal.mjs';
+import { findGgufPart1, pruneOldTranscripts } from '../../scripts/polykit-metal/polykit-metal.mjs';
+import { createMetalGatewayServer } from '../../scripts/polykit-metal/metal-gateway.mjs';
 import {
   applySignedOtaRelease,
   computeFileSha256,
   renderLaunchAgentPlist,
 } from '../../scripts/polykit-metal/fleet-ota-updater.mjs';
+
+const require = createRequire(import.meta.url);
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
 test('pruneOldTranscripts keeps newest N jsonl files and deletes older transcripts', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-gc-'));
@@ -131,5 +138,108 @@ test('applySignedOtaRelease enforces SHA-256, atomic A/B swap, <1s auto-rollback
     assert.equal(fs.existsSync(pauseAllPath), true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('U1/U3/U4: single-process poly-risk-guard runs context firewall in-process and Jinja defaults to low effort', () => {
+  const guardPath = path.join(REPO_ROOT, 'scripts/polykit-metal/hooks/poly-risk-guard.cjs');
+  const fwBlock = spawnSync(process.execPath, [guardPath], {
+    input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'poly-ledger list --json' } }),
+    encoding: 'utf8',
+  });
+  assert.equal(fwBlock.status, 2, 'poly-risk-guard must invoke context firewall in-process for Bash');
+  assert.match(fwBlock.stderr, /F2_LEDGER_FLOOD/);
+
+  const jinja = fs.readFileSync(path.join(REPO_ROOT, 'scripts/polykit-metal/templates/qwen4_claude_code.jinja'), 'utf8');
+  assert.doesNotMatch(jinja, /reasoning_effort is not none else 'high'/);
+  assert.match(jinja, /reasoning_effort is not none else 'low'/);
+});
+
+test('U5: preferredQuant selects UD-IQ3_XXS on 32GB, stale cycle packet is ignored, and brief deduplicates Turn 1 handoff', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-u5-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf'), 'iq4');
+    fs.writeFileSync(path.join(dir, 'Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00001.gguf'), 'iq3');
+    assert.match(findGgufPart1(dir, 'UD-IQ3_XXS'), /UD-IQ3_XXS/);
+    assert.match(findGgufPart1(dir, 'UD-IQ4_XS'), /UD-IQ4_XS/);
+
+    const pkt = path.join(dir, 'cycle-packet.md');
+    fs.writeFileSync(pkt, 'STOP_LOSS_WARNING old packet');
+    const prevPkt = process.env.POLYKIT_CYCLE_PACKET;
+    process.env.POLYKIT_CYCLE_PACKET = pkt;
+    try {
+      const { readCyclePacketQuiet } = require('../../scripts/polykit-metal/hooks/poly-metal-relay.cjs');
+      assert.equal(readCyclePacketQuiet(4096, Date.now() + 60_000), '');
+      assert.match(readCyclePacketQuiet(4096, Date.now() - 60_000), /STOP_LOSS_WARNING/);
+    } finally {
+      if (prevPkt === undefined) delete process.env.POLYKIT_CYCLE_PACKET;
+      else process.env.POLYKIT_CYCLE_PACKET = prevPkt;
+    }
+
+    const { buildSessionBriefText } = require('../../scripts/polykit-metal/hooks/poly-session-brief.cjs');
+    const prevFlag = process.env.POLYKIT_PROMPT_INCLUDES_HANDOFF;
+    process.env.POLYKIT_PROMPT_INCLUDES_HANDOFF = '1';
+    try {
+      const brief = buildSessionBriefText({ dbPath: path.join(dir, 'none.db'), handoffPath: path.join(dir, 'none.json') });
+      assert.match(brief, /\[POLYKIT BRIEF\]/);
+      assert.doesNotMatch(brief, /No data\/poly-next-input\.json found yet/);
+    } finally {
+      if (prevFlag === undefined) delete process.env.POLYKIT_PROMPT_INCLUDES_HANDOFF;
+      else process.env.POLYKIT_PROMPT_INCLUDES_HANDOFF = prevFlag;
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('U2/U6: metal-gateway survives prefill slower than sseIdleTimeoutMs and exposes /gateway/metrics', async () => {
+  // Mock backend that sends 200 OK headers immediately, waits 120ms (simulating prefill > sseIdleTimeoutMs=60ms), then sends SSE usage
+  const backend = http.createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"status":"ok"}');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.flushHeaders();
+    setTimeout(() => {
+      res.write('data: {"type":"message_start","message":{"usage":{"input_tokens":100,"cache_read_input_tokens":900}}}\n\n');
+      res.write('data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}\n\n');
+      res.end();
+    }, 120);
+  });
+  await new Promise((r) => backend.listen(0, '127.0.0.1', r));
+  const backendPort = backend.address().port;
+
+  const gw = createMetalGatewayServer({
+    backendPort,
+    upstreamTtfbTimeoutMs: 2000,
+    sseIdleTimeoutMs: 60,
+    maxConcurrentMessages: 3,
+  });
+  await new Promise((r) => gw.server.listen(0, '127.0.0.1', r));
+  const gwPort = gw.server.address().port;
+
+  try {
+    const resp = await fetch(`http://127.0.0.1:${gwPort}/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'Qwen4-35B-A3B', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(resp.status, 200);
+    const body = await resp.text();
+    assert.match(body, /cache_read_input_tokens/);
+
+    const mResp = await fetch(`http://127.0.0.1:${gwPort}/gateway/metrics`);
+    assert.equal(mResp.status, 200);
+    const metrics = await mResp.json();
+    assert.equal(metrics.messagesTotal, 1);
+    assert.equal(metrics.idleKills, 0);
+    assert.equal(metrics.kvCacheHitPct, 90);
+    assert.equal(metrics.outputTokens, 42);
+    assert.equal(metrics.maxConcurrentMessages, 3);
+  } finally {
+    await gw.closeAll();
+    await new Promise((r) => backend.close(r));
   }
 });

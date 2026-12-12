@@ -1082,14 +1082,38 @@ function evaluateToolCall(hookData, opts = {}) {
   return { blocked: false };
 }
 
+module.exports = {
+  evaluateToolCall,
+  requireDevilReview,
+  computeDynamicPostureLimits,
+  computeTailRiskStakeCap,
+  queryActiveBrierAndAmbushes,
+  tokenizeShellArgs,
+  foldLineContinuations,
+  unwrapCommandTokens,
+  parseAddFlags,
+  resolveDefaultDbPath,
+};
+
+function isFailClosedRiskTarget(hookData) {
+  if (!hookData || typeof hookData !== 'object') return false;
+  const toolName = String(hookData.tool_name || hookData.toolName || '');
+  if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return true;
+  if (toolName === 'Bash' || toolName === 'PowerShell') {
+    const cmd = String(hookData.tool_input?.command || hookData.toolInput?.command || '');
+    return /\b(poly-ledger|cashclaw)\b[\s\S]*\b(add|ambush|add-basket)\b/i.test(cmd);
+  }
+  return false;
+}
+
 if (require.main === module) {
   (async () => {
+    let hookData = null;
     try {
       let raw = '';
       process.stdin.setEncoding('utf8');
       for await (const chunk of process.stdin) raw += chunk;
       if (!raw.trim()) process.exit(0);
-      let hookData;
       try {
         hookData = JSON.parse(raw);
       } catch {
@@ -1100,22 +1124,30 @@ if (require.main === module) {
         console.error(`\n[PolyKit Risk Guard — ${res.code}] BLOCKED: ${res.reason}\n`);
         process.exit(2);
       }
+      // Single-process PreToolUse: run context firewall in-process for Bash/PowerShell (saves ~60-100ms Node spawn)
+      const toolName = String(hookData.tool_name || hookData.toolName || '');
+      if (toolName === 'Bash' || toolName === 'PowerShell') {
+        try {
+          const { evaluateContextBudget } = require('./poly-context-firewall.cjs');
+          const fw = evaluateContextBudget(hookData);
+          if (fw.blocked) {
+            console.error(`\n[PolyKit Context Firewall — ${fw.code}] BLOCKED: ${fw.reason}\n`);
+            process.exit(2);
+          }
+        } catch {
+          // Context firewall error is non-fatal for risk guard
+        }
+      }
       process.exit(0);
-    } catch {
+    } catch (err) {
+      if (isFailClosedRiskTarget(hookData)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(
+          `\n[PolyKit Risk Guard — P0_FAIL_CLOSED] BLOCKED: Risk gate failed closed on mutation/trade command (${msg.slice(0, 160)}). Retry once DB lock clears.\n`,
+        );
+        process.exit(2);
+      }
       process.exit(0);
     }
   })();
-} else {
-  module.exports = {
-    evaluateToolCall,
-    requireDevilReview,
-    computeDynamicPostureLimits,
-    computeTailRiskStakeCap,
-    queryActiveBrierAndAmbushes,
-    tokenizeShellArgs,
-    foldLineContinuations,
-    unwrapCommandTokens,
-    parseAddFlags,
-    resolveDefaultDbPath,
-  };
 }

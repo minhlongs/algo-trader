@@ -125,7 +125,7 @@ export function createMetalGatewayServer(opts = {}) {
   const retryIntervalMs = Number(opts.retryIntervalMs) || 450;
   const upstreamTtfbTimeoutMs = Number(opts.upstreamTtfbTimeoutMs) || 180_000;
   const sseIdleTimeoutMs = Number(opts.sseIdleTimeoutMs) || 45_000;
-  const maxConcurrentMessages = Math.max(1, Number(opts.maxConcurrentMessages) || 4);
+  const maxConcurrentMessages = Math.max(1, Number(opts.maxConcurrentMessages) || 3);
   const apiKeyFile = opts.apiKeyFile || '';
   const explicitToken = opts.expectedToken || '';
   const authRequired = Boolean(apiKeyFile || explicitToken);
@@ -142,6 +142,38 @@ export function createMetalGatewayServer(opts = {}) {
   });
 
   let activeMessageRequests = 0;
+  const startedAtMs = Date.now();
+  const gwMetrics = {
+    requestsTotal: 0,
+    messagesTotal: 0,
+    status429: 0,
+    status503: 0,
+    status504: 0,
+    idleKills: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0,
+    maxTokensTruncated: 0,
+  };
+
+  const tapUsageChunk = (chunk) => {
+    const str = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    if (str.includes('input_tokens')) {
+      const mIn = str.match(/"input_tokens"\s*:\s*(\d+)/);
+      if (mIn) gwMetrics.inputTokens += Number(mIn[1]);
+    }
+    if (str.includes('cache_read_input_tokens')) {
+      const mCache = str.match(/"cache_read_input_tokens"\s*:\s*(\d+)/);
+      if (mCache) gwMetrics.cacheReadTokens += Number(mCache[1]);
+    }
+    if (str.includes('output_tokens')) {
+      const mOut = str.match(/"output_tokens"\s*:\s*(\d+)/);
+      if (mOut) gwMetrics.outputTokens += Number(mOut[1]);
+    }
+    if (str.includes('"stop_reason":"max_tokens"') || str.includes('"stop_reason": "max_tokens"')) {
+      gwMetrics.maxTokensTruncated += 1;
+    }
+  };
 
   let wakeInFlight = false;
   let lastWakeTs = 0;
@@ -175,6 +207,26 @@ export function createMetalGatewayServer(opts = {}) {
   const server = http.createServer(async (clientReq, clientRes) => {
     clientReq.socket?.setNoDelay?.(true);
     const reqUrl = clientReq.url || '/';
+
+    // Unauthenticated lightweight gateway metrics endpoint (passive, loopback-only)
+    if (clientReq.method === 'GET' && reqUrl === '/gateway/metrics') {
+      const denom = gwMetrics.inputTokens + gwMetrics.cacheReadTokens;
+      const kvCacheHitPct = denom > 0 ? Number(((gwMetrics.cacheReadTokens / denom) * 100).toFixed(1)) : null;
+      const body = JSON.stringify({
+        uptimeSec: Math.floor((Date.now() - startedAtMs) / 1000),
+        activeMessageRequests,
+        maxConcurrentMessages,
+        kvCacheHitPct,
+        ...gwMetrics,
+      });
+      clientRes.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      clientRes.end(body);
+      return;
+    }
 
     // Unauthenticated lightweight gateway + backend status probe (passive; does NOT auto-wake backend)
     if (clientReq.method === 'GET' && (reqUrl === '/gateway/health' || reqUrl === '/health')) {
@@ -260,13 +312,21 @@ export function createMetalGatewayServer(opts = {}) {
       forwardHeaders['x-api-key'] = expectedToken;
     }
 
+    gwMetrics.requestsTotal += 1;
     const isMessagesRoute = reqUrl.startsWith('/v1/messages');
     if (isMessagesRoute && activeMessageRequests >= maxConcurrentMessages) {
+      gwMetrics.status429 += 1;
+      console.error(
+        `[metal-gateway] 429 concurrency cap (${activeMessageRequests}/${maxConcurrentMessages}) on ${reqUrl}`,
+      );
       clientRes.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '2' });
       clientRes.end(JSON.stringify({ error: { type: 'rate_limit_error', message: 'metal-gateway concurrency limit reached' } }));
       return;
     }
-    if (isMessagesRoute) activeMessageRequests += 1;
+    if (isMessagesRoute) {
+      gwMetrics.messagesTotal += 1;
+      activeMessageRequests += 1;
+    }
     let releasedConcurrency = false;
     const releaseConcurrency = () => {
       if (isMessagesRoute && !releasedConcurrency) {
@@ -309,11 +369,12 @@ export function createMetalGatewayServer(opts = {}) {
             agent,
           },
           (upRes) => {
-            if (ttfbTimer) { clearTimeout(ttfbTimer); ttfbTimer = null; }
             activeUpRes = upRes;
             upRes.socket?.setNoDelay?.(true);
             // Retry 502/503 model-loading responses while within hold window (do NOT wake: backend is already booting)
             if ((upRes.statusCode === 502 || upRes.statusCode === 503) && Date.now() < deadline) {
+              if (ttfbTimer) { clearTimeout(ttfbTimer); ttfbTimer = null; }
+              gwMetrics.status503 += 1;
               upRes.resume();
               finish({ retry: true, shouldWake: false, reason: `HTTP_${upRes.statusCode}` });
               return;
@@ -326,17 +387,30 @@ export function createMetalGatewayServer(opts = {}) {
             delete resHeaders['upgrade'];
             clientRes.writeHead(upRes.statusCode || 200, resHeaders);
             clientRes.flushHeaders?.();
+            // Keep first-token timer (180s) armed across long prompt-eval/prefill until the FIRST data chunk arrives,
+            // then switch to sseIdleTimeoutMs (45s) between subsequent chunks.
+            let firstChunkSeen = false;
             const armIdleTimer = () => {
               if (idleTimer) clearTimeout(idleTimer);
               idleTimer = setTimeout(() => {
+                gwMetrics.idleKills += 1;
+                console.error(
+                  `[metal-gateway] SSE idle timeout (${sseIdleTimeoutMs}ms) killing stalled stream on ${reqUrl}`,
+                );
                 upReq.destroy();
                 upRes.destroy();
                 clientRes.destroy();
                 finish({ retry: false, shouldWake: false });
               }, sseIdleTimeoutMs);
             };
-            armIdleTimer();
-            upRes.on('data', armIdleTimer);
+            upRes.on('data', (chunk) => {
+              if (!firstChunkSeen) {
+                firstChunkSeen = true;
+                if (ttfbTimer) { clearTimeout(ttfbTimer); ttfbTimer = null; }
+              }
+              armIdleTimer();
+              if (isMessagesRoute) tapUsageChunk(chunk);
+            });
             upRes.pipe(clientRes);
             upRes.on('end', () => finish({ retry: false, shouldWake: false }));
             upRes.on('close', () => finish({ retry: false, shouldWake: false }));
@@ -348,10 +422,17 @@ export function createMetalGatewayServer(opts = {}) {
         );
 
         ttfbTimer = setTimeout(() => {
+          gwMetrics.status504 += 1;
+          console.error(
+            `[metal-gateway] 504 first-token timeout (${upstreamTtfbTimeoutMs}ms) on ${reqUrl}`,
+          );
           upReq.destroy();
+          activeUpRes?.destroy();
           if (!clientRes.headersSent) {
             clientRes.writeHead(504, { 'Content-Type': 'application/json' });
-            clientRes.end(JSON.stringify({ error: { type: 'timeout_error', message: 'Local Metal backend TTFB timeout' } }));
+            clientRes.end(JSON.stringify({ error: { type: 'timeout_error', message: 'Local Metal backend first-token timeout' } }));
+          } else {
+            clientRes.destroy();
           }
           finish({ retry: false, shouldWake: false });
         }, upstreamTtfbTimeoutMs);
