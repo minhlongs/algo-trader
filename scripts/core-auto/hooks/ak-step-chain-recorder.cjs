@@ -12,6 +12,21 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+function resolveCurrentHeadSha() {
+  const cwd = process.env.QWEN_CODE_WORKTREE || process.cwd();
+  try {
+    const res = spawnSync('git', ['-C', cwd, 'rev-parse', '--verify', 'HEAD'], {
+      encoding: 'utf8',
+      timeout: 3000,
+    });
+    if (res.status === 0) return String(res.stdout || '').trim();
+  } catch {
+    // Ignore non-git contexts
+  }
+  return '';
+}
 
 function safeUsername() {
   try {
@@ -47,6 +62,7 @@ function emptyChain(sessionId) {
     skillsCalled: [],
     agentsSpawned: [],
     completedAgents: [],
+    reviewedHeadSha: '',
     subagentsCompleted: 0,
   };
 }
@@ -71,6 +87,7 @@ function readChainSafe(chainPath, sessionId) {
       completedAgents: Array.isArray(parsed.completedAgents)
         ? [...new Set(parsed.completedAgents.map((s) => String(s).trim().toLowerCase()).filter(Boolean))]
         : [],
+      reviewedHeadSha: String(parsed.reviewedHeadSha || '').trim(),
       subagentsCompleted: Number(parsed.subagentsCompleted) || 0,
     };
   } catch {
@@ -106,6 +123,13 @@ function recordChainEvent(payload, opts = {}) {
     } else if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') {
       // Invalidate prior code-reviewer sign-off if files are edited again later in the same wave
       chain.completedAgents = chain.completedAgents.filter((a) => a !== 'code-reviewer');
+      chain.reviewedHeadSha = '';
+    } else if (tool === 'Bash' || tool === 'PowerShell') {
+      const cmd = String(input.command || input.cmd || '');
+      if (/\bgit\b[\s\S]*\b(?:commit|amend|cherry-pick|reset|rebase)\b/i.test(cmd)) {
+        chain.completedAgents = chain.completedAgents.filter((a) => a !== 'code-reviewer');
+        chain.reviewedHeadSha = '';
+      }
     }
   } else if (event === 'SubagentStart') {
     if (payload?.agent_type) {
@@ -118,6 +142,9 @@ function recordChainEvent(payload, opts = {}) {
     if (stopType) {
       pushUnique(chain.agentsSpawned, stopType, true);
       pushUnique(chain.completedAgents, stopType, true);
+      if (String(stopType).trim().toLowerCase() === 'code-reviewer') {
+        chain.reviewedHeadSha = opts.headSha || resolveCurrentHeadSha();
+      }
     }
   } else {
     return chain;

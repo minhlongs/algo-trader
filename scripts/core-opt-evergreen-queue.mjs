@@ -199,5 +199,32 @@ export function discoverEvergreenMissions(cwd, { maxFindings = 6 } = {}) {
     }
   }
 
+  // Priority 4: Implicit Invariant & Counterexample Hunt (only for already-tested modules lacking invariant tests)
+  const emittedTargets = new Set(results.flatMap((r) => r.targetFiles || []));
+  for (const file of tsFiles) {
+    if (results.length >= cap) break;
+    if (/-types\.ts$/i.test(file)) continue;
+    const targetRel = `${PAPER_RECORDER_REL}/${file}`;
+    if (emittedTargets.has(targetRel)) continue;
+    const src = readTextSafe(path.join(dirAbs, file));
+    if (!hasRuntimeExport(src)) continue;
+    const stem = file.replace(/\.ts$/i, '');
+    const invTestRel = `${PAPER_RECORDER_REL}/__tests__/${stem}.invariant.test.ts`;
+    const mainTestSrc = readTextSafe(path.join(cwd, `${PAPER_RECORDER_REL}/__tests__/${stem}.test.ts`));
+    const hasInvariantTest =
+      fs.existsSync(path.join(cwd, invTestRel)) || /\binvariant\b|\bproperty[- ]based\b/i.test(mainTestSrc);
+    if (!hasInvariantTest) {
+      results.push({
+        id: `EVERGREEN-INVARIANT-${toMissionSlug(file)}`,
+        weight: 8,
+        title: `Hunt implicit invariants & counterexamples in ${file}`,
+        evidence: `Module \`${targetRel}\` has no dedicated invariant/property test (\`${invTestRel}\`).`,
+        diagnosisHint: `3-Step Contract: (1) List all implicit invariants & boundary assumptions in \`${targetRel}\`; (2) Search for counterexamples (NaN, 0/1 bounds, cross-side leakage, negative size); (3) Lock them with deterministic invariant/property tests in \`${invTestRel}\` and verify tsc + vitest + Frozen OOS.`,
+        targetFiles: [targetRel, invTestRel],
+        testFile: invTestRel,
+      });
+    }
+  }
+
   return results;
 }

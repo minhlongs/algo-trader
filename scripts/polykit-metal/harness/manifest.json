@@ -4,7 +4,7 @@
     "hooks/poly-context-firewall.cjs": "199ddd844683dae567ad48ede7c62a2e2db4c31ee85aff0fc9386cfaa2fc6aab",
     "hooks/poly-metal-relay.cjs": "d906ad529be101ad100b2ce247865753af2f8a252cb376fac488fc89cbe9e17e",
     "hooks/poly-quant-linter.cjs": "a25f5f913bf5126bdce0c7d44741c50b6d37a2c0936101a65dce11ab2873c05f",
-    "hooks/poly-risk-guard.cjs": "6ec7e21e5cf205bd53b2010a4d9516588cccb5e69b772cd2a50d84c575d7c23d",
+    "hooks/poly-risk-guard.cjs": "c1c78a4ecb7860b39e65a774bffd7ac85166de07c7e80093767d6034580b2c61",
     "hooks/poly-session-brief.cjs": "e93e0252efb87d86c4e93ebe8c8795cfa7c7b88d435e63cc2bcb4c39ecff51a2",
     "skills/poly-autoresearch/SKILL.md": "85b612e28e4700921678fd100ab2221ec0efa87edda312eae1266846e90e5cd3",
     "skills/poly-binh-phap/SKILL.md": "515060a75515be34a50b8a861cda25a77eb65dea8a3b968d51da7f9fa0bbed91",
