@@ -76,6 +76,16 @@ export function countOpen(db: DatabaseSync): number {
   return Number(row?.cnt ?? 0);
 }
 
+/** Return exact count of settled binary ACTIVE trades (`resolved_outcome IN ('YES', 'NO')`). */
+export function countResolvedActiveTrades(db: DatabaseSync): number {
+  const row = db
+    .prepare(
+      "SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'closed' AND COALESCE(mode, 'active') = 'active' AND resolved_outcome IN ('YES', 'NO')",
+    )
+    .get() as { cnt?: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
 /** Return count of currently open ACTIVE trades sharing a normalized correlation theme. */
 export function countOpenForTheme(db: DatabaseSync, theme: string): number {
   const norm = theme.trim().toLowerCase();

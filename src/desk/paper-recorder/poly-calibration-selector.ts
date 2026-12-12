@@ -52,14 +52,17 @@ export function selectCalibrationHoldCandidate(input: {
   const maxHours = input.maxHoursToExpiry ?? 72;
   const bankrollUsd = resolveEffectiveBankrollUsd(input.bankrollUsd);
   const maxStake = Math.min(15, input.posture.maxStakeUsd);
+  const openIds = new Set(input.openPositions.map((p) => p.id.trim().toLowerCase()).filter(Boolean));
 
   const eligible: CalibrationHoldPick[] = [];
   for (const c of input.candidates) {
-    if (!c.conditionId || c.umaRiskLevel !== 'LOW') continue;
+    const cidNorm = c.conditionId.trim().toLowerCase();
+    if (!cidNorm || openIds.has(cidNorm) || c.umaRiskLevel !== 'LOW') continue;
     if (c.hoursToExpiry === null || !Number.isFinite(c.hoursToExpiry) || c.hoursToExpiry <= 1 || c.hoursToExpiry > maxHours) {
       continue;
     }
     if (!Number.isFinite(c.entryPrice) || c.entryPrice < 0.15 || c.entryPrice > 0.85) continue;
+    if (!Number.isFinite(c.estProbYes) || c.estProbYes <= 0.01 || c.estProbYes >= 0.99) continue;
     if (!Number.isFinite(c.netEdge) || c.netEdge < input.posture.minNetEdge - 1e-6 || c.netEdge > 0.35) continue;
 
     const normTheme = c.theme.trim().toLowerCase();
@@ -98,5 +101,5 @@ export function selectCalibrationHoldCandidate(input: {
 
 export function formatCalibrationHoldLine(pick: CalibrationHoldPick | null, resolvedBrierCount: number, target = 10): string | null {
   if (!pick) return null;
-  return `CALIBRATION_HOLD (${resolvedBrierCount}/${target} resolved Brier): ${pick.conditionId} ${pick.side}@${pick.entryPrice.toFixed(3)} prob=${pick.estProbYes.toFixed(2)} $${pick.sizeUsd.toFixed(2)} (${pick.hoursToExpiry.toFixed(0)}h, LOW-UMA, theme=${pick.theme}) -> poly-ledger add --strategy calibration-hold --size ${pick.sizeUsd.toFixed(2)} (hold to binary settle)`;
+  return `CALIBRATION_HOLD (${resolvedBrierCount}/${target} resolved Brier): ${pick.conditionId} ${pick.side}@${pick.entryPrice.toFixed(3)} prob=${pick.estProbYes.toFixed(2)} $${pick.sizeUsd.toFixed(2)} (${pick.hoursToExpiry.toFixed(0)}h, LOW-UMA, theme=${pick.theme}) -> poly-ledger add --strategy calibration-hold --prob ${pick.estProbYes.toFixed(2)} --size ${pick.sizeUsd.toFixed(2)} (hold to binary settle)`;
 }

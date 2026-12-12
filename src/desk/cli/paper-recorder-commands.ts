@@ -2170,9 +2170,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         if (kyChinhLines.length > 0) {
           packetLines.push('', ...kyChinhLines);
         }
-        const resolvedBrierCount = store
-          .list({ status: 'closed', mode: 'active', limit: 200 })
-          .filter((t) => t.resolved_outcome === 'YES' || t.resolved_outcome === 'NO').length;
+        const resolvedBrierCount = store.countResolvedActiveTrades();
         const calibPick = selectCalibrationHoldCandidate({
           candidates: calibrationCandidates,
           openPositions: [

@@ -137,19 +137,25 @@ export function evaluateStrategyTournament(
         transition = 'PRUNED_NOW';
         updatedTimestamp = now;
       }
-    } else if (
-      status === 'pruned' &&
-      arm.generation >= 2 &&
-      evalShadow.length >= promoteShadowTrades &&
-      shadowGenAvgClvBps !== null &&
-      shadowGenAvgClvBps >= promoteMinClvBps &&
-      shadowGenPnl > 0
-    ) {
-      status = 'active';
-      kellyMultiplier = 0.6;
-      pruneReason = null;
-      transition = 'PROMOTED_NOW';
-      updatedTimestamp = now;
+    } else if (status === 'pruned' && arm.generation >= 2) {
+      // Zombie-Resurrection Guard: repeat-offender pruned arms (gen >= 3) must clear a stricter
+      // shadow promotion bar (>=5 shadow trades, >=+350bps CLV, positive shadow PnL) and re-enter
+      // at 0.45x probation Kelly instead of 0.60x.
+      const repeatOffender = arm.generation >= 3;
+      const reqShadowTrades = repeatOffender ? Math.max(promoteShadowTrades, 5) : promoteShadowTrades;
+      const reqShadowClvBps = repeatOffender ? Math.max(promoteMinClvBps, 350) : promoteMinClvBps;
+      if (
+        evalShadow.length >= reqShadowTrades &&
+        shadowGenAvgClvBps !== null &&
+        shadowGenAvgClvBps >= reqShadowClvBps &&
+        shadowGenPnl > 0
+      ) {
+        status = 'active';
+        kellyMultiplier = repeatOffender ? 0.45 : 0.6;
+        pruneReason = null;
+        transition = 'PROMOTED_NOW';
+        updatedTimestamp = now;
+      }
     }
 
     store.updateStrategyBandit(arm.name, {

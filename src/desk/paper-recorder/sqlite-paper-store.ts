@@ -47,7 +47,7 @@ import { SCHEMA_SQL, migrateColumns } from './sqlite-paper-store-schema';
 import { insertTrade } from './sqlite-paper-store-record';
 import { buildScorecard } from './sqlite-paper-store-scorecard';
 import { computeStats } from './sqlite-paper-store-analytics';
-import { listTrades, getTrade, hasOpenTradeForMarket, hasOpenTradeForStrategy, countOpen, countOpenForTheme, getOpenByTheme, getDailyRealizedPnl } from './sqlite-paper-store-queries';
+import { listTrades, getTrade, hasOpenTradeForMarket, hasOpenTradeForStrategy, countOpen, countResolvedActiveTrades, countOpenForTheme, getOpenByTheme, getDailyRealizedPnl } from './sqlite-paper-store-queries';
 import { markResolved, updateTradeMtm, closeEarly } from './sqlite-paper-store-mutations';
 import { seedStrategies, listStrategies, getStrategy, updateStrategyBandit, evolveStrategyRule } from './sqlite-paper-store-strategy-arms';
 import { upsertFairValue, listFairValues, getFairValue } from './sqlite-paper-store-fair-values';
@@ -116,6 +116,11 @@ export class SqlitePaperStore {
   /** Return the count of currently open ACTIVE trades in the ledger. */
   countOpen(): number {
     return countOpen(this.db);
+  }
+
+  /** Return exact count of settled binary ACTIVE trades (`resolved_outcome IN ('YES', 'NO')`). */
+  countResolvedActiveTrades(): number {
+    return countResolvedActiveTrades(this.db);
   }
 
   /** Return count of currently open ACTIVE trades sharing a normalized correlation theme. */
