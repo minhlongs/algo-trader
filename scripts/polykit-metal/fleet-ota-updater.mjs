@@ -36,6 +36,8 @@ export function renderLaunchAgentPlist({
   repoRoot = path.resolve(__dirname, '..', '..'),
   userHome = os.homedir(),
   logDir = path.join(userHome, '.local', 'share', 'polykit-metal', 'logs'),
+  telemetryEndpoint = process.env.FLEET_TELEMETRY_ENDPOINT || '',
+  manifestUrl = process.env.FLEET_MANIFEST_URL || '',
 } = {}) {
   const tmplPath = path.join(__dirname, 'templates', 'com.polykit.metal.plist.tmpl');
   const raw = fs.readFileSync(tmplPath, 'utf8');
@@ -44,8 +46,13 @@ export function renderLaunchAgentPlist({
     '{{REPO_ROOT}}': escapeXml(repoRoot),
     '{{USER_HOME}}': escapeXml(userHome),
     '{{LOG_DIR}}': escapeXml(logDir),
+    '{{FLEET_TELEMETRY_ENDPOINT}}': escapeXml(telemetryEndpoint),
+    '{{FLEET_MANIFEST_URL}}': escapeXml(manifestUrl),
   };
-  return raw.replace(/\{\{(?:NODE_BIN|REPO_ROOT|USER_HOME|LOG_DIR)\}\}/g, (m) => map[m] ?? m);
+  return raw.replace(
+    /\{\{(?:NODE_BIN|REPO_ROOT|USER_HOME|LOG_DIR|FLEET_TELEMETRY_ENDPOINT|FLEET_MANIFEST_URL)\}\}/g,
+    (m) => map[m] ?? m,
+  );
 }
 
 export function computeFileSha256(filePath) {

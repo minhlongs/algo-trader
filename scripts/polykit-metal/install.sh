@@ -3,8 +3,9 @@
 #
 # Usage:
 #   ./scripts/polykit-metal/install.sh --check             # Preflight-only check (RAM/disk/Node/uv/curl/pnpm/claude)
-#   ./scripts/polykit-metal/install.sh                     # Full setup (llama + Qwen4 ~30 GB + shims + workspace)
-#   ./scripts/polykit-metal/install.sh --skip-model        # Setup shims & lean workspace only (skip ~30 GB GGUF)
+#   ./scripts/polykit-metal/install.sh                     # Full setup (llama + Qwen4 + shims + workspace)
+#   ./scripts/polykit-metal/install.sh --install-service   # Also install reboot-proof macOS LaunchAgent (24/7 fleet)
+#   ./scripts/polykit-metal/install.sh --skip-model        # Setup shims & lean workspace only (skip GGUF)
 #   ./scripts/polykit-metal/install.sh --no-install-llama  # Skip llama installer (use existing binary or remote)
 #   ./scripts/polykit-metal/install.sh --launch            # Setup + start Metal server + open Terminal UI
 
@@ -19,14 +20,16 @@ CHECK_ONLY=0
 SKIP_MODEL=0
 INSTALL_LLAMA=1
 LAUNCH_AFTER=0
+INSTALL_SERVICE=0
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK_ONLY=1 ;;
     --skip-model) SKIP_MODEL=1 ;;
     --no-install-llama) INSTALL_LLAMA=0 ;;
     --launch) LAUNCH_AFTER=1 ;;
+    --install-service) INSTALL_SERVICE=1 ;;
     -h|--help)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -116,7 +119,7 @@ else
 fi
 
 if ! command -v claude >/dev/null 2>&1; then
-  warn "Claude Code CLI ('claude') not found yet. Install via: npm install -g @anthropic-ai/claude-code"
+  fail "Claude Code CLI ('claude') not found. Install via: npm install -g @anthropic-ai/claude-code"
 else
   ok "Claude Code CLI: $(command -v claude)"
 fi
@@ -164,6 +167,19 @@ cat <<'EOF'
     Stop all: node scripts/polykit-metal/desk-watchdog.mjs stop && polykit-metal stop
 ====================================================================
 EOF
+
+if [[ "$INSTALL_SERVICE" -eq 1 ]]; then
+  PLIST_DIR="$HOME/Library/LaunchAgents"
+  PLIST_PATH="$PLIST_DIR/com.polykit.metal.watchdog.plist"
+  LOG_DIR="$HOME/.local/share/polykit-metal/logs"
+  mkdir -p "$PLIST_DIR" "$LOG_DIR"
+  node --no-warnings "$SCRIPT_DIR/fleet-ota-updater.mjs" render-plist > "$PLIST_PATH"
+  chmod 0644 "$PLIST_PATH"
+  UID_NUM="$(id -u)"
+  launchctl bootout "gui/${UID_NUM}" "$PLIST_PATH" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/${UID_NUM}" "$PLIST_PATH"
+  ok "Installed & loaded reboot-proof LaunchAgent: $PLIST_PATH"
+fi
 
 if [[ "$LAUNCH_AFTER" -eq 1 ]]; then
   node --no-warnings "$SCRIPT_DIR/polykit-metal.mjs" ui --open-terminal

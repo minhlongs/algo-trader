@@ -29,6 +29,7 @@ export function computeDeterministicJitterMs(seed, maxJitterMs = 300_000) {
 export function shouldRunMultiAssetShadowScan({
   nowMs,
   lastRunMs = 0,
+  bootMs = 0,
   intervalMs = DEFAULT_WATCHDOG_CONFIG.multiAssetScanIntervalMs,
   jitterMs = 0,
   paused = false,
@@ -39,7 +40,12 @@ export function shouldRunMultiAssetShadowScan({
     return false;
   }
   const safeJitter = Number.isFinite(jitterMs) && jitterMs > 0 ? jitterMs : 0;
-  if (!Number.isFinite(lastRunMs) || lastRunMs <= 0) return true;
+  if (!Number.isFinite(lastRunMs) || lastRunMs <= 0) {
+    if (Number.isFinite(bootMs) && bootMs > 0 && safeJitter > 0) {
+      return nowMs - bootMs >= safeJitter;
+    }
+    return true;
+  }
   return Math.abs(nowMs - lastRunMs) >= intervalMs + safeJitter;
 }
 

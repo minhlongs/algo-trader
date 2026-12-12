@@ -20,8 +20,14 @@ import {
   pruneRestartWindow,
   shouldRunMultiAssetShadowScan,
 } from './desk-watchdog-core.mjs';
+import {
+  maybeExportFleetTelemetry,
+  maybePollRemoteKillSwitch,
+} from './fleet-watchdog-hooks.mjs';
 
 let activeMultiAssetPid = 0;
+const daemonBootMs = Date.now();
+const fleetHookState = { telemetryPid: 0, manifestInFlight: false };
 
 function killProcessGroup(pid, signal) {
   if (!Number.isInteger(pid) || pid <= 1) return;
@@ -116,17 +122,35 @@ function notifyDegradedHalt(message) {
   } catch { /* non-fatal */ }
 }
 
+function sleepSyncMs(ms) {
+  const buf = new SharedArrayBuffer(4);
+  Atomics.wait(new Int32Array(buf), 0, 0, Math.max(1, ms));
+}
+
 function terminateTree(pids) {
+  if (!Array.isArray(pids) || pids.length === 0) return;
   for (const pid of pids) {
     try { spawnSync('pkill', ['-TERM', '-P', String(pid)], { timeout: 3000 }); } catch { /* ignore */ }
     try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ }
+  }
+  const deadline = Date.now() + 2500;
+  while (Date.now() < deadline) {
+    const stillAlive = pids.filter((pid) => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    });
+    if (stillAlive.length === 0) return;
+    sleepSyncMs(150);
+  }
+  for (const pid of pids) {
+    try { spawnSync('pkill', ['-KILL', '-P', String(pid)], { timeout: 2000 }); } catch { /* ignore */ }
+    try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
   }
 }
 
 function maybeTriggerMultiAssetShadowScan(paths, history, nowMs, pauseAll, halted) {
   const lastRunMs = Number(history.lastMultiAssetScanMs || 0);
   const jitterMs = computeDeterministicJitterMs(`${os.hostname()}:${paths.repoRoot}`, 300_000);
-  if (!shouldRunMultiAssetShadowScan({ nowMs, lastRunMs, jitterMs, paused: pauseAll, halted, inFlight: activeMultiAssetPid > 0 })) {
+  if (!shouldRunMultiAssetShadowScan({ nowMs, lastRunMs, bootMs: daemonBootMs, jitterMs, paused: pauseAll, halted, inFlight: activeMultiAssetPid > 0 })) {
     return;
   }
   try {
@@ -223,16 +247,17 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
 
   if (executeRecovery) {
     history.backendFailures = backendFailures;
-    const recover = (key, pids, scriptPath, args) => {
+    const recover = (key, pids, scriptPath, args, timeoutMs = 45_000) => {
       history[key] = [...pruneRestartWindow(history[key] || [], nowMs), nowMs];
       terminateTree(pids);
       logLine(paths, `[RECOVER] ${key}: ${tick.services[key].reason}`);
-      spawnSync(process.execPath, ['--no-warnings', scriptPath, ...args], { cwd: paths.repoRoot, stdio: 'ignore', timeout: 45_000 });
+      spawnSync(process.execPath, ['--no-warnings', scriptPath, ...args], { cwd: paths.repoRoot, stdio: 'ignore', timeout: timeoutMs });
     };
 
     if (tick.services.backend.action === 'restart') {
       history.backendFailures = 0;
-      recover('backend', [], paths.polyScript, ['start']);
+      // Allow up to 105s for cold-boot 18-30 GB GGUF load on SSD (polykit-metal start waits up to 90s)
+      recover('backend', [], paths.polyScript, ['start'], 105_000);
     } else {
       const uiArgs = process.env.POLYKIT_HEADLESS === '1' ? ['ui', '--headless'] : ['ui', '--open-terminal'];
       if (tick.services.poly.action === 'restart') {
@@ -270,6 +295,27 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
       notifyDegradedHalt(msg);
     }
     maybeTriggerMultiAssetShadowScan(paths, history, nowMs, pauseAll, tick.failClosedTriggered);
+    const fleetJitterMs = computeDeterministicJitterMs(`fleet:${os.hostname()}:${paths.repoRoot}`, 900_000);
+    maybeExportFleetTelemetry({
+      nowMs,
+      bootMs: daemonBootMs,
+      history,
+      paths,
+      jitterMs: fleetJitterMs,
+      pauseAll,
+      halted: tick.failClosedTriggered,
+      state: fleetHookState,
+      logLine,
+    });
+    await maybePollRemoteKillSwitch({
+      nowMs,
+      bootMs: daemonBootMs,
+      history,
+      paths,
+      jitterMs: fleetJitterMs,
+      state: fleetHookState,
+      logLine,
+    });
     writeJsonAtomic(paths.historyPath, history);
   }
 
