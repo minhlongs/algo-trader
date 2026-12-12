@@ -1,7 +1,7 @@
 /**
  * Deterministic sizing + edge-floor helpers for the PolyKit real-time streamer
- * entry gate: per-arm minimum-edge floors (macro-consensus-arb 7%, catalyst-news-lag /
- * barrier-vol-quant 6%, smart-money-flow 5.5%) and the PM-03/PM-LIVE-EEAM1/R9N34
+ * entry gate: per-arm minimum-edge floors (macro-consensus-arb 7%, catalyst-news-lag 6%,
+ * barrier-vol-quant 6.5%, smart-money-flow 5.5%) and the PM-03/PM-LIVE-EEAM1/R9N34
  * stake sizing (full Kelly, edge-haircut for short/mid/long-horizon barriers,
  * clamped to [minTradeUsd, min(maxTradeUsd, shGuard.maxStakeUsd)]).
  * Extracted verbatim from poly-realtime-streamer-entry-gate.ts
@@ -21,10 +21,13 @@ export function armMinEdgeFloor(strategyArm: string, baseMinEdge: number): numbe
   // PM-LIVE-WKSF6: barrier-vol-quant floor raised from 6.0% to 6.5% to match the tick gate
   // threshold. The tick gate (engine-tick.ts:236) checks `nEdge * edgeMultiplier < 0.065`
   // using best-ask prices, but the entry gate (entry-gate.ts:251) previously only required
-  // 6.0% using VWAP prices. This 0.5% gap allowed trades with thin edges (6.0-6.5%) to slip
+  // 6.0% using VWAP prices. This 0.5pp gap allowed trades with thin edges (6.0-6.5%) to slip
   // through when best-ask edge at tick time was higher than VWAP edge at entry time.
   // `paper-1797096373785-wksf6` (35.6h, NO @ 0.789, 6.0% VWAP edge) passed both gates and
   // stopped at -790bps CLV (-$3.50). Aligning both gates to 6.5% closes this gap.
+  // Note: this floor is only binding when the horizon guard is inactive (hoursLeft === null,
+  // i.e. unparseable endDate). For guarded barriers (short/mid/long horizon), the 0.5 edge
+  // haircut already enforces a 13% raw edge requirement, making the 6.0->6.5 tightening moot.
   if (strategyArm === 'barrier-vol-quant') return Math.max(baseMinEdge, 0.065);
   if (strategyArm === 'smart-money-flow') return Math.max(baseMinEdge, 0.055);
   return baseMinEdge;

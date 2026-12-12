@@ -1967,57 +1967,30 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     expect(LONG_HORIZON_BARRIER_TOLERANCE_HOURS).toBe(0.05);
   });
 
-  // PM-LIVE-WKSF6 replay: the barrier-vol-quant entry gate floor was 6.0% while the tick
-  // gate threshold was 6.5%. This 0.5% gap allowed trades with thin edges (6.0-6.5%) to
-  // slip through when best-ask edge at tick time was higher than VWAP edge at entry time.
+  // PM-LIVE-WKSF6: the barrier-vol-quant entry gate floor was 6.0% while the tick gate
+  // threshold was 6.5%. This 0.5pp gap allowed trades with thin edges (6.0-6.5%) to slip
+  // through when best-ask edge at tick time was higher than VWAP edge at entry time.
   // `paper-1797096373785-wksf6` (35.6h, NO @ 0.789, 6.0% VWAP edge) passed both gates and
   // stopped at -790bps CLV (-$3.50). The fix raises the entry gate floor to 6.5% to match
   // the tick gate, closing the gap.
-  it('PM-LIVE-WKSF6 replay: barrier-vol-quant 6.0% edge is now blocked by 6.5% entry gate floor', async () => {
+  //
+  // Note: this floor is only binding when the horizon guard is inactive (hoursLeft === null,
+  // i.e. unparseable endDate). For guarded barriers (short/mid/long horizon), the 0.5 edge
+  // haircut already enforces a 13% raw edge requirement. This test isolates the floor change
+  // by using a null endDate so the guard is inactive and the raw netEdge check applies.
+  it('PM-LIVE-WKSF6 floor isolation: barrier-vol-quant 6.25% edge blocked by 6.5% floor when guard inactive', async () => {
     const tradeTime = 1797096373785; // from trade ID paper-1797096373785-wksf6
-    // Real Gamma endDate implied by the thesis "(35.6h left)": 35.6h after entry.
-    const endDate = new Date(tradeTime + 35.6 * 3_600_000).toISOString();
-    expect(candidateHoursLeft(endDate, tradeTime)).toBeCloseTo(35.6, 3);
-    const spotPrice = 47852.79;
-    const sigma1m = 0.00059; // 0.059%
-    const strike = 46000;
+    // Use null endDate to make the horizon guard inactive (hoursLeft === null).
+    // This isolates the armMinEdgeFloor change from the horizon haircut enforcement.
+    const endDate = null;
 
-    // Parse the barrier spec (BELOW direction — "drop below $46,000").
-    const spec = parseCryptoBarrierSpec(
-      'Will Bitcoin drop below $46,000 by expiry?',
-      'Resolves YES if BTC price reaches or falls below $46,000 at any point',
-      endDate,
-      tradeTime,
-    );
-    expect(spec).not.toBeNull();
-    expect(spec!.asset).toBe('BTC');
-    expect(spec!.direction).toBe('BELOW');
-    expect(spec!.hoursLeft).toBeCloseTo(35.6, 1);
+    // Model pYes for a barrier candidate. With pYes = 0.30, pNo = 0.70.
+    // To get netEdge = 6.25% (midpoint of 6.0-6.5%), we need:
+    //   effectiveCostWithFee = pNo - 0.0625 = 0.6375
+    //   vwap (ask price) = 0.6375 / (1 + 0.009) ≈ 0.632 (crypto taker fee rate 0.009)
+    const pYes = 0.30;
+    const pNo = 1 - pYes; // 0.70
 
-    // Model pYes at entry: 0.0757 (OTM barrier, spot 3.9% above strike).
-    const pYes = computeCryptoBarrierProbYes(spec!, spotPrice, sigma1m);
-    expect(pYes).not.toBeNull();
-    expect(pYes!).toBeCloseTo(0.0757, 3);
-
-    // WKSF6 entry evidence: NO bought at 0.789 with 6.0% edge
-    // => nEdge = 1 - 0.0757 - 0.789 = 0.1353 (13.53% raw edge from model)
-    // But the thesis displays "edge=6.0%" which is the VWAP-based netEdge at entry time.
-    // The orderbook VWAP was higher than the best ask, reducing the edge to 6.0%.
-    const noBestAsk = 0.789;
-    const modelEdge = 1 - pYes! - noBestAsk;
-    expect(modelEdge).toBeCloseTo(0.1353, 3);
-
-    // The VWAP-based edge at entry time was 6.0% (from thesis display).
-    // This means the effective cost with fee was: pNo - 0.06 = 0.9243 - 0.06 = 0.8643
-    // But the entry price was 0.789, so the VWAP calculation must have included slippage/fees.
-    const vwapEdge = 0.06; // 6.0% as displayed in thesis
-    const vwapEffectiveCost = (1 - pYes!) - vwapEdge;
-    expect(vwapEffectiveCost).toBeCloseTo(0.8643, 3);
-
-    // THE FIX: barrier-vol-quant floor is now 6.5%, so a 6.0% edge is blocked.
-    // Simulate the entry gate with an orderbook that produces a 6.0% VWAP edge.
-    // pNo = 0.9243, so we need effectiveCostWithFee = 0.9243 - 0.06 = 0.8643.
-    // With fees, the ask price needs to be slightly lower. Use 0.86 as the ask.
     const wksf6Books: BatchBooksFetcher = async (ids) => {
       const m = new Map<
         string,
@@ -2027,8 +2000,8 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
         m.set(
           id,
           id === 'tok-wksf6-y'
-            ? { bids: [{ price: '0.07', size: '20000' }], asks: [{ price: '0.08', size: '20000' }] }
-            : { bids: [{ price: '0.85', size: '20000' }], asks: [{ price: '0.86', size: '20000' }] },
+            ? { bids: [{ price: '0.29', size: '20000' }], asks: [{ price: '0.31', size: '20000' }] }
+            : { bids: [{ price: '0.62', size: '20000' }], asks: [{ price: '0.632', size: '20000' }] },
         );
       }
       return m;
@@ -2036,37 +2009,39 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     const wksf6Outcome = await attemptLiveOrderbookEntry(
       store,
       {
-        conditionId: '0xwksf6',
+        conditionId: '0xwksf6-floor-isolation',
         question: 'Will Bitcoin drop below $46,000 by expiry?',
         description: 'Resolves YES if BTC price reaches or falls below $46,000 at any point',
-        endDateIso: endDate,
+        endDateIso: endDate, // null endDate -> guard inactive -> raw netEdge check applies
         yesTokenId: 'tok-wksf6-y',
         noTokenId: 'tok-wksf6-n',
-        pYes: pYes!,
+        pYes,
         confidence: 0.74,
         strategyArm: 'barrier-vol-quant',
         thesis:
-          'BTC spot=$47852.79 sigma1m=0.059% barrier=46000 BELOW (35.6h left); risk: volatility regime jump',
+          'BTC spot=$47852.79 sigma1m=0.059% barrier=46000 BELOW; risk: volatility regime jump',
         triggerSource: 'ws-barrier-quant',
       },
       { now: tradeTime, batchBooksFetcher: wksf6Books, minConfidence: 0.6 },
     );
-    // The trade should be blocked because the VWAP edge (~6.0%) is below the 6.5% floor.
+    // The trade should be blocked because the netEdge is below the 6.5% floor.
+    // With the old 6.0% floor, a 6.25% edge would have passed. With the new 6.5% floor,
+    // it is blocked. This isolates the floor change.
     expect(wksf6Outcome.entered).toBe(false);
     if (!wksf6Outcome.entered) {
       // The reason should mention netEdge < 6.50%
       expect(wksf6Outcome.reason).toMatch(/netEdge.*<.*6\.50%/);
     }
-    // Nothing recorded: the losing WKSF6 pattern can no longer re-enter.
+    // Nothing recorded: the thin-edge pattern can no longer re-enter.
     expect(store.list({ status: 'open' })).toHaveLength(0);
 
     // Verify the armMinEdgeFloor function returns 6.5% for barrier-vol-quant.
     const { armMinEdgeFloor } = await import('../poly-realtime-streamer-sizing');
-    expect(armMinEdgeFloor('barrier-vol-quant', 0.05)).toBe(0.065);
+    expect(armMinEdgeFloor('barrier-vol-quant', 0.05)).toBeCloseTo(0.065, 10);
     // Other arms are unchanged.
-    expect(armMinEdgeFloor('macro-consensus-arb', 0.05)).toBe(0.07);
-    expect(armMinEdgeFloor('catalyst-news-lag', 0.05)).toBe(0.06);
-    expect(armMinEdgeFloor('smart-money-flow', 0.05)).toBe(0.055);
+    expect(armMinEdgeFloor('macro-consensus-arb', 0.05)).toBeCloseTo(0.07, 10);
+    expect(armMinEdgeFloor('catalyst-news-lag', 0.05)).toBeCloseTo(0.06, 10);
+    expect(armMinEdgeFloor('smart-money-flow', 0.05)).toBeCloseTo(0.055, 10);
   });
 
   // PM-LIVE-XU61C replay: mid-horizon (39.5h) barrier-vol-quant trade entered at 7.7% edge
