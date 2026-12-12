@@ -105,10 +105,10 @@ function tokenizeArgs(cmd) {
 }
 
 const WRAPPER_VALUE_FLAGS = {
-  sudo: new Set(['-u', '-g', '-C', '-h', '-p', '-r', '-t', '-U']),
-  env: new Set(['-u', '-C', '-S']),
+  sudo: new Set(['-u', '-g', '-C', '-h', '-p', '-r', '-t', '-U', '--user', '--group', '--chdir']),
+  env: new Set(['-u', '-C', '--unset', '--chdir']),
   exec: new Set(['-a']),
-  timeout: new Set(['-s', '-k']),
+  timeout: new Set(['-s', '-k', '--signal', '--kill-after']),
   command: new Set(),
   nohup: new Set(),
   time: new Set(),
@@ -127,9 +127,11 @@ function unwrapLeadingTokens(tokens) {
       const f = tokens[i];
       i += 1;
       if (f === '--') break;
-      if (valFlags.has(f) && i < tokens.length) i += 1;
+      if (!f.includes('=') && (valFlags.has(f) || (/^-[a-zA-Z]{2,}$/.test(f) && valFlags.has(`-${f.slice(-1)}`))) && i < tokens.length) {
+        i += 1;
+      }
     }
-    if (base === 'timeout' && i < tokens.length) i += 1; // duration arg
+    if (base === 'timeout' && i < tokens.length) i += 1;
   }
   return tokens.slice(i);
 }
@@ -137,20 +139,36 @@ function unwrapLeadingTokens(tokens) {
 function isForcePushCommand(cmd, depth = 0) {
   if (depth > 3) return true; // Fail-closed on excessive shell nesting
   for (const seg of splitShellSegments(String(cmd || ''))) {
-    const tokens = unwrapLeadingTokens(tokenizeArgs(seg));
-    if (tokens.length === 0) continue;
-    const base0 = tokens[0].replace(/^.*[/\\]/, '').toLowerCase();
-    if (/^(?:sh|bash|zsh|dash|ksh)(?:\.exe)?$/.test(base0)) {
-      const cIdx = tokens.findIndex((t, i) => i > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
-      if (cIdx > 0) {
-        let next = cIdx + 1;
-        while (next < tokens.length && (tokens[next] === '--' || tokens[next].startsWith('-'))) next += 1;
-        if (next < tokens.length && isForcePushCommand(tokens[next], depth + 1)) return true;
+    const rawTokens = tokenizeArgs(seg);
+    if (rawTokens.length === 0) continue;
+
+    // Recursively inspect `env -S <str>` / `--split-string=<str>` and any nested shell `-c` anywhere in segment
+    for (let idx = 0; idx < rawTokens.length; idx += 1) {
+      const tok = rawTokens[idx];
+      const base = tok.replace(/^.*[/\\]/, '').toLowerCase();
+      if (base === 'env') {
+        for (let j = idx + 1; j < rawTokens.length; j += 1) {
+          const f = rawTokens[j];
+          if (f === '-S' || f === '--split-string') {
+            if (rawTokens[j + 1] && isForcePushCommand(rawTokens[j + 1], depth + 1)) return true;
+          } else if (f.startsWith('--split-string=') && isForcePushCommand(f.slice('--split-string='.length), depth + 1)) {
+            return true;
+          }
+        }
+      } else if (/^(?:sh|bash|zsh|dash|ksh)(?:\.exe)?$/.test(base)) {
+        const cIdx = rawTokens.findIndex((t, k) => k > idx && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
+        if (cIdx > idx) {
+          let next = cIdx + 1;
+          while (next < rawTokens.length && (rawTokens[next] === '--' || rawTokens[next].startsWith('-'))) next += 1;
+          if (next < rawTokens.length && isForcePushCommand(rawTokens[next], depth + 1)) return true;
+        }
+      } else if (/^(?:pwsh|powershell|cmd)(?:\.exe)?$/.test(base)) {
+        const cIdx = rawTokens.findIndex((t, k) => k > idx && /^(?:-c|-command|\/c)$/i.test(t));
+        if (cIdx > idx && rawTokens[cIdx + 1] && isForcePushCommand(rawTokens.slice(cIdx + 1).join(' '), depth + 1)) return true;
       }
-    } else if (/^(?:pwsh|powershell|cmd)(?:\.exe)?$/.test(base0)) {
-      const cIdx = tokens.findIndex((t, i) => i > 0 && /^(?:-c|-command|\/c)$/i.test(t));
-      if (cIdx > 0 && tokens[cIdx + 1] && isForcePushCommand(tokens.slice(cIdx + 1).join(' '), depth + 1)) return true;
     }
+
+    const tokens = unwrapLeadingTokens(rawTokens);
     const gitIdx = tokens.findIndex((t) => {
       const b = t.replace(/^.*[/\\]/, '').toLowerCase();
       return b === 'git' || b === 'git.exe';
