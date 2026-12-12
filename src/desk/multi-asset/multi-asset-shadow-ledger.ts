@@ -1,5 +1,5 @@
 /**
- * multi-asset-shadow-ledger.ts — Isolated Paper Shadow Ledger & Cockpit Summary (< 165 LOC).
+ * multi-asset-shadow-ledger.ts — Isolated Paper Shadow Ledger & Cockpit Summary (< 200 LOC).
  *
  * Strictly 100% Paper Mode (`$0` real capital, `liveTradingEnabled: false`):
  *  - Appends actionable Sleeve B (`CEX_PERP_FUNDING`) and Sleeve C (`CEX_STATARB_PAIRS`) signals
@@ -49,22 +49,26 @@ const DEFAULT_COOLDOWN_MS = 60 * 60 * 1000;
 const SNAPSHOT_STALE_MS = 60 * 60 * 1000;
 
 function readRecentLedgerEntries(ledgerPath: string): MultiAssetShadowEntry[] {
-  if (!fs.existsSync(ledgerPath)) return [];
-  const raw = fs.readFileSync(ledgerPath, 'utf8');
-  const out: MultiAssetShadowEntry[] = [];
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const parsed = JSON.parse(trimmed) as Partial<MultiAssetShadowEntry>;
-      if (parsed && typeof parsed.sleeve === 'string' && typeof parsed.instrument === 'string') {
-        out.push(parsed as MultiAssetShadowEntry);
+  try {
+    if (!fs.existsSync(ledgerPath)) return [];
+    const raw = fs.readFileSync(ledgerPath, 'utf8');
+    const out: MultiAssetShadowEntry[] = [];
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed) as Partial<MultiAssetShadowEntry>;
+        if (parsed && typeof parsed.sleeve === 'string' && typeof parsed.instrument === 'string') {
+          out.push(parsed as MultiAssetShadowEntry);
+        }
+      } catch {
+        // Skip corrupted partial line safely
       }
-    } catch {
-      // Skip corrupted partial line safely
     }
+    return out;
+  } catch {
+    return [];
   }
-  return out;
 }
 
 export function recordMultiAssetShadowSignals(
@@ -87,6 +91,9 @@ export function recordMultiAssetShadowSignals(
     Number.isFinite(fundingBudget.maxPaperStakeUsd) &&
     fundingBudget.maxPaperStakeUsd > 0
   ) {
+    const aprText = Number.isFinite(scan.fundingBasis.netAnnualYield)
+      ? `${(scan.fundingBasis.netAnnualYield * 100).toFixed(1)}%`
+      : 'n/a';
     candidates.push({
       id: `ma-fund-${nowMs}`,
       timestampIso: new Date(nowMs).toISOString(),
@@ -98,7 +105,7 @@ export function recordMultiAssetShadowSignals(
       direction: `SHORT_${scan.fundingBasis.shortVenueId.toUpperCase()}_LONG_${scan.fundingBasis.longVenueId.toUpperCase()}`,
       notionalPaperUsd: fundingBudget.maxPaperStakeUsd,
       regimeState: scan.regime.state,
-      metricSummary: `netAPR=${(scan.fundingBasis.netAnnualYield * 100).toFixed(1)}%`,
+      metricSummary: `netAPR=${aprText}`,
     });
   }
 
@@ -130,7 +137,7 @@ export function recordMultiAssetShadowSignals(
     const isDup = existing.some((e) => {
       if (e.sleeve !== c.sleeve || e.instrument !== c.instrument || e.direction !== c.direction) return false;
       const prevMs = Date.parse(e.timestampIso);
-      return Number.isFinite(prevMs) && nowMs - prevMs < cooldownMs && nowMs >= prevMs;
+      return Number.isFinite(prevMs) && Math.abs(nowMs - prevMs) < cooldownMs;
     });
     if (isDup) {
       skippedDuplicates += 1;
@@ -150,26 +157,33 @@ export function recordMultiAssetShadowSignals(
 
 export function readMultiAssetCockpitSummary(dataDir: string, nowMs = Date.now()): MultiAssetCockpitSummary | undefined {
   const latestPath = path.join(dataDir, 'multi-asset-latest.json');
-  const ledgerPath = path.join(dataDir, 'multi-asset-shadow-ledger.jsonl');
-  const shadowTradeCount = readRecentLedgerEntries(ledgerPath).length;
   if (!fs.existsSync(latestPath)) return undefined;
   try {
-    const raw = JSON.parse(fs.readFileSync(latestPath, 'utf8')) as Partial<MultiAssetScanResult>;
-    const updatedAt = String(raw.timestampIso ?? '');
+    const parsed = JSON.parse(fs.readFileSync(latestPath, 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const raw = parsed as Partial<MultiAssetScanResult>;
+    const updatedAt = typeof raw.timestampIso === 'string' ? raw.timestampIso : '';
     const tsMs = Date.parse(updatedAt);
     const stale = !Number.isFinite(tsMs) || nowMs - tsMs > SNAPSHOT_STALE_MS;
-    const fb = raw.fundingBasis;
-    const sa = raw.statArbPair;
+    const fb = raw.fundingBasis && typeof raw.fundingBasis === 'object' ? raw.fundingBasis : null;
+    const sa = raw.statArbPair && typeof raw.statArbPair === 'object' ? raw.statArbPair : null;
+    const aprVal = fb ? Number(fb.netAnnualYield) : Number.NaN;
+    const aprStr = Number.isFinite(aprVal) ? `${(aprVal * 100).toFixed(1)}% APR` : 'n/a';
+    const zVal = sa ? Number(sa.zScore) : Number.NaN;
+    const ledgerPath = path.join(dataDir, 'multi-asset-shadow-ledger.jsonl');
+    const shadowTradeCount = readRecentLedgerEntries(ledgerPath).length;
     return {
       available: true,
       stale,
-      dataMode: String(raw.dataMode ?? 'UNKNOWN'),
-      regimeState: String(raw.regime?.state ?? 'UNKNOWN'),
+      dataMode: typeof raw.dataMode === 'string' ? raw.dataMode : 'UNKNOWN',
+      regimeState: typeof raw.regime?.state === 'string' ? raw.regime.state : 'UNKNOWN',
       actionableCount: Number.isFinite(Number(raw.actionableCount)) ? Number(raw.actionableCount) : 0,
       fundingSummary: fb
-        ? `${fb.symbol} ${fb.status} ${(Number(fb.netAnnualYield) * 100).toFixed(1)}% APR`
+        ? `${String(fb.symbol ?? 'n/a')} ${String(fb.status ?? 'n/a')} ${aprStr}`
         : 'n/a',
-      statArbSummary: sa ? `${sa.pair} ${sa.signal} z=${sa.zScore}` : 'n/a',
+      statArbSummary: sa
+        ? `${String(sa.pair ?? 'n/a')} ${String(sa.signal ?? 'n/a')} z=${Number.isFinite(zVal) ? zVal : 'n/a'}`
+        : 'n/a',
       shadowTradeCount,
       updatedAt,
     };

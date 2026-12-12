@@ -124,6 +124,8 @@ export function buildDeskCockpitSnapshot(opts: { dbPath?: string; hyperforestPat
       mentorPillars: formatCompactQuantMentorLines({ scorecard: emptyCard, openTrades: [], handoff }).slice(1),
       glossary: decodeSignalGlossaries(String(handoff.lastSummary || '')),
       hyperforest: hf,
+      watchdog: readWatchdogStatus(path.join(path.dirname(dbPath), 'watchdog-status.json')),
+      multiAsset: readMultiAssetCockpitSummary(path.dirname(dbPath)),
     };
   }
 
