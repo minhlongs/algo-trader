@@ -1067,13 +1067,30 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           try { fs.unlinkSync(tmp); } catch { /* ignore cleanup failure */ }
         }
       }
-      let shadowNote = '';
+      let shadowMeta: { recorded: number; skippedDuplicates: number; ledgerFile: string } | undefined;
       if (opts.recordShadow) {
-        const ledgerPath = path.join(path.dirname(dbPath), 'multi-asset-shadow-ledger.jsonl');
-        const rec = recordMultiAssetShadowSignals(res, ledgerPath);
-        shadowNote = `\nShadowLedger: recorded=${rec.recorded.length} skippedDup=${rec.skippedDuplicates} (${path.basename(ledgerPath)})`;
+        try {
+          const ledgerPath = path.join(path.dirname(dbPath), 'multi-asset-shadow-ledger.jsonl');
+          const rec = recordMultiAssetShadowSignals(res, ledgerPath);
+          shadowMeta = {
+            recorded: rec.recorded.length,
+            skippedDuplicates: rec.skippedDuplicates,
+            ledgerFile: path.basename(ledgerPath),
+          };
+        } catch (err) {
+          process.stderr.write(`Error: failed to record shadow ledger (${err instanceof Error ? err.message : String(err)})\n`);
+          process.exitCode = 1;
+          return;
+        }
       }
-      process.stdout.write(`${opts.json ? JSON.stringify(res, null, 2) : `${formatCompactMultiAssetPacket(res)}${shadowNote}`}\n`);
+      if (opts.json) {
+        process.stdout.write(`${JSON.stringify(shadowMeta ? { ...res, shadowLedger: shadowMeta } : res, null, 2)}\n`);
+      } else {
+        const shadowNote = shadowMeta
+          ? `\nShadowLedger: recorded=${shadowMeta.recorded} skippedDup=${shadowMeta.skippedDuplicates} (${shadowMeta.ledgerFile})`
+          : '';
+        process.stdout.write(`${formatCompactMultiAssetPacket(res)}${shadowNote}\n`);
+      }
     });
 
   // ── paper-ledger tournament-tick (MTM/CLV + Bandit fast pruning) ────────────
