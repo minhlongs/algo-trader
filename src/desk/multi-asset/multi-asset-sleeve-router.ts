@@ -75,7 +75,7 @@ export async function runMultiAssetSleeveScan(input: MultiAssetScanInput): Promi
 
   const lastBar = input.pairSeries[input.pairSeries.length - 1];
   const latestPairRatio =
-    lastBar && Number.isFinite(lastBar.priceY) && Number.isFinite(lastBar.priceX) && lastBar.priceX > 0
+    lastBar && Number.isFinite(lastBar.priceY) && lastBar.priceY > 0 && Number.isFinite(lastBar.priceX) && lastBar.priceX > 0
       ? Number((lastBar.priceY / lastBar.priceX).toFixed(8))
       : undefined;
 

@@ -1107,15 +1107,26 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
       const dbPath = getPaperDbPath();
       const ledgerPath = path.join(path.dirname(dbPath), 'multi-asset-shadow-ledger.jsonl');
       const entries = readShadowLedgerEntries(ledgerPath);
-      let currentPairRatio: number | null = null;
+      const currentPairRatios: Record<string, number> = {};
       if (opts.live) {
         const feed = await fetchLiveMultiAssetFeed();
         const lastBar = feed.pairSeries[feed.pairSeries.length - 1];
-        if (lastBar && Number.isFinite(lastBar.priceY) && Number.isFinite(lastBar.priceX) && lastBar.priceX > 0) {
-          currentPairRatio = Number((lastBar.priceY / lastBar.priceX).toFixed(8));
+        if (
+          lastBar &&
+          Number.isFinite(lastBar.priceY) &&
+          lastBar.priceY > 0 &&
+          Number.isFinite(lastBar.priceX) &&
+          lastBar.priceX > 0
+        ) {
+          currentPairRatios[feed.pairLabel] = Number((lastBar.priceY / lastBar.priceX).toFixed(8));
+        }
+        if (!feed.ok || Object.keys(currentPairRatios).length === 0) {
+          process.stderr.write(`Error: live public pair ratio unavailable (${feed.warnings.join('; ') || 'empty pairSeries'})\n`);
+          process.exitCode = 1;
+          return;
         }
       }
-      const report = evaluateShadowLedgerOos(entries, { currentPairRatio });
+      const report = evaluateShadowLedgerOos(entries, { currentPairRatios });
       process.stdout.write(`${opts.json ? JSON.stringify(report, null, 2) : formatMultiAssetOosScorecard(report)}\n`);
     });
 

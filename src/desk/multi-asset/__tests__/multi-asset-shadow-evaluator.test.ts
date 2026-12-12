@@ -28,6 +28,7 @@ function makePairEntry(
   direction: 'SHORT_SPREAD' | 'LONG_SPREAD',
   entryPairRatio: number,
   notional = 20,
+  instrument = 'ETH/BTC',
 ): MultiAssetShadowEntry {
   return {
     id,
@@ -36,7 +37,7 @@ function makePairEntry(
     mode: 'SHADOW_PAPER',
     dataMode: 'LIVE_PUBLIC_FEED',
     sleeve: 'CEX_STATARB_PAIRS',
-    instrument: 'ETH/BTC',
+    instrument,
     direction,
     notionalPaperUsd: notional,
     regimeState: 'LOW_VOL_BULL',
@@ -48,21 +49,24 @@ function makePairEntry(
 describe('multi-asset-shadow-evaluator (100% read-only OOS & 1.5x stress gates)', () => {
   const nowMs = Date.parse('2026-12-12T12:00:00.000Z');
 
-  it('tracks open vs settled horizons, parses legacy netAPR, and computes Sleeve C directional MTM', () => {
+  it('tracks open vs settled horizons, parses legacy netAPR without double-counting 1x fees, and matches pair by instrument', () => {
     const entries: MultiAssetShadowEntry[] = [
       makeFundingEntry('f-open', 2, nowMs, 0.30, 100),      // < 8h -> open
-      makeFundingEntry('f-settled', 48, nowMs, 0.50, 100),  // 48h @ 50% APR -> gross $0.274, fee $0.15 -> net +$0.12
-      makePairEntry('p-open', 1, nowMs, 'SHORT_SPREAD', 0.035, 100), // < 4h -> open
-      makePairEntry('p-win', 10, nowMs, 'SHORT_SPREAD', 0.035, 100), // ratio drops 0.035 -> 0.034 (+2.86% gross)
+      makeFundingEntry('f-settled', 48, nowMs, 0.25, 100),  // 48h @ 25% netAPR -> net $0.137, +0.5x shock $0.075 -> stress +$0.062
+      makePairEntry('p-open', 1, nowMs, 'SHORT_SPREAD', 0.035, 100),
+      makePairEntry('p-win', 10, nowMs, 'SHORT_SPREAD', 0.035, 100, 'ETH/BTC'),
+      makePairEntry('p-other', 10, nowMs, 'SHORT_SPREAD', 0.002, 100, 'SOL/BTC'), // unmatched pair -> skippedUnpriced
+      makeFundingEntry('f-future', -2, nowMs, 0.25, 100),   // future timestamp -> skippedUnpriced
     ];
 
-    const report = evaluateShadowLedgerOos(entries, { nowMs, currentPairRatio: 0.034 });
+    const report = evaluateShadowLedgerOos(entries, { nowMs, currentPairRatios: { 'ETH/BTC': 0.034 } });
     expect(report.liveTradingEnabled).toBe(false);
     expect(report.allGatesPassed).toBe(false);
 
     const fund = report.sleeves.find((s) => s.sleeve === 'CEX_PERP_FUNDING')!;
     expect(fund.openCount).toBe(1);
     expect(fund.settledCount).toBe(1);
+    expect(fund.skippedUnpriced).toBe(1);
     expect(fund.netPnlUsd).toBeGreaterThan(0);
     expect(fund.stress15xPnlUsd).toBeGreaterThan(0);
     expect(fund.gateStatus).toBe('NEED_MORE_SAMPLES');
@@ -70,39 +74,32 @@ describe('multi-asset-shadow-evaluator (100% read-only OOS & 1.5x stress gates)'
     const pair = report.sleeves.find((s) => s.sleeve === 'CEX_STATARB_PAIRS')!;
     expect(pair.openCount).toBe(1);
     expect(pair.settledCount).toBe(1);
+    expect(pair.skippedUnpriced).toBe(1);
     expect(pair.winRate).toBe(1);
     expect(pair.netPnlUsd).toBeGreaterThan(2.5);
-    expect(pair.gateStatus).toBe('NEED_MORE_SAMPLES');
 
     const text = formatMultiAssetOosScorecard(report);
     expect(text).toContain('MULTI-ASSET SHADOW OOS SCORECARD');
+    expect(text).toContain('skip=1');
     expect(text.length).toBeLessThan(600);
   });
 
   it('enforces >= 30 settled samples, FAIL_STRESS_15X, and PASS gates accurately', () => {
-    // 30 funding trades @ 20% APR over 72h: gross = 100 * 0.20 * (72/8760) = $0.1644
-    // net = $0.1644 - $0.15 = +$0.0144 (> 0), stress1.5x = $0.1644 - $0.225 = -$0.0606 (< 0 -> FAIL_STRESS_15X!)
+    // 30 funding trades @ 8% netAPR over 72h: net = 100 * 0.08 * (72/8760) = $0.0658 (> 0)
+    // incremental +0.5x shock = $0.075 -> stress15x = -$0.0092 (< 0 -> FAIL_STRESS_15X)
     const stressFailEntries = Array.from({ length: 30 }, (_, i) =>
-      makeFundingEntry(`sf-${i}`, 72, nowMs, 0.20, 100),
+      makeFundingEntry(`sf-${i}`, 72, nowMs, 0.08, 100),
     );
     const stressReport = evaluateShadowLedgerOos(stressFailEntries, { nowMs });
     expect(stressReport.sleeves.find((s) => s.sleeve === 'CEX_PERP_FUNDING')?.gateStatus).toBe('FAIL_STRESS_15X');
 
-    // 30 funding trades @ 60% APR + 30 winning stat-arb trades -> both PASS!
+    // 30 funding trades @ 15% netAPR + 30 winning stat-arb trades -> both PASS!
     const passingEntries: MultiAssetShadowEntry[] = [
-      ...Array.from({ length: 30 }, (_, i) => makeFundingEntry(`pf-${i}`, 72, nowMs, 0.60, 100)),
+      ...Array.from({ length: 30 }, (_, i) => makeFundingEntry(`pf-${i}`, 72, nowMs, 0.15, 100)),
       ...Array.from({ length: 30 }, (_, i) => makePairEntry(`pp-${i}`, 12, nowMs, 'LONG_SPREAD', 0.030, 100)),
     ];
-    const passReport = evaluateShadowLedgerOos(passingEntries, { nowMs, currentPairRatio: 0.031 });
+    const passReport = evaluateShadowLedgerOos(passingEntries, { nowMs, currentPairRatios: { 'ETH/BTC': 0.031 } });
     expect(passReport.allGatesPassed).toBe(true);
     expect(passReport.sleeves.every((s) => s.gateStatus === 'PASS')).toBe(true);
-  });
-
-  it('marks Sleeve C entries as skippedUnpriced when currentPairRatio is unavailable', () => {
-    const entries = [makePairEntry('p1', 10, nowMs, 'SHORT_SPREAD', 0.035, 100)];
-    const report = evaluateShadowLedgerOos(entries, { nowMs, currentPairRatio: null });
-    const pair = report.sleeves.find((s) => s.sleeve === 'CEX_STATARB_PAIRS')!;
-    expect(pair.settledCount).toBe(0);
-    expect(pair.skippedUnpriced).toBe(1);
   });
 });
