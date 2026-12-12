@@ -10,6 +10,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
 import { currentPostureForStore, listMakerAmbushes } from './poly-binh-phap-ambush';
+import { resolveEffectiveBankrollUsd } from './poly-binh-phap-engine';
 import { validateThesisSideConsistency } from './poly-realtime-streamer';
 import type { BasketLegInput } from './poly-binh-phap-types';
 
@@ -22,6 +23,7 @@ export function executeKyChinhBasket(
     thesis: string;
     legs: BasketLegInput[];
     nowMs?: number;
+    bankrollUsd?: number;
   },
 ): PaperTradeRow[] {
   const now = input.nowMs ?? Date.now();
@@ -65,6 +67,7 @@ export function executeKyChinhBasket(
   }
 
   const seen = new Set<string>();
+  const bankrollUsd = resolveEffectiveBankrollUsd(input.bankrollUsd, sc.totalRealizedPnl);
   let weightedEdge = 0;
   let sumKellyUsd = 0;
   for (const leg of input.legs) {
@@ -91,7 +94,7 @@ export function executeKyChinhBasket(
       throw new Error(`Leg ${leg.marketId} netEdge ${(legEdge * 100).toFixed(2)}% outside [2.0%, 35.0%]`);
     }
     weightedEdge += (leg.sizeUsd / totalUsd) * legEdge;
-    sumKellyUsd += 1000 * 0.25 * banditMult * (legEdge / (1 - leg.entryPrice));
+    sumKellyUsd += bankrollUsd * 0.25 * banditMult * (legEdge / (1 - leg.entryPrice));
   }
 
   if (weightedEdge < posture.minNetEdge - 1e-6) {
