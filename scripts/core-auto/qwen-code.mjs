@@ -528,7 +528,6 @@ export function materializeAgentKitHome(cfg, endpoint) {
     awaySummaryEnabled: false,
     precomputeCompactionEnabled: false,
     idleCompaction: false,
-    autoCompactWindow: Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || 65536) || 65536,
     claudeMdExcludes: [
       ...(cfg.home
         ? [
@@ -600,7 +599,19 @@ export function materializeAgentKitHome(cfg, endpoint) {
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(process.env.QWEN_CODE_MAX_OUTPUT_TOKENS || '8192'),
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || '65536'),
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || '40960'),
+      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(
+        Math.min(
+          85,
+          Math.max(
+            25,
+            Math.round(
+              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || 40960) || 40960) /
+                Math.max(1, Number(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || 65536) || 65536)) *
+                100,
+            ),
+          ),
+        ),
+      ),
       CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '1000',
       CLAUDE_CODE_MODEL_CAPABILITIES:
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
@@ -1013,8 +1024,21 @@ async function cmdUi(cfg, openTerminal = false) {
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(process.env.QWEN_CODE_MAX_OUTPUT_TOKENS || '8192'),
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || '65536'),
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || '40960'),
+      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(
+        Math.min(
+          85,
+          Math.max(
+            25,
+            Math.round(
+              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || 40960) || 40960) /
+                Math.max(1, Number(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || 65536) || 65536)) *
+                100,
+            ),
+          ),
+        ),
+      ),
     };
+    delete childEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
     delete childEnv.ANTHROPIC_API_KEY;
     delete childEnv.ORCA_AGENT_HOOK_PORT;
     delete childEnv.ORCA_AGENT_HOOK_TOKEN;
