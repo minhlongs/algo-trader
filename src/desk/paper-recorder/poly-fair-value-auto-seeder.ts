@@ -1,5 +1,5 @@
 /**
- * poly-fair-value-auto-seeder.ts — 0-Token Quantitative Fair-Value Auto-Seeder (<180 LOC).
+ * poly-fair-value-auto-seeder.ts — 0-Token Quantitative Fair-Value Auto-Seeder (<200 LOC).
  *
  * Deterministically arms/refreshes LOW-UMA fair-value targets from equivalence-verified
  * Kalshi mids, short-dated calibration-hold picks, and NegRisk pairs. Never overwrites
@@ -63,13 +63,16 @@ export function autoSeedFairValues(
     readonly kalshiMaxAgeMs?: number;
   },
 ): AutoSeedSummary {
-  const ttlMin = input.ttlMin ?? 45;
+  const ttlMin = typeof input.ttlMin === 'number' && Number.isFinite(input.ttlMin) && input.ttlMin > 0 ? input.ttlMin : 45;
   if (input.posture.mode === 'AN_BINH') {
     return { armedCount: 0, skippedFreshCount: 0, skippedGuardCount: 0, ttlMin, armedRows: [] };
   }
 
   const nowMs = input.nowMs ?? Date.now();
-  const maxAutoArms = input.maxAutoArms ?? 6;
+  const maxAutoArms =
+    typeof input.maxAutoArms === 'number' && Number.isFinite(input.maxAutoArms) && input.maxAutoArms >= 0
+      ? Math.floor(input.maxAutoArms)
+      : 6;
   const kalshiMaxAgeMs = input.kalshiMaxAgeMs ?? 10 * 60_000;
   const openIds = new Set(input.openPositions.map((p) => p.id.trim().toLowerCase()).filter(Boolean));
   let skippedGuardCount = 0;
@@ -161,7 +164,7 @@ export function autoSeedFairValues(
       continue;
     }
     const row: FairValueRow = {
-      condition_id: trimmedCid,
+      condition_id: existing?.condition_id ?? trimmedCid,
       question: c.question,
       yes_token_id: c.yesTokenId!,
       no_token_id: c.noTokenId!,
