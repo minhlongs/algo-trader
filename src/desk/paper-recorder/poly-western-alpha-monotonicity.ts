@@ -1,6 +1,14 @@
 /**
  * Engine 1b: Intra-Event Strike Ladder & Calendar Deadline Monotonicity Arb.
  * Extracted verbatim from poly-western-alpha.ts (EVERGREEN-MOD-POLY-WESTERN-ALPHA).
+ *
+ * Starvation combat (wave 75): when BOTH legs of an inversion pair are daily-
+ * resolving (24h..72h), the discovery gates relax — inversion floor 0.015 ->
+ * 0.010 and side-price band [0.04, 0.96] -> [0.03, 0.97] — and the signal is
+ * tagged `strategyArm: 'negrisk-structural-arb-starvation'` for downstream PnL
+ * attribution (wave-74 precedent). The estEdge floor (>= 0.05), UMA screens and
+ * non-daily strict gates remain intact: this widens discovery only, never the
+ * edge floors enforced downstream by the entry gate / poly-risk-guard.
  */
 
 import { round4 } from './poly-western-alpha-math';
@@ -11,10 +19,16 @@ import {
 } from './poly-western-alpha-parse';
 import type { ScanContext, WesternAlphaSignal } from './poly-western-alpha-types';
 
+/** Daily-resolving window (24h..72h) — same definition as wave-74 endgame/negrisk relaxations. */
+function isDailyResolving(m: ParsedBinaryMarket): boolean {
+  return m.hoursToExpiry >= 24 && m.hoursToExpiry <= 72;
+}
+
 /**
  * Flags monotonicity inversions within one event: a harder strike (or later
  * deadline) priced >= 1.5c richer than an easier one (or earlier deadline) is a
  * structural mispricing — fade the richer leg via its cheaper side.
+ * Daily-resolving pairs (both legs 24h..72h) use the relaxed wave-75 floors.
  */
 export function scanMonotonicityArbs(
   parsedAll: ParsedBinaryMarket[],
@@ -61,12 +75,20 @@ export function scanMonotonicityArbs(
           continue;
         }
         const diff = round4(harder.m.yesMid - easier.m.yesMid);
-        if (diff >= 0.015) {
+        // Wave-75 starvation combat: daily-resolving pairs get relaxed discovery
+        // floors (0.010 inversion, [0.03, 0.97] side band); non-daily stays strict.
+        const bothDaily = isDailyResolving(easier.m) && isDailyResolving(harder.m);
+        const minDiff = bothDaily ? 0.01 : 0.015;
+        if (diff >= minDiff) {
           const pickHarderNo = harder.m.liquidity >= easier.m.liquidity;
           const target = pickHarderNo ? harder.m : easier.m;
           if (ctx.openMarketIds.has(target.conditionId)) continue;
           const sidePrice = pickHarderNo ? target.noMid : target.yesMid;
-          if (sidePrice < 0.04 || sidePrice > 0.96) continue;
+          const sideFloor = bothDaily ? 0.03 : 0.04;
+          const sideCeil = bothDaily ? 0.97 : 0.96;
+          if (sidePrice < sideFloor || sidePrice > sideCeil) continue;
+          // Starvation attribution: fired only because of the relaxed daily floors
+          const isStarvation = bothDaily && (diff < 0.015 || sidePrice < 0.04 || sidePrice > 0.96);
           const estEdge = Math.min(0.18, round4(Math.max(0.05, diff + 0.02)));
           const days = Math.max(0.25, target.hoursToExpiry / 24);
           const velocityBpsPerDay = Math.round((estEdge * 10_000) / days);
@@ -74,7 +96,7 @@ export function scanMonotonicityArbs(
           const cd = ctx.cooldownIds.has(target.conditionId);
           signals.push({
             kind: 'MONOTONIC_ARB',
-            strategyArm: 'negrisk-structural-arb',
+            strategyArm: isStarvation ? 'negrisk-structural-arb-starvation' : 'negrisk-structural-arb',
             conditionId: target.conditionId,
             question: target.question,
             eventTitle,
@@ -108,12 +130,20 @@ export function scanMonotonicityArbs(
         continue;
       }
       const diff = round4(earlier.yesMid - later.yesMid);
-      if (diff >= 0.015) {
+      // Wave-75 starvation combat: daily-resolving pairs get relaxed discovery
+      // floors (0.010 inversion, [0.03, 0.97] side band); non-daily stays strict.
+      const bothDaily = isDailyResolving(earlier) && isDailyResolving(later);
+      const minDiff = bothDaily ? 0.01 : 0.015;
+      if (diff >= minDiff) {
         const pickLaterYes = later.liquidity >= earlier.liquidity;
         const target = pickLaterYes ? later : earlier;
         if (ctx.openMarketIds.has(target.conditionId)) continue;
         const sidePrice = pickLaterYes ? target.yesMid : target.noMid;
-        if (sidePrice < 0.04 || sidePrice > 0.96) continue;
+        const sideFloor = bothDaily ? 0.03 : 0.04;
+        const sideCeil = bothDaily ? 0.97 : 0.96;
+        if (sidePrice < sideFloor || sidePrice > sideCeil) continue;
+        // Starvation attribution: fired only because of the relaxed daily floors
+        const isStarvation = bothDaily && (diff < 0.015 || sidePrice < 0.04 || sidePrice > 0.96);
         const estEdge = Math.min(0.18, round4(Math.max(0.05, diff + 0.02)));
         const days = Math.max(0.25, target.hoursToExpiry / 24);
         const velocityBpsPerDay = Math.round((estEdge * 10_000) / days);
@@ -121,7 +151,7 @@ export function scanMonotonicityArbs(
         const cd = ctx.cooldownIds.has(target.conditionId);
         signals.push({
           kind: 'MONOTONIC_ARB',
-          strategyArm: 'negrisk-structural-arb',
+          strategyArm: isStarvation ? 'negrisk-structural-arb-starvation' : 'negrisk-structural-arb',
           conditionId: target.conditionId,
           question: target.question,
           eventTitle,

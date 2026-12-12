@@ -943,4 +943,213 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     // No daily-resolving legs -> starvation fallback does NOT fire -> no signal
     expect(res.signal).toBeNull();
   });
+
+  it('monotonicity engine relaxes discovery floors for daily-resolving strike ladders (wave-75 starvation combat)', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    // Daily-resolving (48h) strike ladder with a 0.012 inversion (fails the strict
+    // 0.015 gate, passes the relaxed 0.010 daily floor) and a side price of 0.035
+    // (fails the strict [0.04, 0.96] band, passes the relaxed [0.03, 0.97] band).
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Bitcoin Ladder',
+        markets: [
+          {
+            conditionId: '0xmono-daily-easy',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.035", "0.965"]',
+            liquidity: '22000',
+            endDate: in48h,
+          },
+          {
+            conditionId: '0xmono-daily-hard',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.047", "0.953"]',
+            liquidity: '15000',
+            endDate: in48h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    expect(parsed).toHaveLength(2);
+    const signals = scanMonotonicityArbs(parsed, 'Daily Bitcoin Ladder', makeCtx());
+    expect(signals).toHaveLength(1);
+    // pickHarderNo = 15000 >= 22000 -> false, so the easier leg is faded via YES @ 0.035
+    expect(signals[0].conditionId).toBe('0xmono-daily-easy');
+    expect(signals[0].recommendedSide).toBe('YES');
+    expect(signals[0].marketMidPrice).toBe(0.035);
+    // estEdge floor (>= 0.05) is preserved even on the relaxed discovery path
+    expect(signals[0].estimatedEdge).toBe(0.05);
+    expect(signals[0].hoursToExpiry).toBe(48);
+    // Starvation attribution tag (wave-74 precedent) for downstream PnL tracking
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
+  });
+
+  it('monotonicity engine does NOT relax discovery floors for non-daily markets (preserves strict 0.015 gate)', () => {
+    // Identical ladder/prices as the daily test but 240h expiry (non-daily):
+    // diff 0.012 < strict 0.015 and sidePrice 0.035 < strict 0.04 -> no signal.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Weekly Bitcoin Ladder',
+        markets: [
+          {
+            conditionId: '0xmono-weekly-easy',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.035", "0.965"]',
+            liquidity: '22000',
+            endDate: in10d,
+          },
+          {
+            conditionId: '0xmono-weekly-hard',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.047", "0.953"]',
+            liquidity: '15000',
+            endDate: in10d,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    const signals = scanMonotonicityArbs(parsed, 'Weekly Bitcoin Ladder', makeCtx());
+    expect(signals).toHaveLength(0);
+  });
+
+  it('monotonicity engine relaxes ONLY the side-price band when the daily inversion already clears 0.015 (wave-75 isolation)', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    // diff 0.016 >= strict 0.015 (inversion gate passes WITHOUT relaxation), but
+    // sidePrice 0.036 < strict 0.04 -> fires only via the relaxed [0.03, 0.97] band.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Bitcoin Ladder Band-Only',
+        markets: [
+          {
+            conditionId: '0xmono-band-easy',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.036", "0.964"]',
+            liquidity: '22000',
+            endDate: in48h,
+          },
+          {
+            conditionId: '0xmono-band-hard',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.052", "0.948"]',
+            liquidity: '15000',
+            endDate: in48h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    const signals = scanMonotonicityArbs(parsed, 'Daily Bitcoin Ladder Band-Only', makeCtx());
+    expect(signals).toHaveLength(1);
+    expect(signals[0].conditionId).toBe('0xmono-band-easy');
+    expect(signals[0].recommendedSide).toBe('YES');
+    expect(signals[0].marketMidPrice).toBe(0.036);
+    expect(signals[0].estimatedEdge).toBe(0.05);
+    // Band relaxation alone still earns the starvation attribution tag
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
+  });
+
+  it('monotonicity engine applies the daily relaxation to calendar-deadline pairs too (wave-75)', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    const in66h = new Date(now + 66 * 3_600_000).toISOString();
+    // Both legs daily-resolving (48h, 66h), 18h apart (>= 12h calendar minimum),
+    // diff 0.012 -> fires only via the relaxed 0.010 daily inversion floor.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Fed Cut Calendar Ladder',
+        markets: [
+          {
+            conditionId: '0xmono-cal-early',
+            question: 'Will the Fed cut rates by December 13, 2026?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.352", "0.648"]',
+            liquidity: '20000',
+            endDate: in48h,
+          },
+          {
+            conditionId: '0xmono-cal-late',
+            question: 'Will the Fed cut rates by December 14, 2026?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.340", "0.660"]',
+            liquidity: '15000',
+            endDate: in66h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    const signals = scanMonotonicityArbs(parsed, 'Fed Cut Calendar Ladder', makeCtx());
+    expect(signals).toHaveLength(1);
+    // pickLaterYes = 15000 >= 20000 -> false: fade the earlier leg via NO @ 0.648
+    expect(signals[0].conditionId).toBe('0xmono-cal-early');
+    expect(signals[0].recommendedSide).toBe('NO');
+    expect(signals[0].marketMidPrice).toBe(0.648);
+    expect(signals[0].estimatedEdge).toBe(0.05);
+    expect(signals[0].hoursToExpiry).toBe(48);
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
+  });
+
+  it('monotonicity engine requires BOTH legs daily for relaxation (mixed 71h/73h pair stays strict)', () => {
+    // Same strike stem + same expiry DAY (2026-12-14) but straddling the 72h
+    // daily boundary: 71h leg is daily-resolving, 73h leg is NOT. diff 0.012
+    // sits in [0.010, 0.015) and sidePrice 0.35 is inside the strict band, so
+    // this pair fires ONLY if the relaxation wrongly applies per-leg (||) instead
+    // of both-legs (&&). Strict semantics must emit zero signals.
+    const end71h = new Date(now + 71 * 3_600_000).toISOString();
+    const end73h = new Date(now + 73 * 3_600_000).toISOString();
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Boundary Straddle Ladder',
+        markets: [
+          {
+            conditionId: '0xmono-straddle-daily',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.350", "0.650"]',
+            liquidity: '22000',
+            endDate: end71h,
+          },
+          {
+            conditionId: '0xmono-straddle-late',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.362", "0.638"]',
+            liquidity: '15000',
+            endDate: end73h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    expect(parsed).toHaveLength(2);
+    const signals = scanMonotonicityArbs(parsed, 'Boundary Straddle Ladder', makeCtx());
+    expect(signals).toHaveLength(0);
+  });
 });
