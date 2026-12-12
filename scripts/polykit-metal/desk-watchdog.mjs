@@ -176,11 +176,18 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
       ? Math.max(0, Math.round((nowMs - codeProgressMs) / 1000))
       : null;
 
+  const codeEnabled =
+    process.env.POLYKIT_WATCH_CODE === '1' ||
+    codePids.length > 0 ||
+    fs.existsSync(path.join(paths.repoRoot, '.worktrees', 'qwen4-core-auto'));
+  const codePaused =
+    !codeEnabled || pauseAll || fs.existsSync(paths.pauseCorePath) || fs.existsSync(paths.pauseCodePath);
+
   const tick = evaluateWatchdogTick({
     nowMs,
     backend: { alive: backendAlive, paused: pauseAll, consecutiveFailures: backendFailures },
     poly: { alive: polyPids.length > 0, paused: pauseAll || fs.existsSync(paths.pausePolyPath), staleSec: polyStaleSec, hardwareEmergency: polyTracker.pausedReason === 'hardware-emergency-low-disk' },
-    code: { alive: codePids.length > 0, paused: pauseAll || fs.existsSync(paths.pauseCorePath) || fs.existsSync(paths.pauseCodePath), staleSec: codeStaleSec, hardwareEmergency: codeTracker.pausedReason === 'hardware-emergency-low-disk' },
+    code: { alive: codePids.length > 0, paused: codePaused, staleSec: codeStaleSec, hardwareEmergency: codeTracker.pausedReason === 'hardware-emergency-low-disk' },
     restartHistory: history,
     config: DEFAULT_WATCHDOG_CONFIG,
   });

@@ -1501,8 +1501,16 @@ async function cmdUi(cfg, openTerminal = false) {
       '  return "TTY=" & (tty of newTab)',
       'end tell',
     ].join('\n');
-    const out = execFileSync('osascript', ['-e', osa], { encoding: 'utf8' }).trim();
-    console.log(`[polykit-metal] Opened macOS Terminal tab -> ${out}`);
+    try {
+      const out = execFileSync('osascript', ['-e', osa], { encoding: 'utf8' }).trim();
+      console.log(`[polykit-metal] Opened macOS Terminal tab -> ${out}`);
+    } catch (err) {
+      console.error(
+        `[polykit-metal] WARN: Could not open macOS Terminal via osascript (${err instanceof Error ? err.message : String(err)}).\n` +
+          '  Grant Automation permission in System Settings > Privacy & Security > Automation, or run `polykit-metal ui` directly in this tab.',
+      );
+      process.exitCode = 1;
+    }
     return;
   }
 
