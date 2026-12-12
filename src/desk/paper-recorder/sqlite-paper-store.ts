@@ -446,6 +446,16 @@ export class SqlitePaperStore {
     return Boolean(row);
   }
 
+  /** Return exact count of closed ACTIVE trades with binary YES/NO resolution (for Brier calibration). */
+  countResolvedActiveTrades(): number {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'closed' AND COALESCE(mode, 'active') = 'active' AND resolved_outcome IN ('YES', 'NO')",
+      )
+      .get() as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
   /** Return the count of currently open ACTIVE trades in the ledger. */
   countOpen(): number {
     const row = this.db

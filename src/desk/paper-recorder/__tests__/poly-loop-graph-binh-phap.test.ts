@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { evaluateClusterExposure, resolveMacroCluster } from '../poly-exposure-graph';
 import { formatKyChinhProposalLines, generateKyChinhProposals } from '../poly-ky-chinh-subgraph';
 import { formatCalibrationHoldLine, selectCalibrationHoldCandidate } from '../poly-calibration-selector';
+import { evaluateStrategyTournament } from '../strategy-tournament';
 import { computeWarPosture } from '../poly-binh-phap-engine';
 import { executeKyChinhBasket } from '../poly-binh-phap-basket';
 import { SqlitePaperStore } from '../sqlite-paper-store';
@@ -186,6 +187,10 @@ describe('Loop + Graph Binh Pháp (Exposure Graph + KY_CHINH Subgraph)', () => {
         { id: '0xo3', theme: 'eth-crypto', sizeUsd: 20 },
       ],
       candidates: [
+        // Blocked because already in openPositions (open trade or resting ambush)
+        { conditionId: '0xo1', question: 'Already held?', theme: 'weather', side: 'YES', entryPrice: 0.5, estProbYes: 0.58, netEdge: 0.08, hoursToExpiry: 6, umaRiskLevel: 'LOW' },
+        // Rejected by invalid estProbYes
+        { conditionId: '0xbadprob', question: 'NaN prob?', theme: 'weather', side: 'YES', entryPrice: 0.5, estProbYes: Number.NaN, netEdge: 0.08, hoursToExpiry: 8, umaRiskLevel: 'LOW' },
         // Blocked by crypto-beta cluster saturation
         { conditionId: '0xcrypto', question: 'SOL > 200?', theme: 'sol', side: 'YES', entryPrice: 0.5, estProbYes: 0.58, netEdge: 0.08, hoursToExpiry: 12, umaRiskLevel: 'LOW' },
         // Rejected by MEDIUM UMA
@@ -199,7 +204,9 @@ describe('Loop + Graph Binh Pháp (Exposure Graph + KY_CHINH Subgraph)', () => {
     expect(pick).not.toBeNull();
     expect(pick!.conditionId).toBe('0xclean24');
     expect(pick!.sizeUsd).toBeLessThanOrEqual(15);
-    expect(formatCalibrationHoldLine(pick, 0)).toContain('CALIBRATION_HOLD (0/10 resolved Brier)');
+    const hint = formatCalibrationHoldLine(pick, 0);
+    expect(hint).toContain('CALIBRATION_HOLD (0/10 resolved Brier)');
+    expect(hint).toContain('--prob 0.58');
 
     // Auto-disables once >= 10 resolved Brier samples exist
     expect(
@@ -210,5 +217,36 @@ describe('Loop + Graph Binh Pháp (Exposure Graph + KY_CHINH Subgraph)', () => {
         candidates: [{ conditionId: '0xclean24', question: 'NYC temp?', theme: 'weather', side: 'YES', entryPrice: 0.5, estProbYes: 0.58, netEdge: 0.08, hoursToExpiry: 24, umaRiskLevel: 'LOW' }],
       }),
     ).toBeNull();
+  });
+
+  it('Zombie-Resurrection Guard: gen >= 3 pruned arm requires >=5 shadow trades & >=+350bps CLV and promotes at 0.45x', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-zombie-guard-'));
+    const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
+    try {
+      const now = Date.UTC(2026, 11, 12, 12, 0, 0);
+      store.evolveStrategyRule('barrier-vol-quant', 'v2 rule', now - 20_000);
+      store.evolveStrategyRule('barrier-vol-quant', 'v3 rule', now - 10_000);
+      // 3 positive shadow trades at +360bps (enough for gen 2, NOT enough for gen >= 3 which requires >=5)
+      for (let i = 0; i < 3; i++) {
+        store.record({ id: `s-${i}`, marketId: `0xs${i}`, side: 'YES', sizeUsd: 20, entryPrice: 0.5, strategy: 'barrier-vol-quant', source: 't', confidence: 0.75, estProb: 0.6, thesis: 'Shadow probe', theme: 'btc', mode: 'shadow', createdAt: now + i });
+        store.updateTradeMtm(`s-${i}`, { mtmPrice: 0.54, mtmPnl: 2.0, clvBps: 360, updatedAt: now + 100 });
+      }
+      const blockedGen3 = evaluateStrategyTournament(store, { now: now + 200 }).find((e) => e.name === 'barrier-vol-quant');
+      expect(blockedGen3?.status).toBe('pruned');
+
+      // Add 2 more strong shadow trades (total 5, avgClv 360bps >= 350bps) -> promotes at 0.45x probation cap
+      for (let i = 3; i < 5; i++) {
+        store.record({ id: `s-${i}`, marketId: `0xs${i}`, side: 'YES', sizeUsd: 20, entryPrice: 0.5, strategy: 'barrier-vol-quant', source: 't', confidence: 0.75, estProb: 0.6, thesis: 'Shadow probe', theme: 'btc', mode: 'shadow', createdAt: now + i });
+        store.updateTradeMtm(`s-${i}`, { mtmPrice: 0.54, mtmPnl: 2.0, clvBps: 360, updatedAt: now + 300 });
+      }
+      const promotedGen3 = evaluateStrategyTournament(store, { now: now + 400 }).find((e) => e.name === 'barrier-vol-quant');
+      expect(promotedGen3?.status).toBe('active');
+      expect(promotedGen3?.transition).toBe('PROMOTED_NOW');
+      expect(promotedGen3?.kellyMultiplier).toBe(0.45);
+      expect(store.countResolvedActiveTrades()).toBe(0);
+    } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
