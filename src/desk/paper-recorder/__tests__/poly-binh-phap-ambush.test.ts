@@ -406,7 +406,7 @@ describe('PolyKit v4 Honest 0%-Fee Maker Ambush, Kỳ-Chính Baskets, and WarPos
       {
         tool_name: 'Bash',
         tool_input: {
-          command: `poly-ledger add-basket --theme equities-macro --strategy negrisk-structural-arb --confidence 0.78 --thesis "Paired macro basket inside $15 cap" --legs '${JSON.stringify([
+          command: `poly-ledger add-basket --theme equities --strategy negrisk-structural-arb --confidence 0.78 --thesis "Paired equities basket inside $15 cap" --legs '${JSON.stringify([
             { marketId: '0xb1', side: 'YES', sizeUsd: 9, entryPrice: 0.4, estProbYes: 0.52, role: 'CHINH' },
             { marketId: '0xb2', side: 'NO', sizeUsd: 6, entryPrice: 0.85, estProbYes: 0.05, role: 'KY' },
           ])}'`,
