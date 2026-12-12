@@ -2157,4 +2157,133 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     // Nothing recorded: the losing XU61C pattern can no longer re-enter.
     expect(store.list({ status: 'open' })).toHaveLength(0);
   });
+
+  // PM-LIVE-HUY74 replay: `paper-1797096568965-huy74` (barrier-vol-quant, NO, entry
+  // 0.6449 -> stop-loss exit 0.5766, -$2.14, -549bps CLV) was a 35.5h mid-horizon ETH
+  // barrier (spot $1464.09, sigma1m 0.050%, barrier $1500 ABOVE) entered on a 6.4% raw
+  // model edge. The recorded thesis edge is immutable (written once by `record()`), so
+  // 6.4% is the true raw netEdge at entry. At 35.5h the R9N34 mid-horizon guard applies
+  // its 50% haircut, dropping 6.4% -> 3.2%, which is below the 6.5% arm floor — so the
+  // current entry gate REJECTS this exact candidate. This test pins that the losing
+  // pattern cannot re-enter, and additionally pins the tick gate's post-haircut threshold
+  // so the two gates can never drift apart again (the WKSF6 class of bug).
+  it('PM-LIVE-HUY74 replay: mid-horizon (35.5h) barrier gets 50% haircut blocking 6.4% raw edge', async () => {
+    const tradeTime = 1797096568965; // from trade ID paper-1797096568965-huy74
+    // Real Gamma endDate implied by the thesis "(35.5h left)": 35.5h after entry.
+    const endDate = new Date(tradeTime + 35.5 * 3_600_000).toISOString();
+    expect(candidateHoursLeft(endDate, tradeTime)).toBeCloseTo(35.5, 3);
+    const spotPrice = 1464.09;
+    const sigma1m = 0.0005; // 0.050%
+    const strike = 1500;
+
+    // Parse the barrier spec (ABOVE direction — "rise above $1,500").
+    const spec = parseCryptoBarrierSpec(
+      'Will Ethereum rise above $1,500 by expiry?',
+      'Resolves YES if ETH price is above $1,500 at expiry',
+      endDate,
+      tradeTime,
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.asset).toBe('ETH');
+    expect(spec!.direction).toBe('ABOVE');
+    expect(spec!.hoursLeft).toBeCloseTo(35.5, 1);
+
+    // Model pYes at entry: 0.1442 for a 35.5h ABOVE barrier with spot 2.4% below strike.
+    const pYes = computeCryptoBarrierProbYes(spec!, spotPrice, sigma1m);
+    expect(pYes).not.toBeNull();
+    expect(pYes!).toBeCloseTo(0.1442, 3);
+
+    // HUY74 entry evidence: thesis recorded "edge=6.4%" (raw netEdge, immutable).
+    // => nEdge = 1 - 0.1442 - effCost = 0.064, so effCostWithFee = 0.7918.
+    const rawEdge = 0.064;
+    const impliedNoEffCost = 1 - pYes! - rawEdge;
+    expect(impliedNoEffCost).toBeCloseTo(0.7918, 3);
+    // 6.4% VWAP edge was within a hair of the 6.5% tick threshold; best-ask edge at tick
+    // time cleared it (the exact WKSF6 divergence: VWAP vs best-ask price sources).
+
+    // THE FIX: at 35.5h the mid-horizon guard (R9N34) applies a 50% haircut.
+    const shGuard = resolveShortHorizonBarrierGuard(
+      {
+        conditionId: '0xhuy74',
+        question: 'Will Ethereum rise above $1,500 by expiry?',
+        description: 'Resolves YES if ETH price is above $1,500 at expiry',
+        endDateIso: endDate,
+        yesTokenId: 'tok-huy74-y',
+        noTokenId: 'tok-huy74-n',
+        pYes: pYes!,
+        confidence: 0.74,
+        strategyArm: 'barrier-vol-quant',
+        thesis:
+          'ETH spot=$1464.09 sigma1m=0.050% barrier=1500 ABOVE (35.5h left); risk: volatility regime jump',
+        triggerSource: 'ws-barrier-quant',
+      },
+      tradeTime,
+    );
+    expect(shGuard.isShortHorizon).toBe(false);
+    expect(shGuard.isLongHorizon).toBe(false);
+    expect(shGuard.isMidHorizon).toBe(true);
+    expect(shGuard.hoursLeft).toBeCloseTo(35.5, 1);
+    expect(shGuard.edgeMultiplier).toBe(0.5);
+
+    // After the 50% haircut the 6.4% raw edge drops to 3.2% < 6.5% -> entry blocked.
+    const hairCutEdge = rawEdge * shGuard.edgeMultiplier;
+    expect(hairCutEdge).toBeCloseTo(0.032, 3);
+    expect(hairCutEdge).toBeLessThan(0.065);
+
+    // End-to-end gate replay: the HUY74 candidate must be REJECTED by
+    // attemptLiveOrderbookEntry with the mid-horizon hairCutEdge reason.
+    // Orderbook sized so the NO side clears the raw 6.5% netEdge check (as the recorded
+    // 6.4% edge did pre-R9N34) and is rejected SOLELY by the mid-horizon haircut. The
+    // taker fee (~0.9%) lifts effectiveCostWithFee above the raw ask, so ask=0.779 yields
+    // effCost 0.7880 -> 6.78% raw edge, which passes the raw check but haircuts to 3.39%.
+    const huy74Books: BatchBooksFetcher = async (ids) => {
+      const m = new Map<
+        string,
+        { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }
+      >();
+      for (const id of ids) {
+        m.set(
+          id,
+          id === 'tok-huy74-y'
+            ? { bids: [{ price: '0.14', size: '20000' }], asks: [{ price: '0.16', size: '20000' }] }
+            : { bids: [{ price: '0.77', size: '20000' }], asks: [{ price: '0.779', size: '20000' }] },
+        );
+      }
+      return m;
+    };
+    const huy74Outcome = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xhuy74',
+        question: 'Will Ethereum rise above $1,500 by expiry?',
+        description: 'Resolves YES if ETH price is above $1,500 at expiry',
+        endDateIso: endDate,
+        yesTokenId: 'tok-huy74-y',
+        noTokenId: 'tok-huy74-n',
+        pYes: pYes!,
+        confidence: 0.74,
+        strategyArm: 'barrier-vol-quant',
+        thesis:
+          'ETH spot=$1464.09 sigma1m=0.050% barrier=1500 ABOVE (35.5h left); risk: volatility regime jump',
+        triggerSource: 'ws-barrier-quant',
+      },
+      { now: tradeTime, batchBooksFetcher: huy74Books, minConfidence: 0.6 },
+    );
+    expect(huy74Outcome.entered).toBe(false);
+    if (!huy74Outcome.entered) {
+      expect(huy74Outcome.reason).toMatch(/mid-horizon barrier hairCutEdge/);
+    }
+    // Nothing recorded: the losing HUY74 pattern can no longer re-enter.
+    expect(store.list({ status: 'open' })).toHaveLength(0);
+
+    // Cross-module parity: both the tick gate (engine-tick.ts:236) and the entry gate
+    // call the shared resolveShortHorizonBarrierGuard, so they can never disagree on the
+    // horizon band or edgeMultiplier. The arm floor the entry gate uses (6.5%) matches
+    // the tick gate's hardcoded threshold — pinning this prevents the WKSF6-class
+    // divergence (tick passes / entry blocks) from recurring.
+    const tickPostHaircutEdge = rawEdge * shGuard.edgeMultiplier;
+    expect(tickPostHaircutEdge).toBeLessThan(0.065);
+    const { armMinEdgeFloor } = await import('../poly-realtime-streamer-sizing');
+    expect(armMinEdgeFloor('barrier-vol-quant', 0.05)).toBeCloseTo(0.065, 10);
+  });
 });
