@@ -771,12 +771,13 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
 
   // Live qwen-poly -> qwen-code closed-loop triggers (PM-LIVE-LINTER, PM-LIVE-DEVIL-AB, PM-LIVE-MULTI-ASSET, PM-LIVE-CALIBRATION)
   if (opts.includeLiveTriggers !== false) {
+    const mainRoot = resolveMainRepoRoot(cwd);
     findings.push(
       ...evaluateLivePolyLogTriggers({
         cwd,
-        mainRepoRoot: resolveMainRepoRoot(cwd),
+        mainRepoRoot: mainRoot,
         postmortem,
-        dbPath: opts.dbPath || DEFAULT_DB_PATH,
+        dbPath: opts.dbPath || process.env.PAPER_TRADES_DB || path.join(mainRoot, 'data', 'paper-trades.db'),
         nowMs,
       }),
     );

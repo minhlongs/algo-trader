@@ -12,6 +12,12 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { releaseSlotLease, resolveLeaseRootDir } from './mission-lease.mjs';
+import {
+  appendOvernightAudit,
+  checkBlastRadiusGate,
+  runPreMergeTypeAndTestGate,
+  verifyOosNonRegression,
+} from './safe-main-merge-gates.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const LOCK_STALE_MS = 180 * 1000;
@@ -73,14 +79,6 @@ function runGit(cwd, args) {
   return spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30_000 });
 }
 
-const FROZEN_BENCHMARK_FILES = [
-  'scripts/alpha-rd-benchmark.mjs',
-  'scripts/alpha-rd-benchmark-scoring.mjs',
-  'scripts/alpha-rd-cross-venue-scoring.mjs',
-  'scripts/alpha-rd-fixtures/scenarios.json',
-  'scripts/alpha-rd-fixtures/cross-venue-scenarios.json',
-];
-
 function isRegisteredWorktree(mainRoot, worktreePath) {
   const res = runGit(mainRoot, ['worktree', 'list', '--porcelain']);
   if (res.status !== 0) return false;
@@ -101,19 +99,6 @@ function isRegisteredWorktree(mainRoot, worktreePath) {
   return false;
 }
 
-function verifyFrozenBenchmarkParity(mainRoot, worktreePath) {
-  for (const rel of FROZEN_BENCHMARK_FILES) {
-    const mainFile = path.join(mainRoot, rel);
-    const wtFile = path.join(worktreePath, rel);
-    if (!fs.existsSync(mainFile)) continue;
-    if (!fs.existsSync(wtFile)) return { ok: false, file: rel };
-    const a = fs.readFileSync(mainFile);
-    const b = fs.readFileSync(wtFile);
-    if (!a.equals(b)) return { ok: false, file: rel };
-  }
-  return { ok: true };
-}
-
 export function runSafeMainMerge({
   mainRoot,
   worktreePath,
@@ -124,6 +109,9 @@ export function runSafeMainMerge({
   skipBuild = false,
   skipOos = false,
   skipReviewerCheck = false,
+  skipBlastRadius = false,
+  skipTypeAndTest = false,
+  buildCommand = null,
 } = {}) {
   const lockDir = path.join(leaseRootDir, 'main-merge.lock');
   const releaseLock = acquireMainMergeLock(lockDir, slot);
@@ -132,6 +120,7 @@ export function runSafeMainMerge({
       return { ok: false, code: 'UNREGISTERED_WORKTREE', message: `Worktree ${worktreePath} is not registered under ${mainRoot}.` };
     }
 
+    let reviewedHeadSha = '';
     if (!skipReviewerCheck) {
       const defaultChainDir = slot === 1 ? leaseRootDir : path.join(leaseRootDir, `slot-${slot}`);
       const resolvedChainPath = chainPath || path.join(defaultChainDir, 'chain-core.json');
@@ -153,6 +142,7 @@ export function runSafeMainMerge({
         done = Array.isArray(chain?.completedAgents)
           ? chain.completedAgents.map((s) => String(s).toLowerCase())
           : [];
+        reviewedHeadSha = String(chain?.reviewedHeadSha || '').trim();
       } catch {
         return { ok: false, code: 'MISSING_REVIEWER', message: `Slot ${slot} chain file unreadable/malformed.` };
       }
@@ -169,6 +159,15 @@ export function runSafeMainMerge({
     const wtDirty = runGit(worktreePath, ['status', '--porcelain', '--untracked-files=no']).stdout.trim();
     if (wtDirty) {
       return { ok: false, code: 'WORKTREE_DIRTY', message: `Worktree ${worktreePath} has uncommitted changes.` };
+    }
+
+    const preRebaseHead = runGit(worktreePath, ['rev-parse', '--verify', 'HEAD']).stdout.trim();
+    if (!skipReviewerCheck && reviewedHeadSha && preRebaseHead !== reviewedHeadSha) {
+      return {
+        ok: false,
+        code: 'REVIEW_SHA_MISMATCH',
+        message: `code-reviewer signed off ${reviewedHeadSha.slice(0, 8)} but worktree HEAD is ${preRebaseHead.slice(0, 8)}. Re-run code-reviewer on latest HEAD.`,
+      };
     }
 
     // Auto-rebase if peer slot advanced `main` while this slot was working
@@ -190,61 +189,79 @@ export function runSafeMainMerge({
       return { ok: false, code: 'BRANCH_HEAD_MISMATCH', message: `Branch ${branch} does not match worktree HEAD.` };
     }
 
-    if (!skipOos) {
-      const parity = verifyFrozenBenchmarkParity(mainRoot, worktreePath);
-      if (!parity.ok) {
-        return { ok: false, code: 'OOS_BENCHMARK_TAMPERED', message: `Frozen benchmark file differs from main: ${parity.file}` };
-      }
-      const benchPath = path.join(worktreePath, 'scripts', 'alpha-rd-benchmark.mjs');
-      if (!fs.existsSync(benchPath)) {
-        return { ok: false, code: 'OOS_BENCHMARK_MISSING', message: `Missing frozen OOS benchmark at ${benchPath}` };
-      }
-      const oos = spawnSync(process.execPath, ['--import', 'tsx', benchPath, '--json'], {
-        cwd: worktreePath,
-        encoding: 'utf8',
-        timeout: 90_000,
-      });
-      if (oos.status !== 0) {
-        return { ok: false, code: 'OOS_BENCHMARK_FAILED', message: `OOS benchmark failed after rebase: ${oos.stderr || oos.stdout}` };
-      }
-      let parsed;
-      try {
-        parsed = JSON.parse(String(oos.stdout || '').trim());
-      } catch {
-        return { ok: false, code: 'OOS_PARSE_FAILED', message: 'OOS benchmark emitted non-JSON output.' };
-      }
-      const hasValidGates = Array.isArray(parsed?.gateFailures) && parsed.gateFailures.length === 0;
-      const fitness = Number(parsed?.alphaFitness);
-      if (!hasValidGates || !Number.isFinite(fitness) || fitness <= 0) {
-        return {
-          ok: false,
-          code: 'OOS_GATE_FAILED',
-          message: `OOS gate failed (alphaFitness=${parsed?.alphaFitness}, gateFailures=${JSON.stringify(parsed?.gateFailures)})`,
-        };
-      }
+    // Gate 1: Blast-radius diff cap (allowlist + file/LOC caps)
+    let blast = { ok: true, filesChanged: 0, linesChanged: 0, changedFiles: [] };
+    if (!skipBlastRadius) {
+      blast = checkBlastRadiusGate(worktreePath);
+      if (!blast.ok) return blast;
     }
 
+    // Gate 2: Pre-merge tsc --noEmit + affected vitest on rebased candidate commit
+    let typeTest = { ok: true, tscOk: null, vitestOk: null, testedFiles: [] };
+    if (!skipTypeAndTest) {
+      typeTest = runPreMergeTypeAndTestGate(worktreePath, blast.changedFiles);
+      if (!typeTest.ok) return typeTest;
+    }
+
+    // Gate 3: Frozen OOS non-regression (candidate.alphaFitness >= main.alphaFitness)
+    let oosResult = { ok: true, alphaFitnessBefore: null, alphaFitnessAfter: null };
+    if (!skipOos) {
+      oosResult = verifyOosNonRegression(mainRoot, worktreePath);
+      if (!oosResult.ok) return oosResult;
+    }
+
+    const prevMainSha = runGit(mainRoot, ['rev-parse', '--verify', 'HEAD']).stdout.trim();
     const merge = runGit(mainRoot, ['merge', '--ff-only', branch]);
     if (merge.status !== 0) {
       return { ok: false, code: 'MERGE_FAILED', message: merge.stderr || merge.stdout };
     }
 
     if (!skipBuild) {
-      const m1Gate = path.join(os.homedir(), '.local', 'bin', 'm1-gate');
-      const useGate = fs.existsSync(m1Gate);
-      const res = spawnSync(useGate ? m1Gate : 'pnpm', useGate ? ['pnpm', 'run', 'build:fast'] : ['run', 'build:fast'], {
-        cwd: mainRoot,
-        encoding: 'utf8',
-        timeout: 180_000,
-      });
+      let res;
+      if (Array.isArray(buildCommand) && buildCommand.length > 0) {
+        res = spawnSync(buildCommand[0], buildCommand.slice(1), {
+          cwd: mainRoot,
+          encoding: 'utf8',
+          timeout: 180_000,
+        });
+      } else {
+        const m1Gate = path.join(os.homedir(), '.local', 'bin', 'm1-gate');
+        const useGate = fs.existsSync(m1Gate);
+        res = spawnSync(useGate ? m1Gate : 'pnpm', useGate ? ['pnpm', 'run', 'build:fast'] : ['run', 'build:fast'], {
+          cwd: mainRoot,
+          encoding: 'utf8',
+          timeout: 180_000,
+        });
+      }
       if (res.status !== 0) {
-        return { ok: false, code: 'BUILD_FAILED', message: (res.stderr || res.stdout || '').slice(-400) };
+        // Atomic rollback of main to prevMainSha so broken build never stays on main
+        runGit(mainRoot, ['reset', '--hard', prevMainSha]);
+        return {
+          ok: false,
+          code: 'BUILD_FAILED_ROLLED_BACK',
+          rolledBackTo: prevMainSha.slice(0, 8),
+          message: `build:fast failed; main rolled back to ${prevMainSha.slice(0, 8)}: ${(res.stderr || res.stdout || '').slice(-400)}`,
+        };
       }
     }
 
     releaseSlotLease({ leaseRootDir, slot });
     const headSha = execFileSync('git', ['-C', mainRoot, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
-    return { ok: true, code: 'MERGED', headSha, rebased };
+    const auditPath = appendOvernightAudit(mainRoot, {
+      slot,
+      branch,
+      headSha,
+      prevMainSha: prevMainSha.slice(0, 8),
+      rebased,
+      filesChanged: blast.filesChanged,
+      linesChanged: blast.linesChanged,
+      tscOk: typeTest.tscOk,
+      vitestOk: typeTest.vitestOk,
+      alphaFitnessBefore: oosResult.alphaFitnessBefore,
+      alphaFitnessAfter: oosResult.alphaFitnessAfter,
+      revertCmd: `git revert --no-edit ${headSha}`,
+    });
+    return { ok: true, code: 'MERGED', headSha, rebased, auditPath };
   } finally {
     releaseLock();
   }

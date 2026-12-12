@@ -336,6 +336,12 @@ test('never-idle evergreen queue surfaces ALPHA-06..08 and cascades through TEST
     assert.equal(m3[0].id, 'EVERGREEN-TYPE-ALPHA-SAMPLE');
 
     fs.writeFileSync(path.join(prDir, 'alpha-sample.ts'), '/** Strictly typed, zero `: any` */\nexport function f(v: number): number { return v; }\n');
+    const m4 = discoverEvergreenMissions(tmpDir);
+    assert.equal(m4.length, 1);
+    assert.equal(m4[0].id, 'EVERGREEN-INVARIANT-ALPHA-SAMPLE');
+
+    // 4. Once invariant test exists, queue drains cleanly to []
+    fs.writeFileSync(path.join(testsDir, 'alpha-sample.invariant.test.ts'), '// invariant covered\n');
     assert.deepEqual(discoverEvergreenMissions(tmpDir), []);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

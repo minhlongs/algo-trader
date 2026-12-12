@@ -321,37 +321,52 @@ function queryActiveBrierAndAmbushes(db, cols, activeSql, nowMs) {
   return { brierScore, restingAmbushes };
 }
 
-function requireDevilReview(db, marketIds, nowMs = Date.now()) {
-  const uniq = [...new Set(Array.from(marketIds || []).filter(Boolean))];
-  if (uniq.length === 0) return null;
+function requireDevilReview(db, targets, nowMs = Date.now()) {
+  const normalized = [];
+  const seenKeys = new Set();
+  for (const item of Array.from(targets || [])) {
+    if (!item) continue;
+    const market = typeof item === 'string' ? item.trim() : String(item.market || item.marketId || '').trim();
+    const side = typeof item === 'string' ? '' : String(item.side || '').trim().toUpperCase();
+    if (!market) continue;
+    const key = `${market}|${side || '*'}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    normalized.push({ market, side: side === 'YES' || side === 'NO' ? side : '' });
+  }
+  if (normalized.length === 0) return null;
   const hasTable = Boolean(
     db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'poly_devil_reviews'").get(),
   );
   if (!hasTable) {
+    const first = normalized[0];
     return {
       blocked: true,
       code: 'P3_DEVIL_REVIEW_REQUIRED',
-      reason: `Run \`poly-ledger devil --market ${uniq[0]} --side <YES|NO>\` within 90m before placing active orders/ambushes.`,
+      reason: `Run \`poly-ledger devil --market ${first.market} --side ${first.side || '<YES|NO>'}\` within 90m before placing active orders/ambushes.`,
     };
   }
   const cutoff = nowMs - 90 * 60 * 1000;
-  const stmt = db.prepare(
-    "SELECT arm, verdict, reason FROM poly_devil_reviews WHERE market_id = ? AND COALESCE(is_probe, 0) = 0 AND created_at >= ? AND verdict != 'ERROR' ORDER BY created_at DESC LIMIT 1",
+  const stmtWithSide = db.prepare(
+    "SELECT arm, side, verdict, reason FROM poly_devil_reviews WHERE market_id = ? AND UPPER(side) = ? AND COALESCE(is_probe, 0) = 0 AND created_at >= ? AND verdict != 'ERROR' ORDER BY created_at DESC LIMIT 1",
   );
-  for (const mkt of uniq) {
-    const row = stmt.get(mkt, cutoff);
+  const stmtAnySide = db.prepare(
+    "SELECT arm, side, verdict, reason FROM poly_devil_reviews WHERE market_id = ? AND COALESCE(is_probe, 0) = 0 AND created_at >= ? AND verdict != 'ERROR' ORDER BY created_at DESC LIMIT 1",
+  );
+  for (const { market: mkt, side } of normalized) {
+    const row = side ? stmtWithSide.get(mkt, side, cutoff) : stmtAnySide.get(mkt, cutoff);
     if (!row) {
       return {
         blocked: true,
         code: 'P3_DEVIL_REVIEW_REQUIRED',
-        reason: `Run \`poly-ledger devil --market ${mkt} --side <YES|NO>\` within 90m before placing active orders/ambushes.`,
+        reason: `Run \`poly-ledger devil --market ${mkt} --side ${side || '<YES|NO>'}\` within 90m before placing active orders/ambushes.`,
       };
     }
-    if (row.arm === 'subagent' && String(row.verdict || '').toUpperCase() === 'KILL') {
+    if (String(row.verdict || '').toUpperCase() === 'KILL') {
       return {
         blocked: true,
         code: 'P3_DEVIL_KILL',
-        reason: `Isolated Devil Advocate returned KILL on ${mkt} (${row.reason || 'risk too high'}). Skip or test with --mode shadow.`,
+        reason: `Devil Advocate (${row.arm || 'gate'}) returned KILL on ${mkt} ${side || row.side || ''} (${row.reason || 'risk too high'}). Skip or test with --mode shadow.`,
       };
     }
   }
@@ -638,12 +653,12 @@ function validateAddSegment(segment, opts, isAmbush = false) {
             };
           }
           if (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1') {
-            const devilErr = requireDevilReview(db, [market], nowMs);
+            const devilErr = requireDevilReview(db, [{ market, side }], nowMs);
             if (devilErr) return devilErr;
           }
         }
       } else if (mode === 'active' && (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1')) {
-        const devilErr = requireDevilReview(db, [market], opts.now ?? Date.now());
+        const devilErr = requireDevilReview(db, [{ market, side }], opts.now ?? Date.now());
         if (devilErr) return devilErr;
       }
     } finally {
@@ -716,6 +731,7 @@ function validateBasketSegment(segment, opts) {
   const maxTradeUsd = opts.maxTradeUsd ?? 50;
   const minTradeUsd = opts.minTradeUsd ?? 10;
   const seenMarkets = new Set();
+  const seenMarketSides = [];
   let totalUsd = 0;
   let weightedEdge = 0;
   let rawBasketQuarterKelly = 0;
@@ -759,6 +775,7 @@ function validateBasketSegment(segment, opts) {
       };
     }
     seenMarkets.add(mkt);
+    seenMarketSides.push({ market: mkt, side });
     totalUsd += sz;
     weightedEdge += sz * legEdge;
     rawBasketQuarterKelly += bankroll * 0.25 * (legEdge / (1 - px));
@@ -905,11 +922,11 @@ function validateBasketSegment(segment, opts) {
           };
         }
         if (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1') {
-          const devilErr = requireDevilReview(db, [...seenMarkets], nowMs);
+          const devilErr = requireDevilReview(db, seenMarketSides, nowMs);
           if (devilErr) return devilErr;
         }
       } else if (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1') {
-        const devilErr = requireDevilReview(db, [...seenMarkets], opts.now ?? Date.now());
+        const devilErr = requireDevilReview(db, seenMarketSides, opts.now ?? Date.now());
         if (devilErr) return devilErr;
       }
     } finally {

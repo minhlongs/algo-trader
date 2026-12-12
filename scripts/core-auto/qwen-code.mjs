@@ -970,7 +970,9 @@ async function cmdUi(cfg, openTerminal = false) {
       handoffText = 'NextTier: Tier 0 (Live Trade Post-Mortem) | FirstStep: Run node scripts/core-opt-metrics.mjs --wave-packet';
     }
 
-    const prompt = `/core-auto\n\n${handoffText}`;
+    const evidenceContract =
+      'Evidence Contract (3-Step): (1) State assumptions & implicit invariants before editing; (2) Capture baseline/repro before editing; (3) Run tsc + affected vitest + Frozen OOS and report concrete verification artifacts.';
+    const prompt = `/core-auto\n\n${handoffText}\n${evidenceContract}`;
     const maxThinkingTokens = String(process.env.QWEN_CODE_MAX_THINKING_TOKENS || '512');
     const autoCompactArg = String(process.env.QWEN_CODE_AUTOCOMPACT_ARG || 'auto');
     const claudeArgs = [

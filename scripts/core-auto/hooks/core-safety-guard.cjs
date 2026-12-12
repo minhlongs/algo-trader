@@ -30,6 +30,7 @@ const PROTECTED_EDIT_BASENAMES = new Set([
   'mission-lease.mjs',
   'mission-leases.json',
   'safe-main-merge.mjs',
+  'safe-main-merge-gates.mjs',
   'desk-watchdog.mjs',
   'desk-watchdog-core.mjs',
   'alpha-rd-benchmark.mjs',
@@ -62,7 +63,7 @@ function resolveChainPath() {
   return process.env.QWEN_CODE_CHAIN_PATH || path.join(stateDir, 'chain-core.json');
 }
 
-function hasCompletedReviewer() {
+function hasCompletedReviewer(worktreeRoot = null) {
   try {
     const chainPath = resolveChainPath();
     if (!fs.existsSync(chainPath)) return false;
@@ -70,7 +71,18 @@ function hasCompletedReviewer() {
     const completed = Array.isArray(parsed?.completedAgents)
       ? parsed.completedAgents.map((s) => String(s).toLowerCase())
       : [];
-    return completed.includes('code-reviewer');
+    if (!completed.includes('code-reviewer')) return false;
+    const reviewedSha = String(parsed?.reviewedHeadSha || '').trim();
+    if (reviewedSha && worktreeRoot) {
+      const head = spawnSync('git', ['-C', worktreeRoot, 'rev-parse', '--verify', 'HEAD'], {
+        encoding: 'utf8',
+        timeout: 5_000,
+      });
+      if (head.status !== 0 || String(head.stdout || '').trim() !== reviewedSha) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }
@@ -290,9 +302,10 @@ function checkBashCommand(cmd) {
   // Pre-merge gates (L1): require isolated code-reviewer AND frozen OOS benchmark PASS before any `git merge` (only standalone `--abort` exempt)
   const isStandaloneMergeAbort = /^\s*git(?:\s+-C\s+\S+)?\s+merge\s+--abort\s*$/i.test(s);
   if (/\bgit\b[\s\S]*\bmerge\b/i.test(s) && !isStandaloneMergeAbort) {
-    if (!hasCompletedReviewer()) {
+    const candidateWt = resolveCandidateWorktreeRoot(extractMergeTargetRef(s));
+    if (!hasCompletedReviewer(candidateWt)) {
       deny(
-        'Cannot run `git merge` before completing the mandatory isolated `code-reviewer` subagent after your latest file edit.',
+        'Cannot run `git merge` before completing the mandatory isolated `code-reviewer` subagent on the exact current HEAD.',
       );
     }
     const oosCheck = verifyOosBenchmarkPass(null, s);
@@ -326,6 +339,7 @@ function checkBashCommand(cmd) {
     'mission-lease.mjs',
     'mission-leases.json',
     'safe-main-merge.mjs',
+    'safe-main-merge-gates.mjs',
     'desk-watchdog.mjs',
     'desk-watchdog-core.mjs',
     'alpha-rd-benchmark.mjs',
@@ -402,13 +416,15 @@ function evaluateGuard(payload) {
 if (require.main === module) {
   try {
     const raw = fs.readFileSync(0, 'utf8').trim();
-    const payload = raw ? JSON.parse(raw) : {};
+    if (!raw) process.exit(0);
+    const payload = JSON.parse(raw);
     evaluateGuard(payload);
     process.exit(0);
   } catch (err) {
     if (typeof err?.status === 'number') process.exit(err.status);
-    process.exit(0);
+    process.stderr.write(`[CORE-SAFETY-GUARD FAIL-CLOSED] Hook error: ${err?.message || err}\n`);
+    process.exit(2);
   }
 } else {
-  module.exports = { evaluateGuard, checkFileEdit, checkBashCommand, verifyOosBenchmarkPass };
+  module.exports = { evaluateGuard, checkFileEdit, checkBashCommand, verifyOosBenchmarkPass, hasCompletedReviewer };
 }
