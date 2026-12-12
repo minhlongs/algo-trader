@@ -100,6 +100,7 @@ export function checkBlastRadius(worktreePath, baseBranch = 'main', opts = {}) {
     changedFiles.push(filePath);
     if (Number.isFinite(Number(addRaw))) linesChanged += Number(addRaw);
     if (Number.isFinite(Number(delRaw))) linesChanged += Number(delRaw);
+    if (filePath === '.poteto.json' && policy.allowPolicyEdit !== true) disallowed.push(filePath);
     if (allowPrefixes && !allowPrefixes.some((p) => filePath.startsWith(p))) disallowed.push(filePath);
   }
   if (disallowed.length > 0) return { ok: false, code: 'BLAST_PATH_DENIED', message: `Paths outside trusted allowPrefixes: ${disallowed.slice(0, 5).join(', ')}`, filesChanged: changedFiles.length, linesChanged };

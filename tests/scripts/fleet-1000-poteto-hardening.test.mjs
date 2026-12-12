@@ -93,6 +93,15 @@ test('P0 #4 + P1: poly-risk-guard & core-safety-guard fail closed on malformed J
     const sym = evaluateToolCall({ tool_name: 'Write', tool_input: { file_path: linkPath } });
     assert.equal(sym.blocked, true);
     assert.equal(sym.code, 'P1_READONLY_DESK');
+
+    // Bash redirect & tee through /tmp/poly-* symlink MUST also be blocked
+    const symRedir = evaluateToolCall({ tool_name: 'Bash', tool_input: { command: `echo pwn > ${linkPath}` } });
+    assert.equal(symRedir.blocked, true);
+    assert.equal(symRedir.code, 'P1_FS_WRITE');
+
+    const symTee = evaluateToolCall({ tool_name: 'Bash', tool_input: { command: `echo pwn | tee ${linkPath}` } });
+    assert.equal(symTee.blocked, true);
+    assert.equal(symTee.code, 'P1_FS_WRITE');
   } finally {
     fs.rmSync(linkPath, { force: true });
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -139,6 +148,8 @@ test('P0 #5 + P0 #6 + P0 #7: missing node_modules fails closed, SQLite LOWER(sta
       }
       assert.equal(evaluatePreTool({ tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: tmpDir, session_id: 'ro1' }).blocked, true);
       assert.equal(isForcePushCommand('git -C . push origin +main'), true);
+      assert.equal(isForcePushCommand('git push -uf origin main'), true);
+      assert.equal(isForcePushCommand('git push origin "+main"'), true);
       assert.equal(isForcePushCommand('git push --force-with-lease origin feat'), false);
     } finally {
       if (prevState === undefined) delete process.env.POTETO_STATE_DIR;
