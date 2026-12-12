@@ -25,6 +25,9 @@ export interface MultiAssetShadowEntry {
   readonly notionalPaperUsd: number;
   readonly regimeState: string;
   readonly metricSummary: string;
+  readonly entryNetAnnualYield?: number;
+  readonly entryPairRatio?: number;
+  readonly entryZScore?: number;
 }
 
 export interface MultiAssetShadowRecordResult {
@@ -48,7 +51,7 @@ export interface MultiAssetCockpitSummary {
 const DEFAULT_COOLDOWN_MS = 60 * 60 * 1000;
 const SNAPSHOT_STALE_MS = 60 * 60 * 1000;
 
-function readRecentLedgerEntries(ledgerPath: string): MultiAssetShadowEntry[] {
+export function readShadowLedgerEntries(ledgerPath: string): MultiAssetShadowEntry[] {
   try {
     if (!fs.existsSync(ledgerPath)) return [];
     const raw = fs.readFileSync(ledgerPath, 'utf8');
@@ -81,7 +84,7 @@ export function recordMultiAssetShadowSignals(
   }
   const nowMs = opts?.nowMs ?? Date.now();
   const cooldownMs = Math.max(0, opts?.cooldownMs ?? DEFAULT_COOLDOWN_MS);
-  const existing = readRecentLedgerEntries(ledgerPath);
+  const existing = readShadowLedgerEntries(ledgerPath);
   const candidates: MultiAssetShadowEntry[] = [];
 
   const fundingBudget = scan.allocation.sleeves.find((s) => s.sleeve === 'CEX_PERP_FUNDING');
@@ -106,6 +109,7 @@ export function recordMultiAssetShadowSignals(
       notionalPaperUsd: fundingBudget.maxPaperStakeUsd,
       regimeState: scan.regime.state,
       metricSummary: `netAPR=${aprText}`,
+      entryNetAnnualYield: Number.isFinite(scan.fundingBasis.netAnnualYield) ? scan.fundingBasis.netAnnualYield : undefined,
     });
   }
 
@@ -128,6 +132,8 @@ export function recordMultiAssetShadowSignals(
       notionalPaperUsd: pairBudget.maxPaperStakeUsd,
       regimeState: scan.regime.state,
       metricSummary: `z=${scan.statArbPair.zScore} beta=${scan.statArbPair.beta}`,
+      entryPairRatio: scan.latestPairRatio,
+      entryZScore: Number.isFinite(scan.statArbPair.zScore) ? scan.statArbPair.zScore : undefined,
     });
   }
 
@@ -171,7 +177,7 @@ export function readMultiAssetCockpitSummary(dataDir: string, nowMs = Date.now()
     const aprStr = Number.isFinite(aprVal) ? `${(aprVal * 100).toFixed(1)}% APR` : 'n/a';
     const zVal = sa ? Number(sa.zScore) : Number.NaN;
     const ledgerPath = path.join(dataDir, 'multi-asset-shadow-ledger.jsonl');
-    const shadowTradeCount = readRecentLedgerEntries(ledgerPath).length;
+    const shadowTradeCount = readShadowLedgerEntries(ledgerPath).length;
     return {
       available: true,
       stale,
