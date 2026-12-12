@@ -563,7 +563,7 @@ export function materializeAgentKitHome(cfg, endpoint) {
       POLY_HANDOFF_PATH: cfg.polyHandoffPath,
       CORE_HANDOFF_PATH: cfg.coreHandoffPath,
       CLAUDE_CODE_DISABLE_THINKING: '0',
-      CLAUDE_CODE_MAX_THINKING_TOKENS: '1024',
+      CLAUDE_CODE_MAX_THINKING_TOKENS: String(process.env.QWEN_CODE_MAX_THINKING_TOKENS || '512'),
       CLAUDE_CODE_SUBAGENT_EFFORT: 'low',
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '0',
@@ -579,7 +579,7 @@ export function materializeAgentKitHome(cfg, endpoint) {
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '12288',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: endpoint.maxContextTokens,
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || '65536'),
       CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '1000',
       CLAUDE_CODE_MODEL_CAPABILITIES:
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
@@ -921,6 +921,8 @@ async function cmdUi(cfg, openTerminal = false) {
     }
 
     const prompt = `/core-auto\n\n${handoffText}`;
+    const maxThinkingTokens = String(process.env.QWEN_CODE_MAX_THINKING_TOKENS || '512');
+    const autoCompactArg = String(process.env.QWEN_CODE_AUTOCOMPACT_ARG || '64k');
     const claudeArgs = [
       '--dangerously-skip-permissions',
       '--settings',
@@ -933,7 +935,7 @@ async function cmdUi(cfg, openTerminal = false) {
       '--effort',
       'low',
       '--autocompact',
-      '100k',
+      autoCompactArg,
       prompt,
     ];
 
@@ -953,7 +955,7 @@ async function cmdUi(cfg, openTerminal = false) {
       PAPER_TRADES_DB: cfg.paperDbPath,
       POLY_HANDOFF_PATH: cfg.polyHandoffPath,
       CORE_HANDOFF_PATH: cfg.coreHandoffPath,
-      CLAUDE_CODE_MAX_THINKING_TOKENS: '1024',
+      CLAUDE_CODE_MAX_THINKING_TOKENS: maxThinkingTokens,
       CLAUDE_CODE_SUBAGENT_EFFORT: 'low',
       CLAUDE_CODE_MODEL_CAPABILITIES:
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
