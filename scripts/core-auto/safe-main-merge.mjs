@@ -63,7 +63,13 @@ export function acquireMainMergeLock(lockDir, slot, waitMs = LOCK_WAIT_MS) {
         }
         const stale = Date.now() - st.mtimeMs > LOCK_STALE_MS || (ownerPid > 0 && !isPidAlive(ownerPid));
         if (stale) {
-          fs.rmSync(lockDir, { recursive: true, force: true });
+          const staleTrash = `${lockDir}.stale.${process.pid}.${Date.now()}`;
+          try {
+            fs.renameSync(lockDir, staleTrash);
+            fs.rmSync(staleTrash, { recursive: true, force: true });
+          } catch {
+            // Another waiter already moved/reclaimed the stale lock
+          }
           continue;
         }
       } catch {
@@ -149,6 +155,11 @@ export function runSafeMainMerge({
       if (!done.includes('code-reviewer')) {
         return { ok: false, code: 'MISSING_REVIEWER', message: `Slot ${slot} has not completed code-reviewer.` };
       }
+    }
+
+    const mainBranch = runGit(mainRoot, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
+    if (mainBranch !== 'main') {
+      return { ok: false, code: 'MAIN_WRONG_BRANCH', message: `Main repo ${mainRoot} is on "${mainBranch}", expected "main".` };
     }
 
     const mainDirty = runGit(mainRoot, ['status', '--porcelain', '--untracked-files=no']).stdout.trim();
