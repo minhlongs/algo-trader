@@ -960,10 +960,17 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
 
   ledgerCmd
     .command('multi-asset-scan')
-    .description('Run 4-sleeve Multi-Asset QuantLib scan (Polymarket + Perp Funding + Stat-Arb + Vol-DCA, 100% Paper)')
+    .description('Run 4-sleeve Multi-Asset QuantLib scan from a snapshot JSON (--input <path>) or explicit --demo fixture (100% Paper)')
+    .option('--input <path>', 'Path to real read-only market snapshot JSON (recentMarketReturns, fundingQuotes, pairLabel, pairSeries)')
+    .option('--demo', 'Explicitly run with labeled synthetic DEMO_FIXTURE inputs (never used silently)')
     .option('--json', 'Output structured JSON instead of compact qwen-poly packet')
     .option('--equity <usd>', 'Paper equity base in USD (default: 1000)', '1000')
-    .action(async (opts: { json?: boolean; equity?: string }) => {
+    .action(async (opts: { input?: string; demo?: boolean; json?: boolean; equity?: string }) => {
+      if (!opts.input && !opts.demo) {
+        process.stderr.write('Error: provide --input <snapshot.json> for real market data or --demo for labeled fixture preview.\n');
+        process.exitCode = 2;
+        return;
+      }
       const dbPath = getPaperDbPath();
       let dailyRealizedPnlUsd = 0;
       let postureMode = 'CHINH_CHIEN';
@@ -985,22 +992,40 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           store.close();
         }
       }
+      const snapshot = opts.input
+        ? (JSON.parse(fs.readFileSync(path.resolve(opts.input), 'utf8')) as {
+            recentMarketReturns?: number[];
+            fundingQuotes?: Array<{ venueId: string; symbol: string; fundingRate: number; fundingIntervalHours: number; markPrice: number; takerFeeRate: number }>;
+            pairLabel?: string;
+            pairSeries?: Array<{ priceY: number; priceX: number }>;
+            polymarketMidPrice?: number;
+            polymarketInventory?: number;
+          })
+        : {
+            recentMarketReturns: [0.004, -0.003, 0.006, 0.002, -0.001, 0.005],
+            fundingQuotes: [
+              { venueId: 'hyperliquid', symbol: 'BTC-PERP', fundingRate: 0.00018, fundingIntervalHours: 1, markPrice: 92000, takerFeeRate: 0.00035 },
+              { venueId: 'binance', symbol: 'BTC-PERP', fundingRate: 0.0001, fundingIntervalHours: 8, markPrice: 92005, takerFeeRate: 0.0004 },
+            ],
+            pairLabel: 'ETH/BTC',
+            pairSeries: [
+              { priceY: 3200, priceX: 92000 }, { priceY: 3210, priceX: 92100 }, { priceY: 3195, priceX: 92050 },
+              { priceY: 3205, priceX: 92200 }, { priceY: 3215, priceX: 92150 }, { priceY: 3260, priceX: 92100 },
+            ],
+            polymarketMidPrice: 0.54,
+            polymarketInventory: 0,
+          };
       const res = await runMultiAssetSleeveScan({
+        dataMode: opts.input ? 'INPUT_SNAPSHOT' : 'DEMO_FIXTURE',
         totalPaperEquityUsd: Math.max(100, Number(opts.equity) || 1000),
         dailyRealizedPnlUsd,
         postureMode,
-        recentMarketReturns: [0.004, -0.003, 0.006, 0.002, -0.001, 0.005],
-        fundingQuotes: [
-          { venueId: 'hyperliquid', symbol: 'BTC-PERP', fundingRate: 0.00018, fundingIntervalHours: 1, markPrice: 92000, takerFeeRate: 0.00035 },
-          { venueId: 'binance', symbol: 'BTC-PERP', fundingRate: 0.0001, fundingIntervalHours: 8, markPrice: 92005, takerFeeRate: 0.0004 },
-        ],
-        pairLabel: 'ETH/BTC',
-        pairSeries: [
-          { priceY: 3200, priceX: 92000 }, { priceY: 3210, priceX: 92100 }, { priceY: 3195, priceX: 92050 },
-          { priceY: 3205, priceX: 92200 }, { priceY: 3215, priceX: 92150 }, { priceY: 3260, priceX: 92100 },
-        ],
-        polymarketMidPrice: 0.54,
-        polymarketInventory: 0,
+        recentMarketReturns: snapshot.recentMarketReturns ?? [],
+        fundingQuotes: snapshot.fundingQuotes ?? [],
+        pairLabel: snapshot.pairLabel ?? 'ETH/BTC',
+        pairSeries: snapshot.pairSeries ?? [],
+        polymarketMidPrice: snapshot.polymarketMidPrice,
+        polymarketInventory: snapshot.polymarketInventory ?? 0,
       });
       process.stdout.write(`${opts.json ? JSON.stringify(res, null, 2) : formatCompactMultiAssetPacket(res)}\n`);
     });

@@ -22,6 +22,7 @@ import {
 } from './multi-asset-hrp-allocator';
 
 export interface MultiAssetScanInput {
+  readonly dataMode?: 'INPUT_SNAPSHOT' | 'DEMO_FIXTURE';
   readonly totalPaperEquityUsd: number;
   readonly dailyRealizedPnlUsd: number;
   readonly postureMode: string;
@@ -36,6 +37,7 @@ export interface MultiAssetScanInput {
 export interface MultiAssetScanResult {
   readonly timestampIso: string;
   readonly liveTradingEnabled: false;
+  readonly dataMode: 'INPUT_SNAPSHOT' | 'DEMO_FIXTURE';
   readonly regime: RegimeFilterVerdict;
   readonly allocation: MultiAssetAllocationPlan;
   readonly fundingBasis: FundingBasisVerdict | null;
@@ -71,6 +73,7 @@ export async function runMultiAssetSleeveScan(input: MultiAssetScanInput): Promi
   return {
     timestampIso: new Date().toISOString(),
     liveTradingEnabled: false,
+    dataMode: input.dataMode ?? 'INPUT_SNAPSHOT',
     regime,
     allocation,
     fundingBasis,
@@ -92,7 +95,7 @@ export function formatCompactMultiAssetPacket(res: MultiAssetScanResult): string
     .map((s) => `${s.sleeve.split('_')[1]}=${s.mode}($${s.maxPaperStakeUsd})`)
     .join(' | ');
   return [
-    `MULTI-ASSET 4-SLEEVE SCAN (100% PAPER | ${res.regime.source})`,
+    `MULTI-ASSET 4-SLEEVE SCAN (100% PAPER | ${res.dataMode} | ${res.regime.source})`,
     `Regime=${res.regime.state} (pCrisis=${res.regime.crisisProb}) | Posture=${res.allocation.postureMode} | Actionable=${res.actionableCount}`,
     mLine,
     fLine,

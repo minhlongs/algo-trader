@@ -1,12 +1,13 @@
 /**
- * tradebot-quantlib-adapter.ts — Zero-Coupling Typed Bridge to `/Users/macbook/trade-bot` QuantLib (< 180 LOC).
+ * tradebot-quantlib-adapter.ts — Zero-Coupling Typed Bridge to `trade-bot` QuantLib (< 200 LOC).
  *
  * Loads Apache-2.0 pure zero-I/O engines from `@cashclaw/quantlib` when available on disk,
  * with exact deterministic fallback math so standalone CI builds stay 100% self-contained.
- * Strictly paper-mode / read-only ($0 real capital, zero : any).
+ * Strictly paper-mode / read-only ($0 real capital, zero unsafe any).
  */
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -62,9 +63,7 @@ interface TradeBotQuantLibModule {
     } | null;
   };
   KalmanCointegrationEngine?: new () => {
-    update(obs: { priceY: number; priceX: number }): {
-      beta: number; error: number; halfLifeBars: number;
-    };
+    update(obs: { priceY: number; priceX: number }): { beta: number; error: number; halfLifeBars: number };
   };
   AvellanedaStoikovEngine?: new () => {
     calculateQuote(mid: number, inv: number, p: { gamma: number; sigma: number; timeRemaining: number; kappa: number }): {
@@ -78,18 +77,17 @@ interface TradeBotQuantLibModule {
 }
 
 let cachedMod: TradeBotQuantLibModule | null | undefined;
+const finite = (v: number, fb: number): number => (Number.isFinite(v) ? v : fb);
 
 export async function loadTradeBotQuantLib(): Promise<TradeBotQuantLibModule | null> {
   if (cachedMod !== undefined) return cachedMod;
-  const candidate = process.env.TRADE_BOT_QUANTLIB_PATH || '/Users/macbook/trade-bot/src/tree/quantlib/public-sdk.ts';
-  if (!fs.existsSync(candidate)) {
-    cachedMod = null;
-    return null;
-  }
+  const candidate =
+    process.env.TRADE_BOT_QUANTLIB_PATH ||
+    path.join(os.homedir(), 'trade-bot', 'src', 'tree', 'quantlib', 'public-sdk.ts');
+  if (!fs.existsSync(candidate)) { cachedMod = null; return null; }
   try {
-    const mod = (await import(pathToFileURL(path.resolve(candidate)).href)) as TradeBotQuantLibModule;
-    cachedMod = mod;
-    return mod;
+    cachedMod = (await import(pathToFileURL(path.resolve(candidate)).href)) as TradeBotQuantLibModule;
+    return cachedMod;
   } catch {
     cachedMod = null;
     return null;
@@ -100,29 +98,34 @@ export async function evaluateFundingBasisSleeve(
   quotes: readonly VenueFundingQuoteInput[],
   minHurdleRateAnnual = 0.08,
 ): Promise<FundingBasisVerdict | null> {
-  if (quotes.length < 2) return null;
+  const valid = quotes.filter((q) => Number.isFinite(q.fundingIntervalHours) && q.fundingIntervalHours > 0 && Number.isFinite(q.fundingRate));
+  if (valid.length < 2) return null;
   const mod = await loadTradeBotQuantLib();
   if (mod?.FundingBasisEngine) {
-    const opp = new mod.FundingBasisEngine({ minHurdleRateAnnual }).findBestOpportunity(quotes, 30);
-    if (!opp) return null;
-    return { source: 'trade-bot-quantlib', symbol: opp.symbol, shortVenueId: opp.shortVenueId, longVenueId: opp.longVenueId, netAnnualYield: opp.netAnnualYield, status: opp.status };
+    try {
+      const opp = new mod.FundingBasisEngine({ minHurdleRateAnnual }).findBestOpportunity(valid, 30);
+      if (opp) return { source: 'trade-bot-quantlib', symbol: opp.symbol, shortVenueId: opp.shortVenueId, longVenueId: opp.longVenueId, netAnnualYield: opp.netAnnualYield, status: opp.status };
+    } catch { /* fall through to deterministic local fallback */ }
   }
-  const sorted = [...quotes].sort(
-    (a, b) => b.fundingRate * (24 / b.fundingIntervalHours) - a.fundingRate * (24 / a.fundingIntervalHours),
-  );
-  const shortLeg = sorted[0]!;
-  const longLeg = sorted[sorted.length - 1]!;
-  const gross = (shortLeg.fundingRate * (24 / shortLeg.fundingIntervalHours) - longLeg.fundingRate * (24 / longLeg.fundingIntervalHours)) * 365;
-  const feeDrag = (shortLeg.takerFeeRate + longLeg.takerFeeRate) * 2 * (365 / 30);
-  const netAnnualYield = Number((gross - feeDrag - 0.02).toFixed(4));
-  return {
-    source: 'local-fallback',
-    symbol: shortLeg.symbol,
-    shortVenueId: shortLeg.venueId,
-    longVenueId: longLeg.venueId,
-    netAnnualYield,
-    status: netAnnualYield >= minHurdleRateAnnual ? 'EXECUTE' : 'HOLD',
-  };
+  const bySymbol = new Map<string, VenueFundingQuoteInput[]>();
+  for (const q of valid) {
+    const arr = bySymbol.get(q.symbol) || [];
+    arr.push(q);
+    bySymbol.set(q.symbol, arr);
+  }
+  let best: FundingBasisVerdict | null = null;
+  for (const [symbol, group] of bySymbol) {
+    if (group.length < 2) continue;
+    const sorted = [...group].sort((a, b) => b.fundingRate * (24 / b.fundingIntervalHours) - a.fundingRate * (24 / a.fundingIntervalHours));
+    const shortLeg = sorted[0]!;
+    const longLeg = sorted[sorted.length - 1]!;
+    const gross = (shortLeg.fundingRate * (24 / shortLeg.fundingIntervalHours) - longLeg.fundingRate * (24 / longLeg.fundingIntervalHours)) * 365;
+    const feeDrag = (shortLeg.takerFeeRate + longLeg.takerFeeRate) * 2 * (365 / 30);
+    const netAnnualYield = Number((gross - feeDrag - 0.02).toFixed(4));
+    const cand: FundingBasisVerdict = { source: 'local-fallback', symbol, shortVenueId: shortLeg.venueId, longVenueId: longLeg.venueId, netAnnualYield, status: netAnnualYield >= minHurdleRateAnnual ? 'EXECUTE' : 'HOLD' };
+    if (!best || cand.netAnnualYield > best.netAnnualYield) best = cand;
+  }
+  return best;
 }
 
 export async function evaluateKalmanPairSleeve(
@@ -133,20 +136,25 @@ export async function evaluateKalmanPairSleeve(
     return { source: 'local-fallback', pair, beta: 1, spreadError: 0, zScore: 0, halfLifeBars: 0, signal: 'NEUTRAL' };
   }
   const mod = await loadTradeBotQuantLib();
-  const errors: number[] = [];
+  let errors: number[] = [];
   let beta = 1;
   let halfLifeBars = 12;
   let source: 'trade-bot-quantlib' | 'local-fallback' = 'local-fallback';
   if (mod?.KalmanCointegrationEngine) {
-    source = 'trade-bot-quantlib';
-    const engine = new mod.KalmanCointegrationEngine();
-    for (const obs of series) {
-      const st = engine.update(obs);
-      beta = st.beta;
-      halfLifeBars = st.halfLifeBars;
-      errors.push(st.error);
-    }
-  } else {
+    try {
+      const engine = new mod.KalmanCointegrationEngine();
+      const tmpErrors: number[] = [];
+      for (const obs of series) {
+        const st = engine.update(obs);
+        beta = st.beta;
+        halfLifeBars = st.halfLifeBars;
+        tmpErrors.push(st.error);
+      }
+      errors = tmpErrors;
+      source = 'trade-bot-quantlib';
+    } catch { /* fallback below */ }
+  }
+  if (errors.length === 0) {
     const first = series[0]!;
     beta = first.priceX > 0 ? first.priceY / first.priceX : 1;
     for (const obs of series) errors.push(obs.priceY - beta * obs.priceX);
@@ -160,22 +168,22 @@ export async function evaluateKalmanPairSleeve(
   return { source, pair, beta: Number(beta.toFixed(4)), spreadError: Number(latest.toFixed(6)), zScore, halfLifeBars: Number(halfLifeBars.toFixed(1)), signal };
 }
 
-export async function evaluateAvellanedaMakerQuote(
-  midPrice: number,
-  inventory: number,
-  sigma = 0.04,
-): Promise<AvellanedaQuoteVerdict> {
+export async function evaluateAvellanedaMakerQuote(midPrice: number, inventory: number, sigma = 0.04): Promise<AvellanedaQuoteVerdict> {
+  const safeMid = Math.max(0.02, Math.min(0.98, finite(midPrice, 0.5)));
+  const safeInv = finite(inventory, 0);
+  const safeSigma = Math.max(0.001, finite(sigma, 0.04));
+  const params = { gamma: 0.15, sigma: safeSigma, timeRemaining: 1.0, kappa: 40 };
   const mod = await loadTradeBotQuantLib();
-  // Binary prediction contract [0.01, 0.99]: high order-book intensity kappa=40 keeps optimal spread tight (100-500bps)
-  const params = { gamma: 0.15, sigma, timeRemaining: 1.0, kappa: 40 };
   if (mod?.AvellanedaStoikovEngine) {
-    const q = new mod.AvellanedaStoikovEngine().calculateQuote(midPrice, inventory, params);
-    const bidPrice = Number(Math.max(0.01, Math.min(0.98, q.bidPrice)).toFixed(4));
-    const askPrice = Number(Math.max(bidPrice + 0.005, Math.min(0.99, q.askPrice)).toFixed(4));
-    const reservationPrice = Number(Math.max(0.01, Math.min(0.99, q.reservationPrice)).toFixed(4));
-    return { source: 'trade-bot-quantlib', reservationPrice, bidPrice, askPrice, optimalSpread: Number((askPrice - bidPrice).toFixed(4)) };
+    try {
+      const q = new mod.AvellanedaStoikovEngine().calculateQuote(safeMid, safeInv, params);
+      const bidPrice = Number(Math.max(0.01, Math.min(0.98, finite(q.bidPrice, safeMid - 0.02))).toFixed(4));
+      const askPrice = Number(Math.max(bidPrice + 0.005, Math.min(0.99, finite(q.askPrice, safeMid + 0.02))).toFixed(4));
+      const reservationPrice = Number(Math.max(0.01, Math.min(0.99, finite(q.reservationPrice, safeMid))).toFixed(4));
+      return { source: 'trade-bot-quantlib', reservationPrice, bidPrice, askPrice, optimalSpread: Number((askPrice - bidPrice).toFixed(4)) };
+    } catch { /* fallback below */ }
   }
-  const reservationPrice = Math.max(0.01, Math.min(0.99, midPrice - inventory * params.gamma * sigma * sigma));
+  const reservationPrice = Math.max(0.01, Math.min(0.99, safeMid - safeInv * params.gamma * safeSigma * safeSigma));
   const half = Math.max(0.005, (1 / params.gamma) * Math.log(1 + params.gamma / params.kappa));
   const bidPrice = Number(Math.max(0.01, Math.min(0.98, reservationPrice - half)).toFixed(4));
   const askPrice = Number(Math.max(bidPrice + 0.005, Math.min(0.99, reservationPrice + half)).toFixed(4));
@@ -183,13 +191,13 @@ export async function evaluateAvellanedaMakerQuote(
 }
 
 export async function evaluateHamiltonRegime(returns: readonly number[]): Promise<RegimeFilterVerdict> {
-  if (returns.length < 3) {
-    return { source: 'local-fallback', state: 'LOW_VOL_BULL', crisisProb: 0.1, sizingMultiplier: 1.0 };
-  }
+  if (returns.length < 3) return { source: 'local-fallback', state: 'LOW_VOL_BULL', crisisProb: 0.1, sizingMultiplier: 1.0 };
   const mod = await loadTradeBotQuantLib();
   if (mod?.runHamiltonMarkovFilter) {
-    const r = mod.runHamiltonMarkovFilter({ returns, p11: 0.94, p22: 0.88, mu1: 0.001, sigma1: 0.012, mu2: -0.004, sigma2: 0.045 });
-    return { source: 'trade-bot-quantlib', state: r.latestState, crisisProb: Number(r.latestCrisisProb.toFixed(3)), sizingMultiplier: Number(r.latestSizingMultiplier.toFixed(3)) };
+    try {
+      const r = mod.runHamiltonMarkovFilter({ returns, p11: 0.94, p22: 0.88, mu1: 0.001, sigma1: 0.012, mu2: -0.004, sigma2: 0.045 });
+      return { source: 'trade-bot-quantlib', state: r.latestState, crisisProb: Number(r.latestCrisisProb.toFixed(3)), sizingMultiplier: Number(r.latestSizingMultiplier.toFixed(3)) };
+    } catch { /* fallback below */ }
   }
   const recentVol = Math.sqrt(returns.slice(-5).reduce((a, r) => a + r * r, 0) / Math.min(5, returns.length));
   const crisis = recentVol > 0.03;
