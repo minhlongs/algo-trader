@@ -626,7 +626,7 @@ export function materializeAgentKitHome(cfg, endpoint) {
       SessionStart: [{ hooks: [{ type: 'command', command: cmdChain }] }],
       PostToolUse: [
         {
-          matcher: 'Skill|TodoWrite|TaskCreate|TaskUpdate|Agent|Task|Edit|Write|MultiEdit|NotebookEdit',
+          matcher: 'Skill|TodoWrite|TaskCreate|TaskUpdate|Agent|Task|Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell',
           hooks: [{ type: 'command', command: cmdChain }],
         },
       ],

@@ -22,7 +22,48 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+
+let _cachedDatabaseSync = null;
+function getDatabaseSync() {
+  if (_cachedDatabaseSync) return _cachedDatabaseSync;
+  const mod = require('node:sqlite');
+  if (!mod || typeof mod.DatabaseSync !== 'function') {
+    throw new Error('node:sqlite DatabaseSync unavailable (requires Node >= 22.5)');
+  }
+  _cachedDatabaseSync = mod.DatabaseSync;
+  return _cachedDatabaseSync;
+}
+
+function resolveRealPathSafe(targetPath) {
+  let cur = path.resolve(targetPath);
+  const tail = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(targetPath);
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+const GIT_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+function extractGitSubcommand(cmdTokens) {
+  for (let i = 1; i < cmdTokens.length; i += 1) {
+    const t = cmdTokens[i];
+    if (!t) continue;
+    if (GIT_VALUE_FLAGS.has(t)) {
+      i += 1;
+      continue;
+    }
+    if (t.startsWith('-')) continue;
+    return t;
+  }
+  return '';
+}
 
 function resolveDefaultDbPath() {
   if (process.env.PAPER_TRADES_DB) return path.resolve(process.env.PAPER_TRADES_DB);
@@ -484,6 +525,7 @@ function validateAddSegment(segment, opts, isAmbush = false) {
   let banditMult = 1.0;
   const dbPath = opts.dbPath || resolveDefaultDbPath();
   if (fs.existsSync(dbPath)) {
+    const DatabaseSync = getDatabaseSync();
     const db = new DatabaseSync(dbPath);
     try {
       db.exec('PRAGMA busy_timeout = 3000;');
@@ -800,6 +842,7 @@ function validateBasketSegment(segment, opts) {
   let banditMult = 1.0;
   const dbPath = opts.dbPath || resolveDefaultDbPath();
   if (fs.existsSync(dbPath)) {
+    const DatabaseSync = getDatabaseSync();
     const db = new DatabaseSync(dbPath);
     try {
       db.exec('PRAGMA busy_timeout = 3000;');
@@ -968,7 +1011,7 @@ function evaluateToolCall(hookData, opts = {}) {
 
   if (WRITE_TOOLS.has(toolName)) {
     const rawFilePath = String(hookData.tool_input?.file_path || hookData.toolInput?.file_path || '').trim();
-    const resolvedFilePath = rawFilePath ? path.resolve(rawFilePath) : '';
+    const resolvedFilePath = rawFilePath ? resolveRealPathSafe(rawFilePath) : '';
     if (
       resolvedFilePath.startsWith('/tmp/poly-') ||
       resolvedFilePath.startsWith('/private/tmp/poly-')
@@ -1015,7 +1058,7 @@ function evaluateToolCall(hookData, opts = {}) {
     const cmdTokens = unwrapCommandTokens(tokenizeShellArgs(seg));
     if (cmdTokens.length === 0) continue;
     const bin = path.basename(cmdTokens[0]);
-    const sub = cmdTokens[1] || '';
+    const sub = bin === 'git' ? extractGitSubcommand(cmdTokens) : cmdTokens[1] || '';
 
     if (bin === 'git' && GIT_MUTATION_SUBS.has(sub)) {
       return {
@@ -1133,8 +1176,9 @@ if (require.main === module) {
       if (!raw.trim()) process.exit(0);
       try {
         hookData = JSON.parse(raw);
-      } catch {
-        process.exit(0);
+      } catch (parseErr) {
+        console.error(`\n[PolyKit Risk Guard — P0_FAIL_CLOSED] BLOCKED: Malformed hook JSON payload (${parseErr?.message || 'parse error'}).\n`);
+        process.exit(2);
       }
       const res = evaluateToolCall(hookData);
       if (res.blocked) {

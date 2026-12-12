@@ -6,7 +6,24 @@ export const LIVE_SIGNAL_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 export const CALIBRATION_MIN_STATISTICAL_N = 30;
 const LEGACY_STRATEGIES = new Set(['qwen4-cli-desk', 'legacy', 'endgame-v2', 'qwen-calibration-v1']);
 const MAX_LEDGER_LINES = 5000;
+const MAX_TAIL_BYTES = 256 * 1024;
 const SAFE_SLEEVE_RE = /^[a-zA-Z0-9._-]{1,48}$/;
+
+function readTailLines(filePath, maxBytes = MAX_TAIL_BYTES) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, maxBytes);
+    const buf = Buffer.allocUnsafe(len);
+    fs.readSync(fd, buf, 0, len, Math.max(0, size - len));
+    const text = buf.toString('utf8');
+    const lines = text.split('\n');
+    if (size > len && lines.length > 1) lines.shift();
+    return lines.filter(Boolean);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 export function readModernProfitProofSummary(dbPath) {
   if (!dbPath || !fs.existsSync(dbPath)) return null;
@@ -17,7 +34,7 @@ export function readModernProfitProofSummary(dbPath) {
       .prepare(
         `SELECT strategy, source, entry_price, pnl, clv_bps, exit_reason, est_prob
          FROM paper_trades_v3
-         WHERE status != 'OPEN' AND (mode IS NULL OR mode = 'active')`,
+         WHERE LOWER(status) = 'closed' AND (mode IS NULL OR LOWER(mode) = 'active')`,
       )
       .all();
     let modernClosedCount = 0;
@@ -187,7 +204,7 @@ export function evaluateLivePolyLogTriggers({
     try {
       const stat = fs.statSync(ledgerPath);
       if (stat.mtimeMs > multiAssetMtimeMs) {
-        const lines = fs.readFileSync(ledgerPath, 'utf8').trim().split('\n').filter(Boolean).slice(-MAX_LEDGER_LINES);
+        const lines = readTailLines(ledgerPath).slice(-MAX_LEDGER_LINES);
         const bySleeve = new Map();
         for (const line of lines) {
           let row;

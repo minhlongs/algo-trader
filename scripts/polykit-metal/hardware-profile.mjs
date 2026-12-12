@@ -130,15 +130,17 @@ export function computeMetalServerPlan(hw, opts = {}) {
   // Zero-copy mmap on all Apple Silicon tiers avoids anonymous heap swap bloat on 64 GB Macs.
   const loadMode = 'mmap';
   // Total unified KV pool gives Slot 0 full per-slot ceiling + dedicated headroom for background/title calls.
-  // IMPORTANT (empirical Metal benchmark 2026-12-12): On Apple Silicon 64GB+, ALWAYS keep symmetric K=q8_0 / V=q8_0!
-  // Asymmetric K=q8_0 / V=q4_0 triggers a 2x slower Metal FlashAttention fallback (100 tok/s PP, 18-24 tok/s TG vs 206+ PP / 41.8 TG).
-  const perSlotCtxSize = isFullResident ? 65536 : 32768;
-  const ctxSize = isFullResident ? 73728 : 49152;
+  // IMPORTANT (empirical Metal benchmark 2026-12-12): On ALL Apple Silicon tiers (24GB-64GB+), ALWAYS keep
+  // symmetric K=q8_0 / V=q8_0! Asymmetric K=q8_0 / V=q4_0 triggers a 2.4x slower Metal FlashAttention fallback
+  // (100 tok/s PP, 18-24 tok/s TG -> 180s 504 timeouts). Reduce ctxSize on 24GB instead of asymmetric KV.
+  const isLowRam24 = ramGb < 32;
+  const perSlotCtxSize = isFullResident ? 65536 : isLowRam24 ? 24576 : 32768;
+  const ctxSize = isFullResident ? 73728 : isLowRam24 ? 32768 : 49152;
   const parallel = 2;
   const batchSize = isFullResident ? 2048 : 1024;
   const ubatchSize = isMaxThermal ? (isFullResident ? 2048 : 1024) : (isFullResident ? 1024 : 512);
   const kvTypeK = 'q8_0';
-  const kvTypeV = isFullResident ? 'q8_0' : 'q4_0';
+  const kvTypeV = 'q8_0';
   const fitMode = isFullResident ? 'off' : 'on';
 
   const args = [

@@ -294,7 +294,7 @@ function checkBashCommand(cmd) {
     }
   }
 
-  if (/\bgit\s+push\b/.test(s)) {
+  if (/\bgit\b[\s\S]*\bpush\b/i.test(s)) {
     deny('`git push` is disabled in autonomous `/core-auto` mode. Commit locally and merge `--ff-only` into local `main` only.');
   }
 
@@ -392,7 +392,9 @@ function checkBashCommand(cmd) {
     const repeatCount = history.filter((e) => e.cmd === norm).length;
     try {
       fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(guardPath, JSON.stringify({ history, updatedAtMs: now }), { mode: 0o600 });
+      const tmpGuard = `${guardPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpGuard, JSON.stringify({ history, updatedAtMs: now }), { mode: 0o600 });
+      fs.renameSync(tmpGuard, guardPath);
     } catch {
       // Non-fatal state write
     }

@@ -249,7 +249,14 @@ test('cool-fast profile trims M1 Max peak wattage/RAM and adaptive quiet cooldow
   assert.equal(tier32.minDiskGb, 22);
   assert.equal(tier32.args[tier32.args.indexOf('--fit') + 1], 'on');
   assert.equal(tier32.args[tier32.args.indexOf('--cache-type-k') + 1], 'q8_0');
-  assert.equal(tier32.args[tier32.args.indexOf('--cache-type-v') + 1], 'q4_0');
+  assert.equal(tier32.args[tier32.args.indexOf('--cache-type-v') + 1], 'q8_0');
+  assert.equal(tier32.args[tier32.args.indexOf('--cache-type-v-draft') + 1], 'q8_0');
+
+  const tier24 = computeMetalServerPlan({ isAppleSilicon: true, totalRamGb: 24, pCores: 4, eCores: 4, wiredLimitMb: 0 }, { modelPath: '/tmp/m.gguf', thermalProfile: 'cool-fast' });
+  assert.equal(tier24.supportedLocal35B, true);
+  assert.equal(tier24.ctxSize, 32768);
+  assert.equal(tier24.perSlotCtxSize, 24576);
+  assert.equal(tier24.kvTypeV, 'q8_0');
 
   const tier16 = computeMetalServerPlan({ isAppleSilicon: true, totalRamGb: 16, pCores: 4, eCores: 4, wiredLimitMb: 0 }, { modelPath: '/tmp/m.gguf' });
   assert.equal(tier16.supportedLocal35B, false);

@@ -57,9 +57,17 @@ export function checkBlastRadiusGate(worktreePath, opts = {}) {
 
 export function runPreMergeTypeAndTestGate(worktreePath, changedFiles = []) {
   const hasTsConfig = fs.existsSync(path.join(worktreePath, 'tsconfig.json'));
-  const hasNodeModules = fs.existsSync(path.join(worktreePath, 'node_modules'));
-  if (!hasTsConfig || !hasNodeModules) {
+  if (!hasTsConfig) {
     return { ok: true, tscOk: null, vitestOk: null, testedFiles: [] };
+  }
+  if (!fs.existsSync(path.join(worktreePath, 'node_modules'))) {
+    return {
+      ok: false,
+      code: 'PRE_MERGE_MISSING_DEPS',
+      message: `Worktree ${worktreePath} has tsconfig.json but is missing node_modules; refusing to skip tsc/vitest fail-open.`,
+      tscOk: false,
+      vitestOk: false,
+    };
   }
 
   const tsc = spawnSync('pnpm', ['exec', 'tsc', '--noEmit'], {
@@ -168,11 +176,20 @@ export function verifyOosNonRegression(mainRoot, worktreePath) {
   return { ok: true, alphaFitnessBefore: baselineFitness, alphaFitnessAfter: candidate.alphaFitness };
 }
 
+const MAX_AUDIT_BYTES = 10 * 1024 * 1024;
+
 export function appendOvernightAudit(mainRoot, entry) {
   try {
     const auditDir = path.join(mainRoot, 'data');
     fs.mkdirSync(auditDir, { recursive: true });
     const auditPath = path.join(auditDir, 'overnight-merge-audit.jsonl');
+    try {
+      if (fs.existsSync(auditPath) && fs.statSync(auditPath).size >= MAX_AUDIT_BYTES) {
+        fs.renameSync(auditPath, `${auditPath}.1`);
+      }
+    } catch {
+      // Non-fatal rotation error
+    }
     const record = { ts: new Date().toISOString(), ...entry };
     fs.appendFileSync(auditPath, `${JSON.stringify(record)}\n`, 'utf8');
     return auditPath;
