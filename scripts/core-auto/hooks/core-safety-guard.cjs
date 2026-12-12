@@ -467,9 +467,14 @@ function evaluateGuard(payload) {
   const input = payload?.tool_input || payload?.toolInput || {};
 
   if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') {
-    checkFileEdit(input);
     const stateDir = String(process.env.QWEN_CODE_STATE_DIR || '').trim();
-    if (stateDir && !isWaveAbortActive(stateDir)) {
+    if (isWaveAbortActive(stateDir)) {
+      deny(
+        'C6_WAVE_ABORT: Wave was already aborted due to repeated tool loops. Do not edit files — emit a 2-line abort summary and EXIT immediately.',
+      );
+    }
+    checkFileEdit(input);
+    if (stateDir) {
       try { fs.rmSync(path.join(stateDir, 'bash-loop-guard.json'), { force: true }); } catch { /* ignore */ }
     }
   } else if (tool === 'Bash' || tool === 'PowerShell') {

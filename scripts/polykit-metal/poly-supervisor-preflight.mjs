@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 
 const DEFAULT_HW_BRAKE_SLEEP_SEC = 60;
 const DEFAULT_QUIET_BYPASS_SLEEP_SEC = 90;
@@ -32,7 +33,21 @@ export function sampleHostLoad(env = process.env) {
   }
   const cpuCount = Math.max(1, os.cpus().length || 8);
   const load1 = Number((os.loadavg()[0] || 0).toFixed(2));
-  return { cpuCount, load1, vmPressure: 1, thermalThrottled: false };
+  let vmPressure = 1;
+  if (process.platform === 'darwin') {
+    try {
+      const raw = execFileSync('sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], {
+        encoding: 'utf8',
+        timeout: 1500,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 1) vmPressure = parsed;
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+  return { cpuCount, load1, vmPressure, thermalThrottled: false };
 }
 
 export function readHandoffSafe(handoffPath) {
@@ -92,17 +107,18 @@ export function evaluateSupervisorPreflight({
         ? handoff.watchPositions.length
         : Number(handoff?.openPositionCount ?? 0);
 
+  // Allow up to 2 quiet watch bypasses (max 3m) whenever zero urgent alerts exist,
+  // including when calm open positions or multi-hour calibration-hold trades are open.
   if (
     nextMode === 'watch' &&
     zeroStreak >= 3 &&
-    openCount === 0 &&
     Number(urgentAlertCount) === 0 &&
     consecutiveBypasses < MAX_CONSECUTIVE_BYPASSES
   ) {
     return {
       action: 'bypass-zero-candidate',
       sleepSec: DEFAULT_QUIET_BYPASS_SLEEP_SEC,
-      reason: `quiet-watch-bypass(zeroStreak=${zeroStreak},open=0,bypass=${consecutiveBypasses + 1}/${MAX_CONSECUTIVE_BYPASSES})`,
+      reason: `quiet-watch-bypass(zeroStreak=${zeroStreak},open=${openCount},bypass=${consecutiveBypasses + 1}/${MAX_CONSECUTIVE_BYPASSES})`,
     };
   }
 

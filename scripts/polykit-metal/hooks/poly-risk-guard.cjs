@@ -430,6 +430,13 @@ function validateAddSegment(segment, opts, isAmbush = false) {
   const mode = isAmbush ? 'active' : (flags['mode'] || 'active').trim().toLowerCase();
   const strategy = (flags['strategy'] || 'manual').trim().toLowerCase();
 
+  if (!isAmbush && tokens.some((t) => t === '--skip-clob-check' || t.startsWith('--skip-clob-check='))) {
+    return {
+      blocked: true,
+      code: 'P3_SKIP_CLOB_FORBIDDEN',
+      reason: '--skip-clob-check is forbidden in live desk turns; live CLOB ask parity must be verified.',
+    };
+  }
   if (mode !== 'active' && mode !== 'shadow') {
     return {
       blocked: true,
