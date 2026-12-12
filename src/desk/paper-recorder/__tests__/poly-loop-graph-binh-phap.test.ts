@@ -219,7 +219,7 @@ describe('Loop + Graph Binh Pháp (Exposure Graph + KY_CHINH Subgraph)', () => {
     ).toBeNull();
   });
 
-  it('Zombie-Resurrection Guard: gen >= 3 pruned arm requires >=5 shadow trades & >=+350bps CLV and promotes at 0.45x', () => {
+  it('Zombie-Resurrection Guard: gen >= 3 pruned arm requires >=5 shadow trades & >=+350bps CLV, promotes at 0.45x, and persists across ticks', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-zombie-guard-'));
     const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
     try {
@@ -231,19 +231,42 @@ describe('Loop + Graph Binh Pháp (Exposure Graph + KY_CHINH Subgraph)', () => {
         store.record({ id: `s-${i}`, marketId: `0xs${i}`, side: 'YES', sizeUsd: 20, entryPrice: 0.5, strategy: 'barrier-vol-quant', source: 't', confidence: 0.75, estProb: 0.6, thesis: 'Shadow probe', theme: 'btc', mode: 'shadow', createdAt: now + i });
         store.updateTradeMtm(`s-${i}`, { mtmPrice: 0.54, mtmPnl: 2.0, clvBps: 360, updatedAt: now + 100 });
       }
-      const blockedGen3 = evaluateStrategyTournament(store, { now: now + 200 }).find((e) => e.name === 'barrier-vol-quant');
-      expect(blockedGen3?.status).toBe('pruned');
+      const blockedGen3Count = evaluateStrategyTournament(store, { now: now + 200 }).find((e) => e.name === 'barrier-vol-quant');
+      expect(blockedGen3Count?.status).toBe('pruned');
 
-      // Add 2 more strong shadow trades (total 5, avgClv 360bps >= 350bps) -> promotes at 0.45x probation cap
+      // 5 shadow trades at +300bps (clears gen 2's +250bps bar, MUST stay pruned under gen >= 3's +350bps bar)
       for (let i = 3; i < 5; i++) {
         store.record({ id: `s-${i}`, marketId: `0xs${i}`, side: 'YES', sizeUsd: 20, entryPrice: 0.5, strategy: 'barrier-vol-quant', source: 't', confidence: 0.75, estProb: 0.6, thesis: 'Shadow probe', theme: 'btc', mode: 'shadow', createdAt: now + i });
+      }
+      for (let i = 0; i < 5; i++) {
+        store.updateTradeMtm(`s-${i}`, { mtmPrice: 0.53, mtmPnl: 2.0, clvBps: 300, updatedAt: now + 250 });
+      }
+      const blockedGen3Clv = evaluateStrategyTournament(store, { now: now + 260 }).find((e) => e.name === 'barrier-vol-quant');
+      expect(blockedGen3Clv?.status).toBe('pruned');
+
+      // Raise all 5 shadow trades to +360bps (>= +350bps) -> promotes at 0.45x probation cap
+      for (let i = 0; i < 5; i++) {
         store.updateTradeMtm(`s-${i}`, { mtmPrice: 0.54, mtmPnl: 2.0, clvBps: 360, updatedAt: now + 300 });
       }
       const promotedGen3 = evaluateStrategyTournament(store, { now: now + 400 }).find((e) => e.name === 'barrier-vol-quant');
       expect(promotedGen3?.status).toBe('active');
       expect(promotedGen3?.transition).toBe('PROMOTED_NOW');
       expect(promotedGen3?.kellyMultiplier).toBe(0.45);
-      expect(store.countResolvedActiveTrades()).toBe(0);
+
+      // Next tick with 0 post-promotion active trades must preserve 0.45x (must NOT reset to 0.60x)
+      const nextTickGen3 = evaluateStrategyTournament(store, { now: now + 500 }).find((e) => e.name === 'barrier-vol-quant');
+      expect(nextTickGen3?.status).toBe('active');
+      expect(nextTickGen3?.kellyMultiplier).toBe(0.45);
+
+      // countResolvedActiveTrades: counts only settled active trades with valid est_prob in (0, 1)
+      store.record({ id: 'a-brier', marketId: '0xab1', side: 'YES', sizeUsd: 10, entryPrice: 0.5, strategy: 'calibration-hold', source: 't', confidence: 0.7, estProb: 0.6, thesis: 'Resolved with prob', theme: 'weather', mode: 'active', createdAt: now + 510 });
+      store.markResolved('a-brier', { outcome: 'YES', exitPrice: 1, pnl: 10, resolutionSource: 'gamma', resolvedAt: now + 520 });
+      store.record({ id: 'a-noprob', marketId: '0xab2', side: 'YES', sizeUsd: 10, entryPrice: 0.5, strategy: 'calibration-hold', source: 't', confidence: 0.7, thesis: 'Resolved without prob', theme: 'weather', mode: 'active', createdAt: now + 530 });
+      store.markResolved('a-noprob', { outcome: 'YES', exitPrice: 1, pnl: 10, resolutionSource: 'gamma', resolvedAt: now + 540 });
+      store.record({ id: 'a-early', marketId: '0xab3', side: 'YES', sizeUsd: 10, entryPrice: 0.5, strategy: 'calibration-hold', source: 't', confidence: 0.7, estProb: 0.6, thesis: 'Early exit', theme: 'weather', mode: 'active', createdAt: now + 550 });
+      store.closeEarly('a-early', { exitPrice: 0.6, pnl: 2, reason: 'TP', closedAt: now + 560 });
+      store.markResolved('s-0', { outcome: 'YES', exitPrice: 1, pnl: 20, resolutionSource: 'gamma', resolvedAt: now + 570 });
+      expect(store.countResolvedActiveTrades()).toBe(1);
     } finally {
       store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

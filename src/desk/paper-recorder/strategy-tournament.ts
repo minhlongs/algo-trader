@@ -276,8 +276,10 @@ export function evaluateStrategyTournament(
     const beta = round2(2 + negCount);
     const posteriorWin = alpha / (alpha + beta);
     const baseMult = round2(Math.min(1.35, Math.max(0.5, 0.5 + 1.4 * (posteriorWin - 0.35))));
+    const repeatOffender = arm.generation >= 3;
+    const probationMult = repeatOffender ? 0.45 : 0.6;
     const computedMult =
-      arm.generation >= 2 && evaluatedActive.length === 0 ? 0.6 : baseMult;
+      arm.generation >= 2 && evaluatedActive.length === 0 ? probationMult : baseMult;
 
     let status = arm.status;
     let kellyMultiplier = status === 'active' ? computedMult : 0;
@@ -304,7 +306,6 @@ export function evaluateStrategyTournament(
         updatedTimestamp = now;
       }
     } else if (status === 'pruned' && arm.generation >= 2) {
-      const repeatOffender = arm.generation >= 3;
       const reqShadowTrades = repeatOffender ? Math.max(promoteShadowTrades, 5) : promoteShadowTrades;
       const reqShadowClvBps = repeatOffender ? Math.max(promoteMinClvBps, 350) : promoteMinClvBps;
       if (
@@ -314,7 +315,7 @@ export function evaluateStrategyTournament(
         shadowGenPnl > 0
       ) {
         status = 'active';
-        kellyMultiplier = repeatOffender ? 0.45 : 0.6;
+        kellyMultiplier = probationMult;
         pruneReason = null;
         transition = 'PROMOTED_NOW';
         updatedTimestamp = now;

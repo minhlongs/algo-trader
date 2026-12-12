@@ -450,7 +450,7 @@ export class SqlitePaperStore {
   countResolvedActiveTrades(): number {
     const row = this.db
       .prepare(
-        "SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'closed' AND COALESCE(mode, 'active') = 'active' AND resolved_outcome IN ('YES', 'NO')",
+        "SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'closed' AND COALESCE(mode, 'active') = 'active' AND resolved_outcome IN ('YES', 'NO') AND est_prob IS NOT NULL AND est_prob > 0 AND est_prob < 1",
       )
       .get() as { cnt?: number } | undefined;
     return Number(row?.cnt ?? 0);
