@@ -43,16 +43,25 @@ export function scanNegRiskOverroundFade(
         m.yesMid <= 0.88 &&
         !ctx.openMarketIds.has(m.conditionId),
     )
-    .sort((a, b) => b.yesMid * Math.log10(b.liquidity + 10) - a.yesMid * Math.log10(a.liquidity + 10));
+    .sort((a, b) => {
+      // Boost daily-resolving markets (24h..72h) to combat starvation while keeping edge/liquidity ranking
+      const aDailyBoost = (a.hoursToExpiry >= 24 && a.hoursToExpiry <= 72) ? 1.3 : 1.0;
+      const bDailyBoost = (b.hoursToExpiry >= 24 && b.hoursToExpiry <= 72) ? 1.3 : 1.0;
+      return (b.yesMid * Math.log10(b.liquidity + 10) * bDailyBoost) - (a.yesMid * Math.log10(a.liquidity + 10) * aDailyBoost);
+    });
 
-  const target = eligible[0];
+  // Find first eligible leg with rawEdge >= 0.03 (fall through if boost flips to low-edge leg)
+  let target: typeof eligible[0] | null = null;
+  let rawEdge = 0;
+  for (const candidate of eligible) {
+    const edge = Math.min(0.14, round4((sumYesMid - 1.0) * (candidate.yesMid / sumYesMid) * 1.35));
+    if (edge >= 0.03) {
+      target = candidate;
+      rawEdge = edge;
+      break;
+    }
+  }
   if (!target) return { checked: true, signal: null };
-
-  const rawEdge = Math.min(
-    0.14,
-    round4((sumYesMid - 1.0) * (target.yesMid / sumYesMid) * 1.35),
-  );
-  if (rawEdge < 0.03) return { checked: true, signal: null };
 
   const overroundBps = Math.round((sumYesMid - 1.0) * 10_000);
   const days = Math.max(0.25, target.hoursToExpiry / 24);

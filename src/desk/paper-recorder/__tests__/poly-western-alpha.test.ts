@@ -370,6 +370,67 @@ describe('poly-western-alpha engines', () => {
     const badAskFixed = bonds.find((s) => s.conditionId === '0xendgame-zero-ask');
     expect(badAskFixed?.marketMidPrice).toBe(0.88);
   });
+
+  it('widens daily-resolving market discovery (24h..72h) with relaxed spread for starvation combat', async () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Crypto Price Targets',
+        markets: [
+          {
+            // Daily-resolving market with spread 0.04 (would fail 0.03 threshold, passes 0.05 for daily)
+            conditionId: '0xbtc-daily-wide',
+            question: 'Will Bitcoin close above $105,000 today?',
+            description: 'Resolves Yes per the official daily close price published by major exchanges at 23:59 UTC.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.85", "0.15"]',
+            bestBid: 0.84,
+            bestAsk: 0.88,
+            liquidity: '18000',
+            volume24hr: '45000',
+            endDate: in48h,
+          },
+          {
+            // Non-daily market with spread 0.04 (fails both thresholds)
+            conditionId: '0xfed-weekly-wide',
+            question: 'Will the Fed signal a rate cut this week?',
+            description: 'Resolves Yes per the official FOMC statement published after the meeting concludes.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.82", "0.18"]',
+            bestBid: 0.81,
+            bestAsk: 0.85,
+            liquidity: '15000',
+            volume24hr: '35000',
+            endDate: in10d,
+          },
+        ],
+      },
+    ];
+
+    // Verify the spread threshold logic directly
+    const parsedDaily = parseBinaryMarket(events[0].markets[0], 'Daily Crypto', undefined, now);
+    const parsedWeekly = parseBinaryMarket(events[0].markets[1], 'Fed Weekly', undefined, now);
+    expect(parsedDaily?.spread).toBe(0.04); // 0.88 - 0.84 = 0.04
+    expect(parsedWeekly?.spread).toBe(0.04); // 0.85 - 0.81 = 0.04
+    expect(parsedDaily?.hoursToExpiry).toBe(48);
+    expect(parsedWeekly?.hoursToExpiry).toBe(240);
+
+    const rep = await runWesternAlphaScan(store, {
+      deep: false,
+      now,
+      eventsFetcher: async () => events,
+    });
+
+    const bonds = rep.signals.filter((s) => s.kind === 'ENDGAME_VEL');
+    // Daily-resolving market with 0.04 spread passes relaxed threshold and emits signal
+    expect(bonds.find((s) => s.conditionId === '0xbtc-daily-wide')).toBeDefined();
+    // Non-daily market with 0.04 spread still fails strict 0.03 threshold
+    expect(bonds.find((s) => s.conditionId === '0xfed-weekly-wide')).toBeUndefined();
+  });
 });
 
 describe('poly-western-alpha companions (modularization regression)', () => {
@@ -544,6 +605,60 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     expect(orch.negriskEventsChecked).toBe(1);
     expect(orch.signals).toHaveLength(1);
     expect(orch.signals[0].kind).toBe('NEGRISK_OVERROUND_FADE');
+  });
+
+  it('scanNegRiskOverroundFade boosts daily-resolving legs (24h..72h) in eligible sort', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Mixed Expiry NegRisk Event',
+        negRisk: true,
+        markets: [
+          {
+            // Daily-resolving leg (48h) with moderate yesMid
+            conditionId: '0xneg-daily',
+            question: 'Will Candidate A win by Friday?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.45", "0.55"]',
+            liquidity: '20000',
+            endDate: in48h,
+          },
+          {
+            // Non-daily leg (240h) with slightly higher yesMid
+            conditionId: '0xneg-weekly',
+            question: 'Will Candidate B win next month?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.48", "0.52"]',
+            liquidity: '18000',
+            endDate: in10d,
+          },
+          {
+            // Third leg to complete the NegRisk basket
+            conditionId: '0xneg-third',
+            question: 'Will Candidate C win?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.15", "0.85"]',
+            liquidity: '12000',
+            endDate: in10d,
+          },
+        ],
+      },
+    ];
+    const parsed = parseFixture(events);
+    expect(parsed).toHaveLength(3);
+    const res = scanNegRiskOverroundFade(true, parsed, 'Mixed Expiry NegRisk Event', makeCtx());
+    expect(res.checked).toBe(true);
+    expect(res.signal).toBeDefined();
+    // Daily-resolving leg (0.45 yesMid, 20k liq, 48h) gets 1.3x boost and wins over weekly (0.48, 18k, 240h)
+    expect(res.signal?.conditionId).toBe('0xneg-daily');
+    expect(res.signal?.recommendedSide).toBe('NO');
+    expect(res.signal?.hoursToExpiry).toBe(48);
   });
 
   it('scanMonotonicityArbs fades the richer harder strike via NO on a direct call', () => {

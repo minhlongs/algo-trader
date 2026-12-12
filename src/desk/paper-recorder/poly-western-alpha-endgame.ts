@@ -26,7 +26,11 @@ export function scanHighVelocityEndgame(
       if (!m || ctx.openMarketIds.has(m.conditionId)) continue;
       if (m.hoursToExpiry < 3 || m.hoursToExpiry > 168) continue;
       if (m.liquidity < Math.max(ctx.minLiquidity, 5000) || m.volume24hr < 10_000) continue;
-      if (m.spread !== null && m.spread > 0.03) continue;
+
+      // Widen discovery for daily-resolving markets (24h..72h) with relaxed spread to combat starvation
+      const isDailyResolving = m.hoursToExpiry >= 24 && m.hoursToExpiry <= 72;
+      const spreadThreshold = isDailyResolving ? 0.05 : 0.03;
+      if (m.spread !== null && m.spread > spreadThreshold) continue;
 
       let side: 'YES' | 'NO' | null = null;
       let favoredAsk: number | null = null;
