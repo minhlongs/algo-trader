@@ -50,12 +50,43 @@ function pruneOldStateFiles(stateDir, now) {
   }
 }
 
+function tokenizeArgs(cmd) {
+  const tokens = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < cmd.length; i += 1) {
+    const ch = cmd[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < cmd.length) { cur += cmd[++i]; continue; }
+      if (ch === quote) { quote = ''; continue; }
+      cur += ch;
+    } else if (ch === '\'' || ch === '"') {
+      quote = ch;
+    } else if (ch === '\\' && i + 1 < cmd.length) {
+      cur += cmd[++i];
+    } else if (/\s/.test(ch)) {
+      if (cur) { tokens.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
 function isForcePushCommand(cmd) {
-  if (!/\bgit\b[\s\S]*\bpush\b/i.test(cmd)) return false;
-  if (/(?:--force\b(?!-with-lease)|(?:\s|^)-[a-zA-Z]*f[a-zA-Z]*\b)/i.test(cmd)) return true;
-  // Detect `git push <remote> +<refspec>` (including quoted `+refspec`)
-  const afterPush = cmd.split(/\bpush\b/i).slice(1).join(' ');
-  return /(?:^|\s)['"]?\+[A-Za-z0-9_./:-]+/.test(afterPush);
+  const tokens = tokenizeArgs(String(cmd || ''));
+  const gitIdx = tokens.findIndex((t) => path.basename(t).toLowerCase() === 'git');
+  if (gitIdx < 0) return false;
+  const pushIdx = tokens.findIndex((t, i) => i > gitIdx && t.toLowerCase() === 'push');
+  if (pushIdx < 0) return false;
+  for (let i = pushIdx + 1; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t === '--force' || t === '--force-if-includes') return true;
+    if (/^-[a-zA-Z]*f[a-zA-Z]*$/.test(t)) return true;
+    if (t.startsWith('+') && t.length > 1) return true;
+  }
+  return false;
 }
 
 function resetLoopState(cwd, sessionId) {
