@@ -82,15 +82,26 @@ export function runSafeMainMerge({
   leaseRootDir = resolveLeaseRootDir(),
   skipBuild = false,
   skipOos = false,
+  skipReviewerCheck = false,
 } = {}) {
   const lockDir = path.join(leaseRootDir, 'main-merge.lock');
   const releaseLock = acquireMainMergeLock(lockDir, slot);
   try {
-    if (chainPath && fs.existsSync(chainPath)) {
-      const chain = JSON.parse(fs.readFileSync(chainPath, 'utf8'));
-      const done = Array.isArray(chain?.completedAgents)
-        ? chain.completedAgents.map((s) => String(s).toLowerCase())
-        : [];
+    if (!skipReviewerCheck) {
+      const defaultChainDir = slot === 1 ? leaseRootDir : path.join(leaseRootDir, `slot-${slot}`);
+      const resolvedChainPath = chainPath || path.join(defaultChainDir, 'chain-core.json');
+      if (!resolvedChainPath || !fs.existsSync(resolvedChainPath)) {
+        return { ok: false, code: 'MISSING_REVIEWER', message: `Slot ${slot} chain file missing (${resolvedChainPath}).` };
+      }
+      let done = [];
+      try {
+        const chain = JSON.parse(fs.readFileSync(resolvedChainPath, 'utf8'));
+        done = Array.isArray(chain?.completedAgents)
+          ? chain.completedAgents.map((s) => String(s).toLowerCase())
+          : [];
+      } catch {
+        return { ok: false, code: 'MISSING_REVIEWER', message: `Slot ${slot} chain file unreadable/malformed.` };
+      }
       if (!done.includes('code-reviewer')) {
         return { ok: false, code: 'MISSING_REVIEWER', message: `Slot ${slot} has not completed code-reviewer.` };
       }
@@ -118,21 +129,40 @@ export function runSafeMainMerge({
       rebased = true;
     }
 
+    // Fail-closed: ensure the branch ref being merged equals the exact verified worktree HEAD
+    const headRev = runGit(worktreePath, ['rev-parse', '--verify', 'HEAD']);
+    const branchRev = runGit(worktreePath, ['rev-parse', '--verify', `refs/heads/${branch}`]);
+    if (headRev.status !== 0 || branchRev.status !== 0 || headRev.stdout.trim() !== branchRev.stdout.trim()) {
+      return { ok: false, code: 'BRANCH_HEAD_MISMATCH', message: `Branch ${branch} does not match worktree HEAD.` };
+    }
+
     if (!skipOos) {
       const benchPath = path.join(worktreePath, 'scripts', 'alpha-rd-benchmark.mjs');
-      if (fs.existsSync(benchPath)) {
-        const oos = spawnSync(process.execPath, ['--import', 'tsx', benchPath, '--json'], {
-          cwd: worktreePath,
-          encoding: 'utf8',
-          timeout: 90_000,
-        });
-        if (oos.status !== 0) {
-          return { ok: false, code: 'OOS_BENCHMARK_FAILED', message: `OOS benchmark failed after rebase: ${oos.stderr || oos.stdout}` };
-        }
-        const parsed = JSON.parse(String(oos.stdout || '{}').trim());
-        if (Array.isArray(parsed.gateFailures) && parsed.gateFailures.length > 0) {
-          return { ok: false, code: 'OOS_GATE_FAILED', message: `OOS gateFailures: ${parsed.gateFailures.join(', ')}` };
-        }
+      if (!fs.existsSync(benchPath)) {
+        return { ok: false, code: 'OOS_BENCHMARK_MISSING', message: `Missing frozen OOS benchmark at ${benchPath}` };
+      }
+      const oos = spawnSync(process.execPath, ['--import', 'tsx', benchPath, '--json'], {
+        cwd: worktreePath,
+        encoding: 'utf8',
+        timeout: 90_000,
+      });
+      if (oos.status !== 0) {
+        return { ok: false, code: 'OOS_BENCHMARK_FAILED', message: `OOS benchmark failed after rebase: ${oos.stderr || oos.stdout}` };
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(String(oos.stdout || '').trim());
+      } catch {
+        return { ok: false, code: 'OOS_PARSE_FAILED', message: 'OOS benchmark emitted non-JSON output.' };
+      }
+      const hasValidGates = Array.isArray(parsed?.gateFailures) && parsed.gateFailures.length === 0;
+      const fitness = Number(parsed?.alphaFitness);
+      if (!hasValidGates || !Number.isFinite(fitness) || fitness <= 0) {
+        return {
+          ok: false,
+          code: 'OOS_GATE_FAILED',
+          message: `OOS gate failed (alphaFitness=${parsed?.alphaFitness}, gateFailures=${JSON.stringify(parsed?.gateFailures)})`,
+        };
       }
     }
 
