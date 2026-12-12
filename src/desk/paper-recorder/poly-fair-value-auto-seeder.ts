@@ -1,0 +1,192 @@
+/**
+ * poly-fair-value-auto-seeder.ts — 0-Token Quantitative Fair-Value Auto-Seeder (<175 LOC).
+ *
+ * Prevents `poly_fair_values` from sitting at 0 active rows (which blinds the WS Sniper)
+ * by deterministically arming/refreshing strictly quantitative, LOW-UMA fair-value targets
+ * from fresh Kalshi cross-venue mids, short-dated calibration-hold picks, and NegRisk pairs.
+ * Never overwrites fresher/higher-confidence Qwen/manual calibrations; freezes on AN_BINH.
+ */
+
+import type { FairValueRow, SqlitePaperStore } from './sqlite-paper-store';
+import type { WarPostureState } from './poly-binh-phap-types';
+import type { ExposureNode } from './poly-exposure-graph';
+import type { CalibrationHoldPick } from './poly-calibration-selector';
+import type { KyChinhProposal } from './poly-ky-chinh-subgraph';
+
+export interface AutoSeedCandidate {
+  readonly conditionId: string;
+  readonly question: string;
+  readonly theme: string;
+  readonly yesTokenId?: string;
+  readonly noTokenId?: string;
+  readonly polyYesMid: number | null;
+  readonly umaRiskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
+  readonly hoursToExpiry: number | null;
+  readonly kalshiYesMid?: number | null;
+  readonly kalshiObservedAtMs?: number | null;
+  readonly kalshiTicker?: string | null;
+}
+
+export interface AutoSeedSummary {
+  readonly armedCount: number;
+  readonly skippedFreshCount: number;
+  readonly skippedGuardCount: number;
+  readonly armedRows: readonly FairValueRow[];
+}
+
+const MAX_PLAUSIBLE_EDGE = 0.25;
+const FRESH_MANUAL_GUARD_MS = 15 * 60_000;
+const r4 = (n: number): number => Math.round(n * 10_000) / 10_000;
+
+interface SeedProposal {
+  readonly cid: string;
+  readonly fairProbYes: number;
+  readonly confidence: number;
+  readonly strategyArm: string;
+  readonly thesis: string;
+}
+
+function isValidProb(p: number | null | undefined): p is number {
+  return typeof p === 'number' && Number.isFinite(p) && p > 0.05 && p < 0.95;
+}
+
+export function autoSeedFairValues(
+  store: SqlitePaperStore,
+  input: {
+    readonly candidates: readonly AutoSeedCandidate[];
+    readonly calibPick: CalibrationHoldPick | null;
+    readonly kyChinhProposals: readonly KyChinhProposal[];
+    readonly openPositions: readonly ExposureNode[];
+    readonly posture: WarPostureState;
+    readonly nowMs?: number;
+    readonly ttlMin?: number;
+    readonly maxAutoArms?: number;
+    readonly kalshiMaxAgeMs?: number;
+  },
+): AutoSeedSummary {
+  if (input.posture.mode === 'AN_BINH') {
+    return { armedCount: 0, skippedFreshCount: 0, skippedGuardCount: 0, armedRows: [] };
+  }
+
+  const nowMs = input.nowMs ?? Date.now();
+  const ttlMin = input.ttlMin ?? 45;
+  const maxAutoArms = input.maxAutoArms ?? 6;
+  const kalshiMaxAgeMs = input.kalshiMaxAgeMs ?? 10 * 60_000;
+  const openIds = new Set(input.openPositions.map((p) => p.id.trim().toLowerCase()).filter(Boolean));
+
+  const candidateById = new Map<string, AutoSeedCandidate>();
+  for (const c of input.candidates) {
+    const cid = c.conditionId.trim().toLowerCase();
+    if (!cid || openIds.has(cid)) continue;
+    if (c.umaRiskLevel !== 'LOW' || !c.yesTokenId || !c.noTokenId) continue;
+    if (c.polyYesMid === null || !Number.isFinite(c.polyYesMid) || c.polyYesMid <= 0.03 || c.polyYesMid >= 0.97) {
+      continue;
+    }
+    candidateById.set(cid, c);
+  }
+
+  const proposals: SeedProposal[] = [];
+  const seen = new Set<string>();
+  const pushOnce = (p: SeedProposal): void => {
+    const key = p.cid.trim().toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      proposals.push(p);
+    }
+  };
+
+  // Tier 1: Fresh Cross-Venue Kalshi Mid
+  for (const [cid, c] of candidateById.entries()) {
+    if (!isValidProb(c.kalshiYesMid)) continue;
+    if (typeof c.kalshiObservedAtMs !== 'number' || nowMs - c.kalshiObservedAtMs > kalshiMaxAgeMs) continue;
+    const diff = Math.abs(c.kalshiYesMid - c.polyYesMid!);
+    if (diff < 0.02 || diff > MAX_PLAUSIBLE_EDGE) continue;
+    pushOnce({
+      cid,
+      fairProbYes: r4(c.kalshiYesMid),
+      confidence: 0.72,
+      strategyArm: 'cross-venue-price-transfer',
+      thesis: `Auto-seed Kalshi cross-venue mid (${c.kalshiTicker || 'KX'}=${c.kalshiYesMid.toFixed(3)} vs poly=${c.polyYesMid!.toFixed(3)})`,
+    });
+  }
+
+  // Tier 2: Short-dated Calibration-Hold Pick (<=72h, LOW-UMA)
+  if (input.calibPick) {
+    const cid = input.calibPick.conditionId.trim().toLowerCase();
+    const c = candidateById.get(cid);
+    if (c && isValidProb(input.calibPick.estProbYes) && Math.abs(input.calibPick.estProbYes - c.polyYesMid!) <= MAX_PLAUSIBLE_EDGE) {
+      pushOnce({
+        cid,
+        fairProbYes: r4(input.calibPick.estProbYes),
+        confidence: 0.65,
+        strategyArm: 'calibration-hold',
+        thesis: `Auto-seed calibration-hold (${input.calibPick.hoursToExpiry.toFixed(0)}h, LOW-UMA, Brier velocity)`,
+      });
+    }
+  }
+
+  // Tier 3: NegRisk Structural Pair Legs
+  for (const prop of input.kyChinhProposals) {
+    if (prop.kind !== 'NEGRISK_PAIR') continue;
+    for (const leg of prop.legs) {
+      const cid = leg.marketId.trim().toLowerCase();
+      const c = candidateById.get(cid);
+      if (!c || !isValidProb(leg.estProbYes)) continue;
+      if (Math.abs(leg.estProbYes - c.polyYesMid!) > MAX_PLAUSIBLE_EDGE) continue;
+      pushOnce({
+        cid,
+        fairProbYes: r4(leg.estProbYes),
+        confidence: 0.68,
+        strategyArm: 'negrisk-structural-arb',
+        thesis: `Auto-seed NegRisk structural pair (${leg.role}, edge=${(leg.netEdge * 100).toFixed(1)}%)`,
+      });
+    }
+  }
+
+  const armedRows: FairValueRow[] = [];
+  let skippedFreshCount = 0;
+  let skippedGuardCount = 0;
+
+  for (const p of proposals) {
+    if (armedRows.length >= maxAutoArms) break;
+    const c = candidateById.get(p.cid);
+    if (!c || !c.yesTokenId || !c.noTokenId || c.polyYesMid === null) {
+      skippedGuardCount++;
+      continue;
+    }
+    const existing = store.getFairValue(c.conditionId);
+    if (
+      existing &&
+      existing.expires_at > nowMs &&
+      existing.updated_at > nowMs - FRESH_MANUAL_GUARD_MS &&
+      (existing.confidence > p.confidence || !existing.thesis.startsWith('Auto-seed '))
+    ) {
+      skippedFreshCount++;
+      continue;
+    }
+    const row: FairValueRow = {
+      condition_id: c.conditionId,
+      question: c.question,
+      yes_token_id: c.yesTokenId,
+      no_token_id: c.noTokenId,
+      fair_prob_yes: p.fairProbYes,
+      confidence: p.confidence,
+      strategy_arm: p.strategyArm,
+      theme: c.theme.trim().toLowerCase() || 'general',
+      thesis: p.thesis,
+      calibrated_mid: r4(c.polyYesMid),
+      updated_at: nowMs,
+      expires_at: nowMs + ttlMin * 60_000,
+    };
+    store.upsertFairValue(row);
+    armedRows.push(row);
+  }
+
+  return { armedCount: armedRows.length, skippedFreshCount, skippedGuardCount, armedRows };
+}
+
+export function formatAutoSeedLine(summary: AutoSeedSummary, ttlMin = 45): string | null {
+  if (summary.armedCount === 0 && summary.skippedFreshCount === 0) return null;
+  const arms = summary.armedRows.map((r) => `${r.condition_id.slice(0, 10)}(${r.strategy_arm})`).join(', ');
+  return `FAIR_VALUE_AUTO_SEED: armed=${summary.armedCount} skippedFresh=${summary.skippedFreshCount} (TTL ${ttlMin}m)${arms ? ` [${arms}]` : ''}`;
+}

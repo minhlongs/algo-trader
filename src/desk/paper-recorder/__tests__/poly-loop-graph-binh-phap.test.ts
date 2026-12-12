@@ -258,6 +258,28 @@ describe('Loop + Graph Binh Pháp (Exposure Graph + KY_CHINH Subgraph)', () => {
       expect(nextTickGen3?.status).toBe('active');
       expect(nextTickGen3?.kellyMultiplier).toBe(0.45);
 
+      // P2 #1: 1 losing post-promotion active trade (< pruneMinTrades) must stay capped at <= 0.45x (must NOT jump to 0.57x/0.71x)
+      store.record({ id: 'a-prob-loss', marketId: '0xpl1', side: 'YES', sizeUsd: 15, entryPrice: 0.5, strategy: 'barrier-vol-quant', source: 't', confidence: 0.7, estProb: 0.6, thesis: 'Probation trade', theme: 'btc', mode: 'active', createdAt: now + 505 });
+      store.updateTradeMtm('a-prob-loss', { mtmPrice: 0.45, mtmPnl: -1.5, clvBps: -50, updatedAt: now + 506 });
+      const probationLossTick = evaluateStrategyTournament(store, { now: now + 507 }).find((e) => e.name === 'barrier-vol-quant');
+      expect(probationLossTick?.status).toBe('active');
+      expect(probationLossTick?.kellyMultiplier).toBe(0.45);
+
+      // P2 #2: CLV sample floor — 5 shadow trades where only 1 has finite clv_bps must NOT promote
+      store.evolveStrategyRule('overreaction-fade', 'v2 rule', now - 20_000);
+      store.evolveStrategyRule('overreaction-fade', 'v3 rule', now - 10_000);
+      store.updateStrategyBandit('overreaction-fade', { status: 'pruned', kellyMultiplier: 0, alpha: 2, beta: 2, pruneReason: 'test-pruned', updatedAt: now - 5_000 });
+      for (let i = 0; i < 5; i++) {
+        store.record({ id: `of-${i}`, marketId: `0xof${i}`, side: 'YES', sizeUsd: 20, entryPrice: 0.5, strategy: 'overreaction-fade', source: 't', confidence: 0.75, estProb: 0.6, thesis: 'Shadow probe', theme: 'btc', mode: 'shadow', createdAt: now + i });
+        if (i === 0) {
+          store.updateTradeMtm(`of-${i}`, { mtmPrice: 0.55, mtmPnl: 2.0, clvBps: 400, updatedAt: now + 100 });
+        } else {
+          store.closeEarly(`of-${i}`, { exitPrice: 0.55, pnl: 2.0, reason: 'TP', closedAt: now + 100 });
+        }
+      }
+      const blockedSingleClv = evaluateStrategyTournament(store, { now: now + 508 }).find((e) => e.name === 'overreaction-fade');
+      expect(blockedSingleClv?.status).toBe('pruned');
+
       // countResolvedActiveTrades: counts only settled active trades with valid est_prob in (0, 1)
       store.record({ id: 'a-brier', marketId: '0xab1', side: 'YES', sizeUsd: 10, entryPrice: 0.5, strategy: 'calibration-hold', source: 't', confidence: 0.7, estProb: 0.6, thesis: 'Resolved with prob', theme: 'weather', mode: 'active', createdAt: now + 510 });
       store.markResolved('a-brier', { outcome: 'YES', exitPrice: 1, pnl: 10, resolutionSource: 'gamma', resolvedAt: now + 520 });
