@@ -155,9 +155,9 @@ export async function runWeatherMetarAlphaScan(
           parsedTokens = null;
         }
       }
-      if (Array.isArray(parsedTokens) && parsedTokens.length === 2) {
-        const yTok = String(parsedTokens[0] ?? '').trim();
-        const nTok = String(parsedTokens[1] ?? '').trim();
+      if (Array.isArray(parsedTokens) && parsedTokens.length === 2 && typeof parsedTokens[0] === 'string' && typeof parsedTokens[1] === 'string') {
+        const yTok = parsedTokens[0].trim();
+        const nTok = parsedTokens[1].trim();
         if (yTok && nTok) {
           yesTokenId = yTok;
           noTokenId = nTok;

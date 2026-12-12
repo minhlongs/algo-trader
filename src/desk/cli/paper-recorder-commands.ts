@@ -2024,8 +2024,8 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             const entryPrice = sig.recommendedSide === 'YES' ? sig.marketYesPrice : 1 - sig.marketYesPrice;
             const netEdge = Math.max(0, sig.edgeBps / 10_000);
             const targetEndMs = Date.parse(`${sig.targetDateIso}T23:59:59Z`);
-            const rawHours = Number.isFinite(targetEndMs) ? (targetEndMs - weatherNowMs) / 3_600_000 : 24;
-            const hoursToExpiry = Math.max(2, Math.min(72, Math.round(rawHours)));
+            const rawHours = Number.isFinite(targetEndMs) ? (targetEndMs - weatherNowMs) / 3_600_000 : null;
+            const hoursToExpiry = rawHours !== null ? Math.round(rawHours) : null;
             shadowCandidates.push({
               conditionId: sig.conditionId,
               side: sig.recommendedSide,
@@ -2037,30 +2037,32 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               thesis: `METAR ${sig.city}/${sig.icao} ${sig.targetDateIso} ${sig.bucketLabel} [${sig.edgeKind}] edge=${sig.edgeBps}bps`,
               isWeatherOracle: true,
             });
-            calibrationCandidates.push({
-              conditionId: sig.conditionId,
-              question: sig.question,
-              theme: 'weather',
-              side: sig.recommendedSide,
-              entryPrice,
-              estProbYes: sig.modelProbYes,
-              netEdge,
-              hoursToExpiry,
-              umaRiskLevel: 'LOW',
-            });
-            if (sig.yesTokenId && sig.noTokenId) {
-              autoSeedCandidates.push({
+            if (hoursToExpiry !== null && hoursToExpiry > 1) {
+              calibrationCandidates.push({
                 conditionId: sig.conditionId,
                 question: sig.question,
                 theme: 'weather',
-                yesTokenId: sig.yesTokenId,
-                noTokenId: sig.noTokenId,
-                polyYesMid: sig.marketYesPrice,
-                umaRiskLevel: 'LOW',
+                side: sig.recommendedSide,
+                entryPrice,
+                estProbYes: sig.modelProbYes,
+                netEdge,
                 hoursToExpiry,
-                weatherModelProbYes: sig.modelProbYes,
-                weatherLabel: `${sig.city}/${sig.icao} ${sig.bucketLabel}`,
+                umaRiskLevel: 'LOW',
               });
+              if (sig.yesTokenId && sig.noTokenId && hoursToExpiry <= 72) {
+                autoSeedCandidates.push({
+                  conditionId: sig.conditionId,
+                  question: sig.question,
+                  theme: 'weather',
+                  yesTokenId: sig.yesTokenId,
+                  noTokenId: sig.noTokenId,
+                  polyYesMid: sig.marketYesPrice,
+                  umaRiskLevel: 'LOW',
+                  hoursToExpiry,
+                  weatherModelProbYes: sig.modelProbYes,
+                  weatherLabel: `${sig.city}/${sig.icao} ${sig.bucketLabel}`,
+                });
+              }
             }
           }
         }

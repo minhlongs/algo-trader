@@ -81,8 +81,9 @@ describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
           { conditionId: '0xuma', question: 'Medium UMA?', theme: 'politics', yesTokenId: 'ty-u', noTokenId: 'tn-u', polyYesMid: 0.48, umaRiskLevel: 'MEDIUM', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXUMA', kalshiEquivalencePassed: true },
           // SkippedFresh: lowercase lookup against mixed-case 20m-old unexpired manual Qwen FV
           { conditionId: '0xmanualmixed', question: 'Manual Qwen market?', theme: 'fed-cuts', yesTokenId: 'ty-man', noTokenId: 'tn-man', polyYesMid: 0.50, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.58, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXMAN', kalshiEquivalencePassed: true },
-          // Tier 1.5: Objective METAR weather oracle
+          // Tier 1.5: Objective METAR weather oracle (followed by duplicate inspected entry without weatherModelProbYes -> must preserve weatherModelProbYes)
           { conditionId: '0xmetar', question: 'KLGA max > 55F?', theme: 'weather', yesTokenId: 'ty-m', noTokenId: 'tn-m', polyYesMid: 0.45, umaRiskLevel: 'LOW', hoursToExpiry: 18, weatherModelProbYes: 0.56, weatherLabel: 'NYC/KLGA >55F' },
+          { conditionId: '0xMETAR', question: 'KLGA max > 55F?', theme: 'weather', yesTokenId: 'ty-m', noTokenId: 'tn-m', polyYesMid: 0.45, umaRiskLevel: 'LOW', hoursToExpiry: 18 },
           // Tier 2: Calibration-Hold
           { conditionId: '0xcalib', question: 'NYC temp > 40F?', theme: 'weather', yesTokenId: 'ty-c', noTokenId: 'tn-c', polyYesMid: 0.50, umaRiskLevel: 'LOW', hoursToExpiry: 24 },
           // Tier 3: NegRisk Pair

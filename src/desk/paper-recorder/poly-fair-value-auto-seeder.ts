@@ -90,7 +90,16 @@ export function autoSeedFairValues(
       skippedGuardCount++;
       continue;
     }
-    candidateById.set(cid, c);
+    const prev = candidateById.get(cid);
+    candidateById.set(cid, prev ? {
+      ...c,
+      kalshiYesMid: c.kalshiYesMid ?? prev.kalshiYesMid,
+      kalshiObservedAtMs: c.kalshiObservedAtMs ?? prev.kalshiObservedAtMs,
+      kalshiTicker: c.kalshiTicker ?? prev.kalshiTicker,
+      kalshiEquivalencePassed: c.kalshiEquivalencePassed || prev.kalshiEquivalencePassed,
+      weatherModelProbYes: c.weatherModelProbYes ?? prev.weatherModelProbYes,
+      weatherLabel: c.weatherLabel ?? prev.weatherLabel,
+    } : c);
   }
 
   const proposals: SeedProposal[] = [];

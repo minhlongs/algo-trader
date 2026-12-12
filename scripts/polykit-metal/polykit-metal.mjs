@@ -1083,9 +1083,11 @@ export function isCompiledDeskStale(repoRoot) {
         stack.push(full);
       } else if (ent.isFile() && ent.name.endsWith('.ts') && !ent.name.endsWith('.test.ts') && !ent.name.endsWith('.d.ts')) {
         try {
-          const rel = path.relative(srcRoot, full).replace(/\.ts$/, '.js');
-          const distJs = path.join(repoRoot, buildDir, 'desk', rel);
-          if (fs.existsSync(distJs) && fs.statSync(full).mtimeMs > fs.statSync(distJs).mtimeMs + 1000) {
+          const relTs = path.relative(srcRoot, full).replace(/\\/g, '/');
+          // Skip paths excluded in tsconfig.json (wiring/ and polymarket/trading-pipeline*.ts)
+          if (relTs.startsWith('wiring/') || /^polymarket\/trading-pipeline.*\.ts$/.test(relTs)) continue;
+          const distJs = path.join(repoRoot, buildDir, 'desk', relTs.replace(/\.ts$/, '.js'));
+          if (!fs.existsSync(distJs) || fs.statSync(full).mtimeMs > fs.statSync(distJs).mtimeMs + 1000) {
             return true;
           }
         } catch {

@@ -43,7 +43,7 @@ export function isMarketActionableCandidate(
   if (hasOpenTradeForMarket(tm.conditionId)) return false;
   const skip = activeSkipMap[tm.conditionId];
   if (skip && skip.expiresAt > curNow) return false;
-  const fv = fairValues.get(tm.conditionId);
+  const fv = fairValues.get(tm.conditionId.trim().toLowerCase());
   if (fv && fv.expires_at > curNow + 180_000) return false;
   if (saturated.has(tm.theme) && !hasPrunedArm) return false;
   return true;
@@ -63,8 +63,8 @@ export function rankWatchMarkets(
     if (bTrig >= 0 && aTrig < 0) return 1;
     if (aTrig >= 0 && bTrig >= 0) return aTrig - bTrig;
 
-    const aUncal = !fairValues.has(a.conditionId) ? 1 : 0;
-    const bUncal = !fairValues.has(b.conditionId) ? 1 : 0;
+    const aUncal = !fairValues.has(a.conditionId.trim().toLowerCase()) ? 1 : 0;
+    const bUncal = !fairValues.has(b.conditionId.trim().toLowerCase()) ? 1 : 0;
     const aUncap = !saturatedSet.has(a.theme) ? 1 : 0;
     const bUncap = !saturatedSet.has(b.theme) ? 1 : 0;
     if (aUncap !== bUncap) return bUncap - aUncap;
