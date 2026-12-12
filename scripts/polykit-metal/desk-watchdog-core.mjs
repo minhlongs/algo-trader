@@ -14,7 +14,22 @@ export const DEFAULT_WATCHDOG_CONFIG = Object.freeze({
   backendFailureThreshold: 3, // 3 consecutive failed ticks (90s) before restarting backend
   maxRestartsPerHour: 5,
   backoffSec: [5, 15, 45, 90, 180],
+  multiAssetScanIntervalMs: 30 * 60 * 1000, // 30 min non-blocking paper shadow scan
 });
+
+export function shouldRunMultiAssetShadowScan({
+  nowMs,
+  lastRunMs = 0,
+  intervalMs = DEFAULT_WATCHDOG_CONFIG.multiAssetScanIntervalMs,
+  paused = false,
+  inFlight = false,
+}) {
+  if (paused || inFlight || !Number.isFinite(nowMs) || !Number.isFinite(intervalMs) || intervalMs <= 0) {
+    return false;
+  }
+  if (!Number.isFinite(lastRunMs) || lastRunMs <= 0) return true;
+  return Math.abs(nowMs - lastRunMs) >= intervalMs;
+}
 
 const HOUR_MS = 3_600_000;
 

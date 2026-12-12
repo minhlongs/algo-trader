@@ -10,6 +10,7 @@ import {
   computeBackoffMs,
   evaluateWatchdogTick,
   pruneRestartWindow,
+  shouldRunMultiAssetShadowScan,
 } from '../../scripts/polykit-metal/desk-watchdog-core.mjs';
 import { classifyCoreWaveExit } from '../../scripts/core-auto/qwen-code.mjs';
 import { buildTrustedClaudeJson } from '../../scripts/polykit-metal/polykit-metal.mjs';
@@ -242,4 +243,13 @@ test('cool-fast profile trims M1 Max peak wattage/RAM and adaptive quiet cooldow
   // 12s on quiet watch, 25s on zeroStreak >= 5
   assert.equal(computeAdaptiveQuietCooldownMs({ handoff: { tradesEnteredLastTurn: 0, lastMode: 'watch', consecutiveZeroTradeTurns: 2 } }), 12_000);
   assert.equal(computeAdaptiveQuietCooldownMs({ handoff: { tradesEnteredLastTurn: 0, lastMode: 'watch', consecutiveZeroTradeTurns: 6 } }), 25_000);
+});
+
+test('shouldRunMultiAssetShadowScan enforces 30m cadence, pause-all respect, and inFlight guard', () => {
+  const nowMs = 1_800_000_000_000;
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: 0, paused: false, inFlight: false }), true);
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: 0, paused: true, inFlight: false }), false);
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: 0, paused: false, inFlight: true }), false);
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: nowMs - 10 * 60_000 }), false);
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: nowMs - 30 * 60_000 }), true);
 });
