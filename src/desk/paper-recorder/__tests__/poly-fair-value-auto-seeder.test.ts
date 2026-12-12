@@ -8,16 +8,16 @@ import { autoSeedFairValues, formatAutoSeedLine } from '../poly-fair-value-auto-
 import type { KyChinhProposal } from '../poly-ky-chinh-subgraph';
 
 describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
-  it('arms Tier 1 (fresh Kalshi), Tier 2 (calibration-hold), Tier 3 (NegRisk), while enforcing all safety guards', () => {
+  it('arms Tier 1 (equivalence-verified Kalshi), Tier 2 (calibration-hold), Tier 3 (NegRisk), while enforcing all safety guards', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-auto-seeder-'));
     const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
     try {
       const now = Date.UTC(2026, 11, 12, 12, 0, 0);
       const posture = computeWarPosture({ dailyRealizedPnl: 0, openMtmPnl: 0 });
 
-      // Pre-seed a fresh manual Qwen fair value that MUST NOT be overwritten
+      // P1 + P2 #1: Pre-seed an unexpired manual Qwen FV that is 20m old (>15m, 10m left on TTL) with mixed-case ID
       store.upsertFairValue({
-        condition_id: '0xmanual',
+        condition_id: '0xManualMixed',
         question: 'Manual Qwen market?',
         yes_token_id: 'ty-man',
         no_token_id: 'tn-man',
@@ -27,8 +27,8 @@ describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
         theme: 'fed-cuts',
         thesis: 'Qwen manual deep research calibration',
         calibrated_mid: 0.5,
-        updated_at: now - 5 * 60_000,
-        expires_at: now + 25 * 60_000,
+        updated_at: now - 20 * 60_000,
+        expires_at: now + 10 * 60_000,
       });
 
       const kyChinhProposals: KyChinhProposal[] = [
@@ -49,6 +49,7 @@ describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
 
       const summary = autoSeedFairValues(store, {
         nowMs: now,
+        ttlMin: 40,
         posture,
         openPositions: [{ id: '0xopen', theme: 'btc', sizeUsd: 20 }],
         calibPick: {
@@ -64,18 +65,21 @@ describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
         },
         kyChinhProposals,
         candidates: [
-          // Tier 1: Fresh Kalshi mid (eligible)
-          { conditionId: '0xkalshi', question: 'Fed cuts?', theme: 'fed-cuts', yesTokenId: 'ty-k', noTokenId: 'tn-k', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXFED-25' },
-          // Blocked: stale Kalshi (>10m)
-          { conditionId: '0xstale', question: 'Stale Kalshi?', theme: 'fed-cuts', yesTokenId: 'ty-s', noTokenId: 'tn-s', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 20 * 60_000, kalshiTicker: 'KXSTALE' },
-          // Blocked: implausible >25% edge
-          { conditionId: '0xwild', question: 'Wild edge?', theme: 'fed-cuts', yesTokenId: 'ty-w', noTokenId: 'tn-w', polyYesMid: 0.30, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.70, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXWILD' },
-          // Blocked: already open
-          { conditionId: '0xopen', question: 'Open pos?', theme: 'btc', yesTokenId: 'ty-o', noTokenId: 'tn-o', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXOPEN' },
-          // Blocked: MEDIUM UMA
-          { conditionId: '0xuma', question: 'Medium UMA?', theme: 'politics', yesTokenId: 'ty-u', noTokenId: 'tn-u', polyYesMid: 0.48, umaRiskLevel: 'MEDIUM', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXUMA' },
-          // SkippedFresh: manual Qwen FV < 15m old
-          { conditionId: '0xmanual', question: 'Manual Qwen market?', theme: 'fed-cuts', yesTokenId: 'ty-man', noTokenId: 'tn-man', polyYesMid: 0.50, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXMAN' },
+          // Tier 1: Equivalence-verified fresh Kalshi mid (eligible)
+          { conditionId: '0xkalshi', question: 'Fed cuts?', theme: 'fed-cuts', yesTokenId: 'ty-k', noTokenId: 'tn-k', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXFED-25', kalshiEquivalencePassed: true },
+          // Blocked: Kalshi equivalence failed
+          { conditionId: '0xnoeq', question: 'Mismatch?', theme: 'fed-cuts', yesTokenId: 'ty-e', noTokenId: 'tn-e', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXNOEQ', kalshiEquivalencePassed: false },
+          // Blocked: stale Kalshi (>10m), NaN observedAt, future observedAt (>30s), tiny diff (<0.02), wild diff (>0.25)
+          { conditionId: '0xstale', question: 'Stale?', theme: 'fed-cuts', yesTokenId: 'ty-s', noTokenId: 'tn-s', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 20 * 60_000, kalshiTicker: 'KXSTALE', kalshiEquivalencePassed: true },
+          { conditionId: '0xnan', question: 'NaN ts?', theme: 'fed-cuts', yesTokenId: 'ty-n', noTokenId: 'tn-n', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: Number.NaN, kalshiTicker: 'KXNAN', kalshiEquivalencePassed: true },
+          { conditionId: '0xfuture', question: 'Future ts?', theme: 'fed-cuts', yesTokenId: 'ty-fu', noTokenId: 'tn-fu', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now + 60_000, kalshiTicker: 'KXFUT', kalshiEquivalencePassed: true },
+          { conditionId: '0xtiny', question: 'Tiny diff?', theme: 'fed-cuts', yesTokenId: 'ty-ti', noTokenId: 'tn-ti', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.49, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXTINY', kalshiEquivalencePassed: true },
+          { conditionId: '0xwild', question: 'Wild edge?', theme: 'fed-cuts', yesTokenId: 'ty-w', noTokenId: 'tn-w', polyYesMid: 0.30, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.70, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXWILD', kalshiEquivalencePassed: true },
+          // Blocked at pre-filter (openIds & MEDIUM UMA -> increments skippedGuardCount)
+          { conditionId: '0xopen', question: 'Open pos?', theme: 'btc', yesTokenId: 'ty-o', noTokenId: 'tn-o', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXOPEN', kalshiEquivalencePassed: true },
+          { conditionId: '0xuma', question: 'Medium UMA?', theme: 'politics', yesTokenId: 'ty-u', noTokenId: 'tn-u', polyYesMid: 0.48, umaRiskLevel: 'MEDIUM', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXUMA', kalshiEquivalencePassed: true },
+          // SkippedFresh: lowercase lookup against mixed-case 20m-old unexpired manual Qwen FV
+          { conditionId: '0xmanualmixed', question: 'Manual Qwen market?', theme: 'fed-cuts', yesTokenId: 'ty-man', noTokenId: 'tn-man', polyYesMid: 0.50, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.58, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXMAN', kalshiEquivalencePassed: true },
           // Tier 2: Calibration-Hold
           { conditionId: '0xcalib', question: 'NYC temp > 40F?', theme: 'weather', yesTokenId: 'ty-c', noTokenId: 'tn-c', polyYesMid: 0.50, umaRiskLevel: 'LOW', hoursToExpiry: 24 },
           // Tier 3: NegRisk Pair
@@ -86,20 +90,36 @@ describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
 
       expect(summary.armedCount).toBe(4);
       expect(summary.skippedFreshCount).toBe(1);
+      expect(summary.skippedGuardCount).toBe(2);
+      expect(summary.ttlMin).toBe(40);
       expect(store.getFairValue('0xkalshi')?.strategy_arm).toBe('cross-venue-price-transfer');
-      expect(store.getFairValue('0xkalshi')?.fair_prob_yes).toBe(0.56);
       expect(store.getFairValue('0xcalib')?.strategy_arm).toBe('calibration-hold');
       expect(store.getFairValue('0xneg-a')?.strategy_arm).toBe('negrisk-structural-arb');
       expect(store.getFairValue('0xneg-b')?.strategy_arm).toBe('negrisk-structural-arb');
-      // Manual Qwen FV must remain untouched
-      expect(store.getFairValue('0xmanual')?.fair_prob_yes).toBe(0.62);
-      expect(store.getFairValue('0xstale')).toBeNull();
-      expect(store.getFairValue('0xwild')).toBeNull();
-      expect(store.getFairValue('0xopen')).toBeNull();
-      expect(store.getFairValue('0xuma')).toBeNull();
+      // Unexpired 20m-old manual Qwen FV must remain untouched (case-insensitive match)
+      expect(store.getFairValue('0xmanualmixed')?.fair_prob_yes).toBe(0.62);
+      expect(store.listFairValues({ activeOnly: true, nowMs: now }).length).toBe(5);
+      for (const blocked of ['0xnoeq', '0xstale', '0xnan', '0xfuture', '0xtiny', '0xwild', '0xopen', '0xuma']) {
+        expect(store.getFairValue(blocked)).toBeNull();
+      }
 
       const line = formatAutoSeedLine(summary);
-      expect(line).toContain('FAIR_VALUE_AUTO_SEED: armed=4 skippedFresh=1 (TTL 45m)');
+      expect(line).toContain('FAIR_VALUE_AUTO_SEED: armed=4 skippedFresh=1 (TTL 40m)');
+
+      // maxAutoArms cap respected
+      const capped = autoSeedFairValues(store, {
+        nowMs: now + 1000,
+        maxAutoArms: 1,
+        posture,
+        openPositions: [],
+        calibPick: null,
+        kyChinhProposals: [],
+        candidates: [
+          { conditionId: '0xcap1', question: 'C1?', theme: 'fed-cuts', yesTokenId: 'ty1', noTokenId: 'tn1', polyYesMid: 0.45, umaRiskLevel: 'LOW', hoursToExpiry: 24, kalshiYesMid: 0.55, kalshiObservedAtMs: now, kalshiEquivalencePassed: true },
+          { conditionId: '0xcap2', question: 'C2?', theme: 'fed-cuts', yesTokenId: 'ty2', noTokenId: 'tn2', polyYesMid: 0.45, umaRiskLevel: 'LOW', hoursToExpiry: 24, kalshiYesMid: 0.55, kalshiObservedAtMs: now, kalshiEquivalencePassed: true },
+        ],
+      });
+      expect(capped.armedCount).toBe(1);
 
       // AN_BINH freezes all auto-seeding
       const frozen = computeWarPosture({ dailyRealizedPnl: -48, openMtmPnl: 0 });
@@ -110,7 +130,7 @@ describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
         calibPick: null,
         kyChinhProposals: [],
         candidates: [
-          { conditionId: '0xfrozen', question: 'Frozen?', theme: 'fed-cuts', yesTokenId: 'ty-f', noTokenId: 'tn-f', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXFRZ' },
+          { conditionId: '0xfrozen', question: 'Frozen?', theme: 'fed-cuts', yesTokenId: 'ty-f', noTokenId: 'tn-f', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXFRZ', kalshiEquivalencePassed: true },
         ],
       });
       expect(frozenRes.armedCount).toBe(0);

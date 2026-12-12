@@ -2015,6 +2015,9 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         const subgraphCandidates: SubgraphCandidate[] = [];
         const calibrationCandidates: CalibrationCandidate[] = [];
         const autoSeedCandidates: AutoSeedCandidate[] = [];
+        const crossVenueEquivalentIds = new Set(
+          crossVenueRows.filter((r) => r.signal !== null).map((r) => r.conditionId.trim().toLowerCase()),
+        );
         if (weather) {
           for (const sig of weather.signals) {
             shadowCandidates.push({
@@ -2139,6 +2142,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               kalshiYesMid: intel?.kalshi?.yesMid ?? null,
               kalshiObservedAtMs: intel?.kalshi?.observedAtMs ?? null,
               kalshiTicker: intel?.kalshi?.ticker ?? null,
+              kalshiEquivalencePassed: crossVenueEquivalentIds.has(inspect.conditionId.trim().toLowerCase()),
             });
             const order = prescribeTacticalOrder({
               posture,
@@ -2205,16 +2209,20 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         if (calibLine) {
           packetLines.push('', calibLine);
         }
-        const autoSeedSummary = autoSeedFairValues(store, {
-          candidates: autoSeedCandidates,
-          calibPick,
-          kyChinhProposals,
-          openPositions: openExposureNodes,
-          posture,
-        });
-        const autoSeedLine = formatAutoSeedLine(autoSeedSummary);
-        if (autoSeedLine) {
-          packetLines.push('', autoSeedLine);
+        try {
+          const autoSeedSummary = autoSeedFairValues(store, {
+            candidates: autoSeedCandidates,
+            calibPick,
+            kyChinhProposals,
+            openPositions: openExposureNodes,
+            posture,
+          });
+          const autoSeedLine = formatAutoSeedLine(autoSeedSummary);
+          if (autoSeedLine) {
+            packetLines.push('', autoSeedLine);
+          }
+        } catch {
+          // Non-fatal: auto-seeding fair values must never abort scout-packet output
         }
         try {
           const handoffFile =

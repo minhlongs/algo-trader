@@ -69,10 +69,10 @@ export function listFairValues(
     .all(limit) as unknown as FairValueRow[];
 }
 
-/** Get one fair value by condition_id, or null. */
+/** Get one fair value by condition_id (case-insensitive, trimmed), or null. */
 export function getFairValue(db: DatabaseSync, conditionId: string): FairValueRow | null {
   const row = db
-    .prepare('SELECT * FROM poly_fair_values WHERE condition_id = ?')
+    .prepare('SELECT * FROM poly_fair_values WHERE LOWER(TRIM(condition_id)) = LOWER(TRIM(?)) LIMIT 1')
     .get(conditionId);
   return (row as unknown as FairValueRow) ?? null;
 }
