@@ -8,6 +8,7 @@ import { resolveQwenCodeConfig } from '../../scripts/core-auto/qwen-code.mjs';
 import { claimMissionForSlot, readActiveLeases, releaseSlotLease } from '../../scripts/core-auto/mission-lease.mjs';
 import { runSafeMainMerge } from '../../scripts/core-auto/safe-main-merge.mjs';
 import { discoverEvergreenMissions } from '../../scripts/core-opt-evergreen-queue.mjs';
+import { pickMissionForSlot } from '../../scripts/core-opt-metrics.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
@@ -128,3 +129,34 @@ test('colab-max-speed-server.sh configures L4 24GB for 2-tab + subagent concurre
   assert.match(sh, /--cont-batching/);
   assert.doesNotMatch(sh, /--no-cache-idle-slots/);
 });
+
+test('pickMissionForSlot honors claimed lease and gives Slot 2 a disjoint mission from Slot 1', () => {
+  const leaseRootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pick-slot-'));
+  try {
+    const report = {
+      postmortem: {
+        findings: [
+          { id: 'PM-LIVE-LINTER', weight: 25, targetFiles: ['src/a.ts'], testFile: 'src/__tests__/a.test.ts' },
+          { id: 'PM-LIVE-DEVIL-AB', weight: 22, targetFiles: ['src/b.ts'], testFile: 'src/__tests__/b.test.ts' },
+        ],
+      },
+      alpha: { findings: [] },
+    };
+    // Slot 1 claims PM-LIVE-DEVIL-AB with a live owner PID (process.pid)
+    claimMissionForSlot({
+      leaseRootDir,
+      slot: 1,
+      pid: process.pid,
+      candidates: [report.postmortem.findings[1]],
+    });
+    // Slot 1 must keep its claimed mission (not silently flip back to findings[0])
+    const s1 = pickMissionForSlot(report, 1, { leaseRootDir });
+    assert.equal(s1?.id, 'PM-LIVE-DEVIL-AB');
+    // Slot 2 must pick disjoint PM-LIVE-LINTER
+    const s2 = pickMissionForSlot(report, 2, { leaseRootDir });
+    assert.equal(s2?.id, 'PM-LIVE-LINTER');
+  } finally {
+    fs.rmSync(leaseRootDir, { recursive: true, force: true });
+  }
+});
+

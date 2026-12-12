@@ -25,7 +25,7 @@ import {
   discoverEvergreenMissions,
 } from './core-opt-evergreen-queue.mjs';
 import { evaluateLivePolyLogTriggers } from './core-opt-live-triggers.mjs';
-import { claimMissionForSlot, releaseSlotLease } from './core-auto/mission-lease.mjs';
+import { claimMissionForSlot, readActiveLeases, releaseSlotLease } from './core-auto/mission-lease.mjs';
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
@@ -915,8 +915,10 @@ export async function evaluateWakeDecision(cwd, opts = {}) {
   let peerConflict = false;
   if (allCandidates.length > 0 && slotNum >= 1 && opts.useLease !== false) {
     try {
+      const ownerPid = Number(opts.ownerPid || process.env.QWEN_CODE_OWNER_PID || process.pid);
       const leaseRes = claimMissionForSlot({
         slot: slotNum,
+        pid: Number.isInteger(ownerPid) && ownerPid > 1 ? ownerPid : process.pid,
         candidates: allCandidates,
         persist: Boolean(opts.claimLease),
       });
@@ -991,14 +993,40 @@ function appendLoopLog(args) {
   return tsvPath;
 }
 
+export function pickMissionForSlot(report, slotNum, { leaseRootDir } = {}) {
+  const allCandidates = [...(report?.postmortem?.findings || []), ...(report?.alpha?.findings || [])];
+  if (allCandidates.length === 0) return null;
+  if (Number.isInteger(slotNum) && slotNum >= 1) {
+    try {
+      const active = readActiveLeases(leaseRootDir ? { leaseRootDir } : {});
+      const ownLease = active.find((l) => Number(l.slot) === slotNum);
+      if (ownLease) {
+        const matched = allCandidates.find((c) => c.id === ownLease.missionId);
+        if (matched) return matched;
+      }
+      const res = claimMissionForSlot({
+        ...(leaseRootDir ? { leaseRootDir } : {}),
+        slot: slotNum,
+        candidates: allCandidates,
+        persist: false,
+      });
+      return res.mission;
+    } catch {
+      return allCandidates[0];
+    }
+  }
+  return allCandidates[0];
+}
+
 async function readCoreHandoff(args, getReport) {
   const handoffPath = path.resolve(args.get('handoff-file') || DEFAULT_HANDOFF_PATH);
+  const slotNum = Number(args.get('slot') || process.env.QWEN_CODE_SLOT || 0);
   if (fs.existsSync(handoffPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(handoffPath, 'utf8'));
       const report = typeof getReport === 'function' ? await getReport() : getReport;
-      // Always elevate Tier-0 Trade Post-Mortem or Tier-0B Alpha R&D if active!
-      const topMission = report?.postmortem?.findings?.[0] || report?.alpha?.findings?.[0] || null;
+      // Always elevate Tier-0 Trade Post-Mortem or Tier-0B Alpha R&D if active (respecting slot lease)!
+      const topMission = pickMissionForSlot(report, slotNum);
       if (topMission && !String(parsed.nextTier || '').includes(topMission.id)) {
         const tierLabel = topMission.id.startsWith('EVERGREEN-')
           ? 'Tier 1 Evergreen'
@@ -1036,7 +1064,7 @@ async function readCoreHandoff(args, getReport) {
       };
     }
   }
-  const topMission = report.postmortem?.findings?.[0] || report.alpha?.findings?.[0] || null;
+  const topMission = pickMissionForSlot(report, slotNum);
   const nextFiles = topMission
     ? topMission.targetFiles
     : (report.topFiles || []).slice(0, 2).map((f) => f.file);
@@ -1346,10 +1374,12 @@ async function runCli() {
 
   if (args.has('should-wake')) {
     const slotNum = Number(args.get('slot') || process.env.QWEN_CODE_SLOT || 1);
+    const ownerPid = Number(args.get('owner-pid') || process.env.QWEN_CODE_OWNER_PID || 0);
     const wake = await evaluateWakeDecision(cwd, {
       dbPath: args.get('db'),
       polyHandoffPath: args.get('poly-handoff'),
       slot: slotNum,
+      ownerPid: Number.isInteger(ownerPid) && ownerPid > 1 ? ownerPid : undefined,
       claimLease: args.has('slot') || Boolean(process.env.QWEN_CODE_SLOT),
     });
     if (args.has('json')) {
