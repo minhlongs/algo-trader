@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { computeDeterministicJitterMs, shouldRunMultiAssetShadowScan } from '../../scripts/polykit-metal/desk-watchdog-core.mjs';
 import { findGgufPart1, pruneOldTranscripts } from '../../scripts/polykit-metal/polykit-metal.mjs';
+import { computeMetalServerPlan } from '../../scripts/polykit-metal/hardware-profile.mjs';
 import { createMetalGatewayServer } from '../../scripts/polykit-metal/metal-gateway.mjs';
 import {
   applySignedOtaRelease,
@@ -294,3 +295,34 @@ test('Fleet Go-Live P0/P1: SSRF guard, first-run boot jitter, LaunchAgent fleet 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Kongming M1 Max 64GB & Fleet 32GB Metal profiles enforce unified KV, similarity=0.5, no-reasoning-preserve, and MTP-5', () => {
+  const plan64 = computeMetalServerPlan(
+    { isAppleSilicon: true, platform: 'darwin', arch: 'arm64', totalRamGb: 64, pCores: 8, wiredLimitMb: 0 },
+    { modelPath: '/tmp/model.gguf' },
+  );
+  assert.equal(plan64.tier, 'max-resident-64gb+');
+  assert.equal(plan64.ctxSize, 131072);
+  assert.equal(plan64.parallel, 3);
+  assert.equal(plan64.perSlotCtxSize, 65536);
+  assert.equal(plan64.kvTypeK, 'q8_0');
+  assert.equal(plan64.kvTypeV, 'q4_0');
+  assert.ok(plan64.args.includes('--slot-prompt-similarity'));
+  assert.ok(plan64.args.includes('0.5'));
+  assert.ok(plan64.args.includes('--no-reasoning-preserve'));
+  assert.ok(plan64.args.includes('--no-cache-idle-slots'));
+  assert.ok(plan64.args.includes('5'));
+
+  const plan32 = computeMetalServerPlan(
+    { isAppleSilicon: true, platform: 'darwin', arch: 'arm64', totalRamGb: 32, pCores: 8, wiredLimitMb: 0 },
+    { modelPath: '/tmp/model-iq3.gguf' },
+  );
+  assert.equal(plan32.tier, 'pro-max-iq3-24-36gb');
+  assert.equal(plan32.recommendedQuant, 'UD-IQ3_XXS');
+  assert.equal(plan32.ctxSize, 49152);
+  assert.equal(plan32.parallel, 2);
+  assert.equal(plan32.perSlotCtxSize, 32768);
+  assert.equal(plan32.kvTypeV, 'q4_0');
+  assert.ok(plan32.args.includes('--no-reasoning-preserve'));
+});
+

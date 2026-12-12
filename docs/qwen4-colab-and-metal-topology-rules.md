@@ -42,7 +42,18 @@ Configure the Colab L4 `llama-server` (`scripts/core-auto/colab-max-speed-server
 --no-reasoning-preserve
 ```
 
-**Never pass `--no-cache-idle-slots` on Colab** (it wipes warm KV slots between turns).
+**Note on `--no-cache-idle-slots`:** Per `llama serve --help`, `--no-cache-idle-slots` *prevents* llama.cpp from offloading/clearing idle slots to CPU RAM prompt cache (`--cache-ram`). With `--cache-ram 0`, keeping `--no-cache-idle-slots` on Local Metal is safe and preserves `93%+` KV cache hit; on Colab with `--cache-ram 0` it is a no-op.
+
+### Local Apple Silicon Metal (`hardware-profile.mjs`) — 64GB vs 32GB Fleet
+
+| Setting | M1/M2/M3/M4 Max 64GB+ (`max-resident-64gb+`) | Fleet 32GB (`pro-max-iq3-24-36gb`) | Notes |
+|---|---|---|---|
+| **Quant** | `UD-IQ4_XS` (~30 GB) | `UD-IQ3_XXS` (~18 GB) | 32GB wired cap ~21–24 GB |
+| **Unified KV / Slots** | `ctx=131072`, `parallel=3`, `per-slot=65536` | `ctx=49152`, `parallel=2`, `per-slot=32768` | Qwen4 hybrid (`q8_0/q4_0`) adds only `+0.39 GB` for 131k/3-slot |
+| **KV Quant** | `K=q8_0 / V=q4_0` (target & draft) | `K=q8_0 / V=q4_0` (target & draft) | Saves ~340 MB KV at 131k |
+| **Slot Protection** | `--slot-prompt-similarity 0.5`, `--no-cache-idle-slots`, `--cache-ram 0` | Same | Stops background calls (`sim ~0.16`) from hijacking Slot 0 |
+| **Reasoning / MTP** | `--no-reasoning-preserve`, `--spec-draft-n-max 5 --spec-draft-p-min 0.40` | Same | Keeps `41.8 tok/s` Metal decode; stops `<think>` history bloat |
+| **Workload** | **100% SOLO `qwen-poly`** (never share with `qwen-code`) | **100% SOLO `qwen-poly --headless`** | Metal prefill is `206–336 tok/s` (6–9× slower than L4 `1,831 tok/s`) |
 
 ### Why 2-Tab Infrastructure Makes 1 Solo Tab Stronger (Live Measured 2026-12-12)
 
