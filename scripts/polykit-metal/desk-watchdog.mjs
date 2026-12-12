@@ -42,6 +42,7 @@ function resolvePaths() {
     handoffPath: path.join(repoRoot, 'data', 'poly-next-input.json'),
     coreHandoffPath: path.join(repoRoot, 'data', 'core-next-input.json'),
     coreChainPath: path.join(codeStateDir, 'chain-core.json'),
+    coreUiPidPath: path.join(codeStateDir, 'qwen-code-ui.pid'),
     pauseAllPath: path.join(stateDir, 'pause-all'), pausePolyPath: path.join(stateDir, 'pause-poly'),
     pauseCorePath: path.join(codeStateDir, 'pause-core'), pauseCodePath: path.join(codeStateDir, 'pause-code'),
     polyTrackerPath: path.join(stateDir, 'relay-poly.json'), codeTrackerPath: path.join(codeStateDir, 'relay-core.json'),
@@ -78,8 +79,9 @@ async function probeBackendHealth() {
   try { if ((await fetch('http://127.0.0.1:8091/health', { signal: AbortSignal.timeout(8000) })).ok) return true; } catch { /* fallback */ }
   try {
     const gwOk = (await fetch('http://127.0.0.1:8091/gateway/health', { signal: AbortSignal.timeout(3000) })).ok;
-    if (gwOk && findPids('llama serve.*--port 8090').length > 0) return true;
-  } catch { /* down */ }
+    const llamaOk = gwOk && (await fetch('http://127.0.0.1:8090/health', { signal: AbortSignal.timeout(6000) })).ok;
+    if (llamaOk) return true;
+  } catch { /* down or wedged */ }
   return false;
 }
 
@@ -112,8 +114,16 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
   const codePids = findPids('qwen-code\\.mjs ui');
   const polyUpdatedAtMs = Number(handoff.updatedAtMs || 0);
   const polyStaleSec = polyUpdatedAtMs > 0 ? Math.max(0, Math.round((nowMs - polyUpdatedAtMs) / 1000)) : null;
-  const codeProgressMs = Math.max(mtimeMsSafe(paths.coreChainPath), mtimeMsSafe(paths.coreHandoffPath));
-  const codeStaleSec = codeProgressMs > 0 ? Math.max(0, Math.round((nowMs - codeProgressMs) / 1000)) : null;
+  const codeIntentionallyIdle = codeTracker.pausedReason === 'idle-no-alpha-hypotheses';
+  const codeProgressMs = Math.max(
+    mtimeMsSafe(paths.coreChainPath),
+    mtimeMsSafe(paths.coreHandoffPath),
+    mtimeMsSafe(paths.coreUiPidPath),
+  );
+  const codeStaleSec =
+    !codeIntentionallyIdle && codeProgressMs > 0
+      ? Math.max(0, Math.round((nowMs - codeProgressMs) / 1000))
+      : null;
 
   const tick = evaluateWatchdogTick({
     nowMs,
@@ -133,8 +143,10 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
       spawnSync(process.execPath, ['--no-warnings', scriptPath, ...args], { cwd: paths.repoRoot, stdio: 'ignore', timeout: 45_000 });
     };
 
-    if (tick.services.backend.action === 'restart') recover('backend', [], paths.polyScript, ['start']);
-    else {
+    if (tick.services.backend.action === 'restart') {
+      history.backendFailures = 0;
+      recover('backend', [], paths.polyScript, ['start']);
+    } else {
       if (tick.services.poly.action === 'restart') recover('poly', polyPids, paths.polyScript, ['ui', '--open-terminal']);
       if (tick.services.code.action === 'restart') recover('code', codePids, paths.codeScript, ['ui', '--open-terminal']);
     }

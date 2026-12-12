@@ -99,7 +99,8 @@ function writeJson(filePath, obj) {
 function formatCompactPoly(h) {
   if (!h) return 'No data/poly-next-input.json found yet; run `poly-ledger handoff --show`.';
   const skips = Object.keys(h.skipMarkets || {}).length;
-  const zeroStreak = Number(h.consecutiveZeroTradeTurns ?? 0);
+  const rawStreak = Number(h.consecutiveZeroTradeTurns ?? 0);
+  const zeroStreak = Number.isFinite(rawStreak) ? rawStreak : 0;
   const prevMode = h.lastMode || 'watch';
   const forceDeepRotation = zeroStreak >= 6 && prevMode === 'watch';
   const nextMode = forceDeepRotation ? 'deep-tournament' : (h.recommendedNextMode || 'watch');
