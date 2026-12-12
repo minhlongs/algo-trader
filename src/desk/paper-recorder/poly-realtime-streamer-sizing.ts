@@ -17,9 +17,15 @@ import type { ShortHorizonBarrierGuard } from './poly-realtime-streamer-types';
  */
 export function armMinEdgeFloor(strategyArm: string, baseMinEdge: number): number {
   if (strategyArm === 'macro-consensus-arb') return Math.max(baseMinEdge, 0.07);
-  if (strategyArm === 'catalyst-news-lag' || strategyArm === 'barrier-vol-quant') {
-    return Math.max(baseMinEdge, 0.06);
-  }
+  if (strategyArm === 'catalyst-news-lag') return Math.max(baseMinEdge, 0.06);
+  // PM-LIVE-WKSF6: barrier-vol-quant floor raised from 6.0% to 6.5% to match the tick gate
+  // threshold. The tick gate (engine-tick.ts:236) checks `nEdge * edgeMultiplier < 0.065`
+  // using best-ask prices, but the entry gate (entry-gate.ts:251) previously only required
+  // 6.0% using VWAP prices. This 0.5% gap allowed trades with thin edges (6.0-6.5%) to slip
+  // through when best-ask edge at tick time was higher than VWAP edge at entry time.
+  // `paper-1797096373785-wksf6` (35.6h, NO @ 0.789, 6.0% VWAP edge) passed both gates and
+  // stopped at -790bps CLV (-$3.50). Aligning both gates to 6.5% closes this gap.
+  if (strategyArm === 'barrier-vol-quant') return Math.max(baseMinEdge, 0.065);
   if (strategyArm === 'smart-money-flow') return Math.max(baseMinEdge, 0.055);
   return baseMinEdge;
 }

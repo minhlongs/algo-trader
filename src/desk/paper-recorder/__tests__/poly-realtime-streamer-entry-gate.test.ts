@@ -81,7 +81,8 @@ describe('poly-realtime-streamer-sizing (companion module)', () => {
   it('armMinEdgeFloor applies per-arm floors and never lowers the base floor', () => {
     expect(armMinEdgeFloor('macro-consensus-arb', 0.05)).toBeCloseTo(0.07, 10);
     expect(armMinEdgeFloor('catalyst-news-lag', 0.05)).toBeCloseTo(0.06, 10);
-    expect(armMinEdgeFloor('barrier-vol-quant', 0.05)).toBeCloseTo(0.06, 10);
+    // PM-LIVE-WKSF6: barrier-vol-quant floor raised from 6.0% to 6.5% to match tick gate.
+    expect(armMinEdgeFloor('barrier-vol-quant', 0.05)).toBeCloseTo(0.065, 10);
     expect(armMinEdgeFloor('smart-money-flow', 0.05)).toBeCloseTo(0.055, 10);
     expect(armMinEdgeFloor('overreaction-fade', 0.05)).toBeCloseTo(0.05, 10);
     // A base floor above the arm floor wins (Math.max semantics).
