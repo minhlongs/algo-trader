@@ -50,6 +50,32 @@ function pruneOldStateFiles(stateDir, now) {
   }
 }
 
+function splitShellSegments(cmd) {
+  const segs = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < cmd.length; i += 1) {
+    const ch = cmd[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < cmd.length) { cur += ch + cmd[++i]; continue; }
+      if (ch === quote) quote = '';
+      cur += ch;
+    } else if (ch === '\'' || ch === '"') {
+      quote = ch;
+      cur += ch;
+    } else if (ch === '\\' && i + 1 < cmd.length) {
+      cur += ch + cmd[++i];
+    } else if (/[;|&()\n`]/.test(ch)) {
+      if (cur.trim()) segs.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) segs.push(cur.trim());
+  return segs;
+}
+
 function tokenizeArgs(cmd) {
   const tokens = [];
   let cur = '';
@@ -62,7 +88,7 @@ function tokenizeArgs(cmd) {
       cur += ch;
     } else if (ch === '\'' || ch === '"') {
       quote = ch;
-    } else if (ch === '\\' && i + 1 < cmd.length) {
+    } else if (ch === '\\' && i + 1 < cmd.length && /[\s'"\\;|&()]/.test(cmd[i + 1])) {
       cur += cmd[++i];
     } else if (/\s/.test(ch)) {
       if (cur) { tokens.push(cur); cur = ''; }
@@ -74,17 +100,29 @@ function tokenizeArgs(cmd) {
   return tokens;
 }
 
-function isForcePushCommand(cmd) {
-  const tokens = tokenizeArgs(String(cmd || ''));
-  const gitIdx = tokens.findIndex((t) => path.basename(t).toLowerCase() === 'git');
-  if (gitIdx < 0) return false;
-  const pushIdx = tokens.findIndex((t, i) => i > gitIdx && t.toLowerCase() === 'push');
-  if (pushIdx < 0) return false;
-  for (let i = pushIdx + 1; i < tokens.length; i += 1) {
-    const t = tokens[i];
-    if (t === '--force' || t === '--force-if-includes') return true;
-    if (/^-[a-zA-Z]*f[a-zA-Z]*$/.test(t)) return true;
-    if (t.startsWith('+') && t.length > 1) return true;
+function isForcePushCommand(cmd, depth = 0) {
+  if (depth > 3) return false;
+  for (const seg of splitShellSegments(String(cmd || ''))) {
+    const tokens = tokenizeArgs(seg);
+    if (tokens.length === 0) continue;
+    const base0 = tokens[0].replace(/^.*[/\\]/, '').toLowerCase();
+    if (/^(?:sh|bash|zsh|dash|ksh)(?:\.exe)?$/.test(base0)) {
+      const cIdx = tokens.findIndex((t, i) => i > 0 && /^-[a-zA-Z]*c$/.test(t));
+      if (cIdx > 0 && tokens[cIdx + 1] && isForcePushCommand(tokens[cIdx + 1], depth + 1)) return true;
+    }
+    const gitIdx = tokens.findIndex((t) => {
+      const b = t.replace(/^.*[/\\]/, '').toLowerCase();
+      return b === 'git' || b === 'git.exe';
+    });
+    if (gitIdx < 0) continue;
+    const pushIdx = tokens.findIndex((t, i) => i > gitIdx && t.toLowerCase() === 'push');
+    if (pushIdx < 0) continue;
+    for (let i = pushIdx + 1; i < tokens.length; i += 1) {
+      const t = tokens[i];
+      if (t === '--force' || t === '--force-if-includes') return true;
+      if (/^-[a-zA-Z]*f[a-zA-Z]*$/.test(t)) return true;
+      if (t.startsWith('+') && t.length > 1) return true;
+    }
   }
   return false;
 }
