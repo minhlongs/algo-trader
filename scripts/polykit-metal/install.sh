@@ -2,7 +2,7 @@
 # install.sh — 1-Command Apple Silicon (M1/M2/M3/M4 Pro/Max/Ultra) PolyKit Metal Installer.
 #
 # Usage:
-#   ./scripts/polykit-metal/install.sh --check             # Preflight-only check (RAM/disk/Node/curl/claude)
+#   ./scripts/polykit-metal/install.sh --check             # Preflight-only check (RAM/disk/Node/uv/curl/pnpm/claude)
 #   ./scripts/polykit-metal/install.sh                     # Full setup (llama + Qwen4 ~30 GB + shims + workspace)
 #   ./scripts/polykit-metal/install.sh --skip-model        # Setup shims & lean workspace only (skip ~30 GB GGUF)
 #   ./scripts/polykit-metal/install.sh --no-install-llama  # Skip llama installer (use existing binary or remote)
@@ -12,6 +12,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+ORIG_PATH="${PATH:-}"
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 CHECK_ONLY=0
@@ -76,12 +77,14 @@ else
 fi
 
 if ! command -v node >/dev/null 2>&1; then
-  fail "Node.js (>= 22) not found. Install via: brew install node"
+  fail "Node.js (>= 22.5) not found. Install via: brew install node"
 else
   NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+  NODE_MINOR="$(node -p 'process.versions.node.split(".")[1]' 2>/dev/null || echo 0)"
   [[ "$NODE_MAJOR" =~ ^[0-9]+$ ]] || NODE_MAJOR=0
-  if [[ "$NODE_MAJOR" -lt 22 ]]; then
-    fail "Node.js >= 22 required for built-in node:sqlite (found $(node -v 2>/dev/null || echo unknown))."
+  [[ "$NODE_MINOR" =~ ^[0-9]+$ ]] || NODE_MINOR=0
+  if [[ "$NODE_MAJOR" -lt 22 ]] || { [[ "$NODE_MAJOR" -eq 22 ]] && [[ "$NODE_MINOR" -lt 5 ]]; }; then
+    fail "Node.js >= 22.5 required for built-in node:sqlite (found $(node -v 2>/dev/null || echo unknown))."
   else
     ok "Node.js: $(node -v)"
   fi
@@ -93,16 +96,30 @@ elif command -v curl >/dev/null 2>&1; then
   ok "curl: $(command -v curl)"
 fi
 
-if ! command -v brew >/dev/null 2>&1; then
-  warn "Homebrew not found (optional; useful for installing node/pnpm)."
+if [[ "$SKIP_MODEL" -eq 0 ]]; then
+  if command -v uvx >/dev/null 2>&1; then
+    ok "Model downloader: uvx ($(command -v uvx))"
+  elif command -v python3 >/dev/null 2>&1 && python3 -c 'import huggingface_hub' >/dev/null 2>&1; then
+    ok "Model downloader: python3 huggingface_hub"
+  else
+    fail "Model downloader missing ('uvx' or python3 'huggingface_hub' needed for ~30 GB GGUF). Install uv via: curl -LsSf https://astral.sh/uv/install.sh | sh (or 'brew install uv')"
+  fi
+fi
+
+if ! command -v pnpm >/dev/null 2>&1; then
+  warn "pnpm not found (recommended for CLI/Cockpit). Enable via: corepack enable && corepack prepare pnpm@latest --activate (or 'npm install -g pnpm')"
 else
-  ok "Homebrew: $(brew --prefix)"
+  ok "pnpm: $(pnpm -v 2>/dev/null || command -v pnpm)"
 fi
 
 if ! command -v claude >/dev/null 2>&1; then
   warn "Claude Code CLI ('claude') not found yet. Install via: npm install -g @anthropic-ai/claude-code"
 else
   ok "Claude Code CLI: $(command -v claude)"
+fi
+
+if [[ ":$ORIG_PATH:" != *":$HOME/.local/bin:"* ]]; then
+  warn "~/.local/bin is not in your shell PATH yet. Add: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc && source ~/.zshrc"
 fi
 
 if [[ "$FAILURES" -gt 0 ]]; then
@@ -136,12 +153,12 @@ cat <<'EOF'
 
 ====================================================================
   PolyKit Metal Installed Successfully (100% Paper Mode / $0)
-  Add ~/.local/bin to PATH if not already present, then run:
-    polykit-metal start                             # Boot Metal (:8090) + Gateway (:8091) [cool-fast]
-    node scripts/polykit-metal/desk-watchdog.mjs start  # Self-healing watchdog + 30m multi-asset scan
-    pnpm exec tsx src/desk/cli/cashclaw-cli.ts paper-ledger desk-ui --port 4190  # Cockpit UI
-    polykit-metal ui --open-terminal                # Launch autonomous /poly-live TUI
-    polykit-metal stop                              # Instant 0W GPU thermal kill-switch
+  Ensure ~/.local/bin is in PATH, then run in order:
+    1) polykit-metal start                              # Boot Metal (:8090) + Gateway (:8091) [cool-fast]
+    2) polykit-metal ui --open-terminal                 # Launch autonomous /poly-live TUI
+    3) node scripts/polykit-metal/desk-watchdog.mjs start  # Self-healing watchdog + 30m multi-asset scan
+    4) (Separate tab) poly-ledger desk-ui --port 4190   # Bloomberg Dark Cockpit http://127.0.0.1:4190
+    Stop all: node scripts/polykit-metal/desk-watchdog.mjs stop && polykit-metal stop
 ====================================================================
 EOF
 
