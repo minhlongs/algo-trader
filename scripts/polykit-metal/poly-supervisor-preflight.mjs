@@ -13,9 +13,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 
-const DEFAULT_HW_BRAKE_SLEEP_SEC = 60;
-const DEFAULT_QUIET_BYPASS_SLEEP_SEC = 90;
-const MAX_CONSECUTIVE_BYPASSES = 2;
+const DEFAULT_HW_BRAKE_SLEEP_SEC = 45;
+const DEFAULT_QUIET_BYPASS_SLEEP_SEC = 25;
+const MAX_CONSECUTIVE_BYPASSES = 1;
 
 export function sampleHostLoad(env = process.env) {
   if (env.POLYKIT_HW_MOCK_JSON) {
@@ -83,7 +83,7 @@ export function evaluateSupervisorPreflight({
   consecutiveBypasses = 0,
   openPositionCount = null,
   urgentAlertCount = 0,
-  loadRatioThreshold = 1.35,
+  loadRatioThreshold = 2.2,
 } = {}) {
   const cpuCount = Math.max(1, Number(hw?.cpuCount || 8));
   const load1 = Number(hw?.load1 ?? 0);
