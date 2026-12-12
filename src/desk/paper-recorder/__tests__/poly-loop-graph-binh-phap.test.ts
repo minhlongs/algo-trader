@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { evaluateClusterExposure, resolveMacroCluster } from '../poly-exposure-graph';
 import { formatKyChinhProposalLines, generateKyChinhProposals } from '../poly-ky-chinh-subgraph';
+import { formatCalibrationHoldLine, selectCalibrationHoldCandidate } from '../poly-calibration-selector';
 import { computeWarPosture } from '../poly-binh-phap-engine';
 import { executeKyChinhBasket } from '../poly-binh-phap-basket';
 import { SqlitePaperStore } from '../sqlite-paper-store';
@@ -156,5 +157,58 @@ describe('Loop + Graph Binh Pháp (Exposure Graph + KY_CHINH Subgraph)', () => {
     });
     expect(basketBlocked.allowed).toBe(false);
     expect(basketBlocked.effectiveCount).toBe(3.5);
+
+    // P2: kyUsd-first rounding in $10.00-$14.28 band keeps totalUsd strictly equal to rawTotal (never inflated)
+    const tightPair = generateKyChinhProposals({
+      posture,
+      bankrollUsd: 260,
+      candidates: [
+        { conditionId: '0xp1', question: 'P1', theme: 'fed-cuts', eventGroupKey: 'fomc:negrisk', side: 'YES', entryPrice: 0.50, estProbYes: 0.55, netEdge: 0.05, isNegRisk: true },
+        { conditionId: '0xp2', question: 'P2', theme: 'fed-cuts', eventGroupKey: 'fomc:negrisk', side: 'NO', entryPrice: 0.50, estProbYes: 0.45, netEdge: 0.05, isNegRisk: true },
+      ],
+    });
+    // Each leg Kelly = 260 * 0.25 * (0.05 / 0.50) = 6.50 -> sum = 13.00 -> kyUsd=5.00, chinhUsd=8.00 -> total=13.00
+    expect(tightPair).toHaveLength(1);
+    expect(tightPair[0]!.totalStakeUsd).toBe(13);
+    expect(tightPair[0]!.legs[0].sizeUsd).toBe(8);
+    expect(tightPair[0]!.legs[1].sizeUsd).toBe(5);
+  });
+
+  it('Brier Calibration Velocity: selects shortest <=72h LOW-UMA cluster-safe candidate when resolvedBrierCount < 10', () => {
+    const posture = computeWarPosture({ dailyRealizedPnl: 0, openMtmPnl: 0 });
+    const pick = selectCalibrationHoldCandidate({
+      posture,
+      resolvedBrierCount: 0,
+      bankrollUsd: 1000,
+      openPositions: [
+        { id: '0xo1', theme: 'btc', sizeUsd: 20 },
+        { id: '0xo2', theme: 'btc', sizeUsd: 20 },
+        { id: '0xo3', theme: 'eth-crypto', sizeUsd: 20 },
+      ],
+      candidates: [
+        // Blocked by crypto-beta cluster saturation
+        { conditionId: '0xcrypto', question: 'SOL > 200?', theme: 'sol', side: 'YES', entryPrice: 0.5, estProbYes: 0.58, netEdge: 0.08, hoursToExpiry: 12, umaRiskLevel: 'LOW' },
+        // Rejected by MEDIUM UMA
+        { conditionId: '0xmed', question: 'Subjective?', theme: 'weather', side: 'YES', entryPrice: 0.5, estProbYes: 0.58, netEdge: 0.08, hoursToExpiry: 10, umaRiskLevel: 'MEDIUM' },
+        // Rejected by >72h expiry
+        { conditionId: '0xlong', question: 'Next month?', theme: 'weather', side: 'YES', entryPrice: 0.5, estProbYes: 0.58, netEdge: 0.08, hoursToExpiry: 120, umaRiskLevel: 'LOW' },
+        // Eligible uncorrelated 24h LOW-UMA
+        { conditionId: '0xclean24', question: 'NYC temp > 40F?', theme: 'weather', side: 'YES', entryPrice: 0.5, estProbYes: 0.58, netEdge: 0.08, hoursToExpiry: 24, umaRiskLevel: 'LOW' },
+      ],
+    });
+    expect(pick).not.toBeNull();
+    expect(pick!.conditionId).toBe('0xclean24');
+    expect(pick!.sizeUsd).toBeLessThanOrEqual(15);
+    expect(formatCalibrationHoldLine(pick, 0)).toContain('CALIBRATION_HOLD (0/10 resolved Brier)');
+
+    // Auto-disables once >= 10 resolved Brier samples exist
+    expect(
+      selectCalibrationHoldCandidate({
+        posture,
+        resolvedBrierCount: 10,
+        openPositions: [],
+        candidates: [{ conditionId: '0xclean24', question: 'NYC temp?', theme: 'weather', side: 'YES', entryPrice: 0.5, estProbYes: 0.58, netEdge: 0.08, hoursToExpiry: 24, umaRiskLevel: 'LOW' }],
+      }),
+    ).toBeNull();
   });
 });

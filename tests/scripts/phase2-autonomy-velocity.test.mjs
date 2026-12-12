@@ -34,6 +34,14 @@ test('P2-1: supervisor preflight sleeps on hw-brake and bypasses quiet watch tur
     });
     assert.equal(hwBrakeAfterCap.action, 'wake-llm');
 
+    // Critical memory pressure (vmPressure=4) bypasses the consecutive hw-brake cap to protect the host
+    const criticalVmBrake = evaluateSupervisorPreflight({
+      handoff: { recommendedNextMode: 'deep-tournament', consecutiveZeroTradeTurns: 0 },
+      hw: { cpuCount: 10, load1: 5.0, vmPressure: 4, thermalThrottled: false },
+      consecutiveHwBrakes: 1,
+    });
+    assert.equal(criticalVmBrake.action, 'sleep-hw-brake');
+
     // Normal macOS I/O-wait loadavg (31.5 on 10 cores, vm=1) must NOT stall qwen-poly
     const normalLoad = evaluateSupervisorPreflight({
       handoff: { recommendedNextMode: 'deep-tournament', consecutiveZeroTradeTurns: 0 },

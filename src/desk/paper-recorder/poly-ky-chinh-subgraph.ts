@@ -75,8 +75,9 @@ function sizePair(
   const rawTotal = Math.min(posture.maxStakeUsd, kellySum);
   if (rawTotal < 10) return null;
 
-  const chinhUsd = Math.max(5, r2(rawTotal * 0.65));
-  const kyUsd = Math.max(5, r2(rawTotal - chinhUsd));
+  const kyUsd = Math.max(5, r2(rawTotal * 0.35));
+  const chinhUsd = r2(rawTotal - kyUsd);
+  if (chinhUsd < 5) return null;
   const totalUsd = r2(chinhUsd + kyUsd);
   if (totalUsd > posture.maxStakeUsd + 1e-6) return null;
 

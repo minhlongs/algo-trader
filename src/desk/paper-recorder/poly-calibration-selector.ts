@@ -1,0 +1,102 @@
+/**
+ * poly-calibration-selector.ts — 0-Token Brier Calibration-Hold Candidate Selector (<115 LOC).
+ *
+ * When settled binary resolutions (`resolved_outcome IN ('YES','NO')`) are below `targetResolvedCount`
+ * (default 10), surfaces the best short-dated (<=72h), LOW-UMA, cluster-safe `calibration-hold`
+ * candidate ($10-$15, held to binary settlement) in `scout-packet` so real Brier calibration builds quickly.
+ */
+
+import { resolveEffectiveBankrollUsd } from './poly-binh-phap-engine';
+import type { WarPostureState } from './poly-binh-phap-types';
+import { evaluateClusterExposure, type ExposureNode } from './poly-exposure-graph';
+
+export interface CalibrationCandidate {
+  readonly conditionId: string;
+  readonly question: string;
+  readonly theme: string;
+  readonly side: 'YES' | 'NO';
+  readonly entryPrice: number;
+  readonly estProbYes: number;
+  readonly netEdge: number;
+  readonly hoursToExpiry: number | null;
+  readonly umaRiskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
+}
+
+export interface CalibrationHoldPick {
+  readonly conditionId: string;
+  readonly question: string;
+  readonly theme: string;
+  readonly side: 'YES' | 'NO';
+  readonly entryPrice: number;
+  readonly estProbYes: number;
+  readonly netEdge: number;
+  readonly hoursToExpiry: number;
+  readonly sizeUsd: number;
+}
+
+const r2 = (n: number): number => Math.round(n * 100) / 100;
+
+export function selectCalibrationHoldCandidate(input: {
+  readonly candidates: readonly CalibrationCandidate[];
+  readonly openPositions: readonly ExposureNode[];
+  readonly posture: WarPostureState;
+  readonly resolvedBrierCount: number;
+  readonly bankrollUsd?: number;
+  readonly maxHoursToExpiry?: number;
+  readonly targetResolvedCount?: number;
+}): CalibrationHoldPick | null {
+  const target = input.targetResolvedCount ?? 10;
+  if (input.resolvedBrierCount >= target) return null;
+  if (input.posture.mode === 'AN_BINH' || input.posture.maxStakeUsd < 10) return null;
+
+  const maxHours = input.maxHoursToExpiry ?? 72;
+  const bankrollUsd = resolveEffectiveBankrollUsd(input.bankrollUsd);
+  const maxStake = Math.min(15, input.posture.maxStakeUsd);
+
+  const eligible: CalibrationHoldPick[] = [];
+  for (const c of input.candidates) {
+    if (!c.conditionId || c.umaRiskLevel !== 'LOW') continue;
+    if (c.hoursToExpiry === null || !Number.isFinite(c.hoursToExpiry) || c.hoursToExpiry <= 1 || c.hoursToExpiry > maxHours) {
+      continue;
+    }
+    if (!Number.isFinite(c.entryPrice) || c.entryPrice < 0.15 || c.entryPrice > 0.85) continue;
+    if (!Number.isFinite(c.netEdge) || c.netEdge < input.posture.minNetEdge - 1e-6 || c.netEdge > 0.35) continue;
+
+    const normTheme = c.theme.trim().toLowerCase();
+    if (!normTheme || normTheme === 'general' || normTheme === 'untagged') continue;
+
+    const kellyUsd = r2(bankrollUsd * 0.25 * (c.netEdge / Math.max(0.05, 1 - c.entryPrice)));
+    if (kellyUsd < 10) continue;
+    const sizeUsd = r2(Math.min(maxStake, kellyUsd));
+    if (sizeUsd < 10) continue;
+
+    const clusterCheck = evaluateClusterExposure({
+      openPositions: input.openPositions,
+      candidate: { id: c.conditionId, theme: normTheme, sizeUsd },
+      maxEffectiveCount: 3.0,
+    });
+    if (!clusterCheck.allowed) continue;
+
+    eligible.push({
+      conditionId: c.conditionId,
+      question: c.question,
+      theme: normTheme,
+      side: c.side,
+      entryPrice: c.entryPrice,
+      estProbYes: c.estProbYes,
+      netEdge: c.netEdge,
+      hoursToExpiry: c.hoursToExpiry,
+      sizeUsd,
+    });
+  }
+
+  if (eligible.length === 0) return null;
+  // Prefer shortest time-to-resolution, then highest netEdge
+  eligible.sort((a, b) => a.hoursToExpiry - b.hoursToExpiry || b.netEdge - a.netEdge);
+  return eligible[0]!;
+}
+
+export function formatCalibrationHoldLine(pick: CalibrationHoldPick | null, resolvedBrierCount: number, target = 10): string | null {
+  if (!pick) return null;
+  return `CALIBRATION_HOLD (${resolvedBrierCount}/${target} resolved Brier): ${pick.conditionId} ${pick.side}@${pick.entryPrice.toFixed(3)} prob=${pick.estProbYes.toFixed(2)} $${pick.sizeUsd.toFixed(2)} (${pick.hoursToExpiry.toFixed(0)}h, LOW-UMA, theme=${pick.theme}) -> poly-ledger add --strategy calibration-hold --size ${pick.sizeUsd.toFixed(2)} (hold to binary settle)`;
+}
