@@ -73,11 +73,27 @@ test('applySignedOtaRelease enforces SHA-256, atomic A/B swap, <1s auto-rollback
     const goodSha = computeFileSha256(bundle);
     const pauseAllPath = path.join(dir, 'state', 'pause-all');
 
-    // 1. SHA-256 mismatch -> fail-closed
+    // 1. SHA-256 mismatch, '..' version traversal, and out-of-tree releaseDir -> fail-closed
     const badShaRes = await applySignedOtaRelease({
       baseDir: dir, version: 'v1.0.0', expectedSha256: '0'.repeat(64), artifactPath: bundle, releaseDir: r1, pauseAllPath,
     });
     assert.equal(badShaRes.status, 'SHA256_MISMATCH');
+    const badVerRes = await applySignedOtaRelease({
+      baseDir: dir, version: '..', expectedSha256: goodSha, artifactPath: bundle, releaseDir: r1, pauseAllPath,
+    });
+    assert.equal(badVerRes.status, 'INVALID_VERSION');
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-ota-out-'));
+    try {
+      const outRes = await applySignedOtaRelease({
+        baseDir: dir, version: 'v1.0.0', expectedSha256: goodSha, artifactPath: bundle, releaseDir: outsideDir, pauseAllPath,
+      });
+      assert.equal(outRes.status, 'UNSAFE_RELEASE_DIR');
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+
+    const realR1 = fs.realpathSync(r1);
+    const realR2 = fs.realpathSync(r2);
 
     // 2. Valid v1.0.0 activation
     const v1Res = await applySignedOtaRelease({
@@ -86,7 +102,7 @@ test('applySignedOtaRelease enforces SHA-256, atomic A/B swap, <1s auto-rollback
     });
     assert.equal(v1Res.ok, true);
     assert.equal(v1Res.status, 'ACTIVATED');
-    assert.equal(fs.readlinkSync(path.join(dir, 'current')), r1);
+    assert.equal(fs.readlinkSync(path.join(dir, 'current')), realR1);
 
     // 3. Valid v1.0.1 activation -> atomic swap from r1 to r2
     const v2Res = await applySignedOtaRelease({
@@ -94,8 +110,8 @@ test('applySignedOtaRelease enforces SHA-256, atomic A/B swap, <1s auto-rollback
       healthCheckFn: async () => true,
     });
     assert.equal(v2Res.ok, true);
-    assert.equal(v2Res.previousTarget, r1);
-    assert.equal(fs.readlinkSync(path.join(dir, 'current')), r2);
+    assert.equal(v2Res.previousTarget, realR1);
+    assert.equal(fs.readlinkSync(path.join(dir, 'current')), realR2);
 
     // 4. Failed healthcheck on v1.0.2 -> instant auto-rollback back to r2!
     const rbRes = await applySignedOtaRelease({
@@ -104,7 +120,7 @@ test('applySignedOtaRelease enforces SHA-256, atomic A/B swap, <1s auto-rollback
     });
     assert.equal(rbRes.ok, false);
     assert.equal(rbRes.status, 'ROLLED_BACK');
-    assert.equal(fs.readlinkSync(path.join(dir, 'current')), r2);
+    assert.equal(fs.readlinkSync(path.join(dir, 'current')), realR2);
 
     // 5. Remote Global Kill-Switch -> immediately writes pause-all and halts
     const killRes = await applySignedOtaRelease({

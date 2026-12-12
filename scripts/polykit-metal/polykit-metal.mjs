@@ -1482,18 +1482,19 @@ export function classifyDeskSessionExit({
 
 export function pruneOldTranscripts(claudeHome, keepCount = 20) {
   const projectsDir = path.join(claudeHome, 'projects');
-  if (!fs.existsSync(projectsDir)) return 0;
   let removed = 0;
   try {
+    const rootSt = fs.lstatSync(projectsDir);
+    if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) return 0;
     const files = [];
-    for (const sub of fs.readdirSync(projectsDir)) {
-      const subPath = path.join(projectsDir, sub);
+    for (const sub of fs.readdirSync(projectsDir, { withFileTypes: true })) {
+      if (!sub.isDirectory() || sub.isSymbolicLink()) continue;
+      const subPath = path.join(projectsDir, sub.name);
       try {
-        if (!fs.statSync(subPath).isDirectory()) continue;
-        for (const f of fs.readdirSync(subPath)) {
-          if (!f.endsWith('.jsonl')) continue;
-          const full = path.join(subPath, f);
-          files.push({ full, mtimeMs: fs.statSync(full).mtimeMs });
+        for (const entry of fs.readdirSync(subPath, { withFileTypes: true })) {
+          if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.jsonl')) continue;
+          const full = path.join(subPath, entry.name);
+          files.push({ full, mtimeMs: fs.lstatSync(full).mtimeMs });
         }
       } catch { /* ignore unreadable subdir */ }
     }
