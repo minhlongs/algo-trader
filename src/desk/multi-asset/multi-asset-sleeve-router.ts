@@ -21,8 +21,10 @@ import {
   type MultiAssetAllocationPlan,
 } from './multi-asset-hrp-allocator';
 
+export type MultiAssetDataMode = 'LIVE_PUBLIC_FEED' | 'INPUT_SNAPSHOT' | 'DEMO_FIXTURE';
+
 export interface MultiAssetScanInput {
-  readonly dataMode?: 'INPUT_SNAPSHOT' | 'DEMO_FIXTURE';
+  readonly dataMode?: MultiAssetDataMode;
   readonly totalPaperEquityUsd: number;
   readonly dailyRealizedPnlUsd: number;
   readonly postureMode: string;
@@ -37,7 +39,7 @@ export interface MultiAssetScanInput {
 export interface MultiAssetScanResult {
   readonly timestampIso: string;
   readonly liveTradingEnabled: false;
-  readonly dataMode: 'INPUT_SNAPSHOT' | 'DEMO_FIXTURE';
+  readonly dataMode: MultiAssetDataMode;
   readonly regime: RegimeFilterVerdict;
   readonly allocation: MultiAssetAllocationPlan;
   readonly fundingBasis: FundingBasisVerdict | null;

@@ -45,6 +45,7 @@ import {
   formatCompactMultiAssetPacket,
   runMultiAssetSleeveScan,
 } from '../multi-asset/multi-asset-sleeve-router';
+import { fetchLiveMultiAssetFeed } from '../multi-asset/multi-asset-live-feed';
 import {
   closeTradeEarlyLive,
   evaluateStrategyTournament,
@@ -960,14 +961,15 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
 
   ledgerCmd
     .command('multi-asset-scan')
-    .description('Run 4-sleeve Multi-Asset QuantLib scan from a snapshot JSON (--input <path>) or explicit --demo fixture (100% Paper)')
+    .description('Run 4-sleeve Multi-Asset QuantLib scan (--live public feed, --input <path>, or --demo fixture; 100% Paper)')
+    .option('--live', 'Fetch strictly public read-only Hyperliquid + Binance funding & ETH/BTC ticks (zero API keys)')
     .option('--input <path>', 'Path to real read-only market snapshot JSON (recentMarketReturns, fundingQuotes, pairLabel, pairSeries)')
     .option('--demo', 'Explicitly run with labeled synthetic DEMO_FIXTURE inputs (never used silently)')
     .option('--json', 'Output structured JSON instead of compact qwen-poly packet')
     .option('--equity <usd>', 'Paper equity base in USD (default: 1000)', '1000')
-    .action(async (opts: { input?: string; demo?: boolean; json?: boolean; equity?: string }) => {
-      if (!opts.input && !opts.demo) {
-        process.stderr.write('Error: provide --input <snapshot.json> for real market data or --demo for labeled fixture preview.\n');
+    .action(async (opts: { live?: boolean; input?: string; demo?: boolean; json?: boolean; equity?: string }) => {
+      if (!opts.live && !opts.input && !opts.demo) {
+        process.stderr.write('Error: provide --live (public read-only feeds), --input <snapshot.json>, or --demo for labeled fixture preview.\n');
         process.exitCode = 2;
         return;
       }
@@ -992,31 +994,52 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           store.close();
         }
       }
-      const snapshot = opts.input
-        ? (JSON.parse(fs.readFileSync(path.resolve(opts.input), 'utf8')) as {
-            recentMarketReturns?: number[];
-            fundingQuotes?: Array<{ venueId: string; symbol: string; fundingRate: number; fundingIntervalHours: number; markPrice: number; takerFeeRate: number }>;
-            pairLabel?: string;
-            pairSeries?: Array<{ priceY: number; priceX: number }>;
-            polymarketMidPrice?: number;
-            polymarketInventory?: number;
-          })
-        : {
-            recentMarketReturns: [0.004, -0.003, 0.006, 0.002, -0.001, 0.005],
-            fundingQuotes: [
-              { venueId: 'hyperliquid', symbol: 'BTC-PERP', fundingRate: 0.00018, fundingIntervalHours: 1, markPrice: 92000, takerFeeRate: 0.00035 },
-              { venueId: 'binance', symbol: 'BTC-PERP', fundingRate: 0.0001, fundingIntervalHours: 8, markPrice: 92005, takerFeeRate: 0.0004 },
-            ],
-            pairLabel: 'ETH/BTC',
-            pairSeries: [
-              { priceY: 3200, priceX: 92000 }, { priceY: 3210, priceX: 92100 }, { priceY: 3195, priceX: 92050 },
-              { priceY: 3205, priceX: 92200 }, { priceY: 3215, priceX: 92150 }, { priceY: 3260, priceX: 92100 },
-            ],
-            polymarketMidPrice: 0.54,
-            polymarketInventory: 0,
-          };
+      let dataMode: 'LIVE_PUBLIC_FEED' | 'INPUT_SNAPSHOT' | 'DEMO_FIXTURE' = 'DEMO_FIXTURE';
+      let snapshot: {
+        recentMarketReturns?: readonly number[];
+        fundingQuotes?: ReadonlyArray<{ venueId: string; symbol: string; fundingRate: number; fundingIntervalHours: number; markPrice: number; takerFeeRate: number }>;
+        pairLabel?: string;
+        pairSeries?: ReadonlyArray<{ priceY: number; priceX: number }>;
+        polymarketMidPrice?: number;
+        polymarketInventory?: number;
+      };
+      if (opts.live) {
+        dataMode = 'LIVE_PUBLIC_FEED';
+        const live = await fetchLiveMultiAssetFeed();
+        if (!live.ok) {
+          process.stderr.write(`Error: live public multi-asset feeds unavailable (${live.warnings.join('; ')})\n`);
+          process.exitCode = 1;
+          return;
+        }
+        snapshot = {
+          recentMarketReturns: live.recentMarketReturns,
+          fundingQuotes: live.fundingQuotes,
+          pairLabel: live.pairLabel,
+          pairSeries: live.pairSeries,
+          polymarketMidPrice: 0.5,
+          polymarketInventory: 0,
+        };
+      } else if (opts.input) {
+        dataMode = 'INPUT_SNAPSHOT';
+        snapshot = JSON.parse(fs.readFileSync(path.resolve(opts.input), 'utf8')) as typeof snapshot;
+      } else {
+        snapshot = {
+          recentMarketReturns: [0.004, -0.003, 0.006, 0.002, -0.001, 0.005],
+          fundingQuotes: [
+            { venueId: 'hyperliquid', symbol: 'BTC-PERP', fundingRate: 0.00018, fundingIntervalHours: 1, markPrice: 92000, takerFeeRate: 0.00035 },
+            { venueId: 'binance', symbol: 'BTC-PERP', fundingRate: 0.0001, fundingIntervalHours: 8, markPrice: 92005, takerFeeRate: 0.0004 },
+          ],
+          pairLabel: 'ETH/BTC',
+          pairSeries: [
+            { priceY: 3200, priceX: 92000 }, { priceY: 3210, priceX: 92100 }, { priceY: 3195, priceX: 92050 },
+            { priceY: 3205, priceX: 92200 }, { priceY: 3215, priceX: 92150 }, { priceY: 3260, priceX: 92100 },
+          ],
+          polymarketMidPrice: 0.54,
+          polymarketInventory: 0,
+        };
+      }
       const res = await runMultiAssetSleeveScan({
-        dataMode: opts.input ? 'INPUT_SNAPSHOT' : 'DEMO_FIXTURE',
+        dataMode,
         totalPaperEquityUsd: Math.max(100, Number(opts.equity) || 1000),
         dailyRealizedPnlUsd,
         postureMode,
@@ -1027,6 +1050,17 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         polymarketMidPrice: snapshot.polymarketMidPrice,
         polymarketInventory: snapshot.polymarketInventory ?? 0,
       });
+      if (dataMode === 'LIVE_PUBLIC_FEED') {
+        try {
+          const outPath = path.join(path.dirname(dbPath), 'multi-asset-latest.json');
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          const tmp = `${outPath}.${process.pid}.tmp`;
+          fs.writeFileSync(tmp, `${JSON.stringify(res, null, 2)}\n`, 'utf8');
+          fs.renameSync(tmp, outPath);
+        } catch {
+          // Non-fatal snapshot cache write
+        }
+      }
       process.stdout.write(`${opts.json ? JSON.stringify(res, null, 2) : formatCompactMultiAssetPacket(res)}\n`);
     });
 
