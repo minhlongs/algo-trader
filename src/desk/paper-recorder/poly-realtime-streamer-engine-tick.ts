@@ -207,10 +207,11 @@ export class StreamerTick extends StreamerExecution {
     // zero-drift Brownian motion model probabilities become unreliable over longer timeframes
     // where sigma1m underestimates true jump risk accumulation. The `paper-1797033637125-eeam1`
     // trade had 12.4% raw edge; after 50% haircut = 6.2%, below the 6.5% standard threshold.
-    // PM-LIVE-WVEOD: inclusive `>=` boundary — `paper-1797051698231-wveod` sat at exactly
-    // 48.0h left and escaped the strict `>` check, passing 8.1% raw edge uncut before a
-    // -518bps CLV stop-loss. Use the shared guard resolver so tick gating and entry-gate
-    // sizing can never disagree on the horizon boundary again.
+    // PM-LIVE-WVEOD: inclusive `>=` boundary + 0.05h tolerance — `paper-1797051698231-wveod`
+    // displayed "48.0h left" (toFixed(1)) while its true hoursLeft was 47.97h, escaping the
+    // strict `>` check and passing 8.1% raw edge uncut before a -518bps CLV stop-loss.
+    // Use the shared guard resolver so tick gating and entry-gate sizing can never
+    // disagree on the horizon boundary again.
     const shGuard = resolveShortHorizonBarrierGuard(
       {
         conditionId: tm.conditionId,

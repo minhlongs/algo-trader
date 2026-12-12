@@ -42,13 +42,24 @@ export const SHORT_HORIZON_BARRIER_EDGE_HAIRCUT = 0.5;
  * Long-horizon barriers get a 50% edge haircut (symmetric to PM-03 short-horizon guard)
  * to account for model unreliability over extended timeframes.
  *
- * PM-LIVE-WVEOD fix: the threshold is inclusive (`>= 48`, not `> 48`). The
- * `paper-1797051698231-wveod` NO entry at 0.6218 landed at exactly 48.0h left —
- * one minute below the old strict `> 48` boundary — so the long-horizon haircut
- * never engaged, the full 8.1% raw model edge passed the 6.5% gate uncut, and the
- * position was stopped at -518bps CLV (-$3.25) when ETH chop moved the barrier.
+ * PM-LIVE-WVEOD fix: the threshold is inclusive (`>= 48`, not `> 48`) AND carries
+ * a 0.05h (3-minute) tolerance band. The `paper-1797051698231-wveod` NO entry at
+ * 0.6218 reported "48.0h left" via `toFixed(1)` while its true remaining time was
+ * 47.9727h (endDate 2026-12-14T05:00:00Z from Gamma) — inside the old strict
+ * `> 48` boundary it could never be guarded, so the full 8.1% raw model edge
+ * passed the 6.5% gate uncut and the position was stopped at -518bps CLV (-$3.25).
+ * A point-exact `>= 48` would still miss 47.97h; the tolerance band guarantees any
+ * horizon that ROUNDS to >=48.0h at one decimal is guarded. The band is far below
+ * the 24h short-horizon threshold, so no candidate can satisfy both guards.
  */
 export const LONG_HORIZON_BARRIER_HOURS = 48;
+
+/**
+ * PM-LIVE-WVEOD tolerance (hours) subtracted from the long-horizon threshold so a
+ * candidate whose hoursLeft rounds to 48.0h at one decimal (thesis display format)
+ * is guarded even when its true value sits a few minutes below the boundary.
+ */
+export const LONG_HORIZON_BARRIER_TOLERANCE_HOURS = 0.05;
 
 /**
  * PM-LIVE-EEAM1 guard: edge haircut applied to long-horizon (>=48h) barrier candidates.
@@ -78,9 +89,10 @@ export function candidateHoursLeft(endDateIso: string | null, now: number): numb
  * PM-LIVE-EEAM1 extension: also exposes `isLongHorizon` flag for barriers >=48h
  * where Brownian motion model probabilities become unreliable. Long-horizon barriers
  * get a 50% edge haircut (symmetric to short-horizon guard) to account for model error.
- * PM-LIVE-WVEOD: the long-horizon comparison is inclusive (`>=`) so a candidate at
- * exactly 48.0h left is guarded identically to 48.1h — the strict `>` boundary let
- * `paper-1797051698231-wveod` slip through uncut at 48.0h and stop at -518bps CLV.
+ * PM-LIVE-WVEOD: the long-horizon comparison is inclusive (`>=`) with a 0.05h
+ * tolerance band, so a candidate at 47.97h (which displays as "48.0h" via
+ * toFixed(1)) is guarded identically to 48.1h — the strict `>` boundary let
+ * `paper-1797051698231-wveod` slip through uncut and stop at -518bps CLV.
  */
 export function resolveShortHorizonBarrierGuard(
   candidate: EntryCandidate,
@@ -91,7 +103,10 @@ export function resolveShortHorizonBarrierGuard(
     candidate.triggerSource === 'ws-barrier-quant';
   const hoursLeft = candidateHoursLeft(candidate.endDateIso, now);
   const isShortHorizon = isBarrier && hoursLeft !== null && hoursLeft < SHORT_HORIZON_BARRIER_HOURS;
-  const isLongHorizon = isBarrier && hoursLeft !== null && hoursLeft >= LONG_HORIZON_BARRIER_HOURS;
+  const isLongHorizon =
+    isBarrier &&
+    hoursLeft !== null &&
+    hoursLeft >= LONG_HORIZON_BARRIER_HOURS - LONG_HORIZON_BARRIER_TOLERANCE_HOURS;
 
   // PM-03: short-horizon gets 50% haircut + $20 stake cap
   // PM-LIVE-EEAM1: long-horizon gets 50% haircut (no stake cap, but reduced edge)

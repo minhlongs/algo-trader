@@ -1417,19 +1417,24 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(barrelFormatLongshotCalibrationLine(preScreen)).toContain('BLOCK_TAKER_LONGSHOT');
   });
 
-  // ── PM-LIVE-WVEOD replay: exact-48h boundary escape from the long-horizon guard ──
+  // ── PM-LIVE-WVEOD replay: sub-48h rounding escape from the long-horizon guard ──
   // Trade paper-1797051698231-wveod: barrier-vol-quant NO @ 0.6218, exit 0.5571,
   // pnl -$3.25, clv -518bps, reason stop-loss (manual Thu Quân close). Thesis:
   // "ETH spot=$1460.05 sigma1m=0.047% barrier=1500 ABOVE (48.0h left); edge=8.1%".
-  // Root cause: the long-horizon guard used a strict `hoursLeft > 48` comparison while
-  // the trade sat at exactly 48.0h — the PM-LIVE-EEAM1 50% edge haircut never engaged,
-  // so the full 8.1% raw Brownian edge cleared the 6.5% gate uncut. Fix: inclusive
-  // `>= 48` boundary in resolveShortHorizonBarrierGuard, and evaluateBarrierBot now
-  // reuses that shared resolver so tick gating and entry-gate sizing cannot diverge.
-  it('PM-LIVE-WVEOD replay: exact-48h barrier gets long-horizon haircut and blocks 8.1% raw edge', async () => {
+  // Root cause: the thesis "48.0h" is a toFixed(1) rendering — the real market
+  // (Gamma endDate 2026-12-14T05:00:00Z) left 47.9727h at entry, so the strict
+  // `hoursLeft > 48` long-horizon guard never engaged, the PM-LIVE-EEAM1 50% edge
+  // haircut stayed off, and the full 8.1% raw Brownian edge cleared the 6.5% gate.
+  // Fix: inclusive `>= 48 - 0.05h` tolerance boundary in resolveShortHorizonBarrierGuard
+  // (guards anything that ROUNDS to >=48.0h), and evaluateBarrierBot now reuses that
+  // shared resolver so tick gating and entry-gate sizing cannot diverge.
+  it('PM-LIVE-WVEOD replay: true-47.97h barrier gets long-horizon haircut and blocks 8.1% raw edge', async () => {
     const tradeTime = 1797051698231; // from trade ID paper-1797051698231-wveod
-    // Thesis reports 48.0h left at entry — reproduce the exact boundary condition.
-    const endDate = new Date(tradeTime + 48 * 3_600_000).toISOString();
+    // Real Gamma endDate for market 0x016178...0000 ("Will Ethereum reach $1,500
+    // December 7-13?"): 2026-12-14T05:00:00Z => hoursLeft 47.9727 at entry, which
+    // the thesis rendered as "48.0h" via toFixed(1). This is the ACTUAL escape value.
+    const endDate = '2026-12-14T05:00:00.000Z';
+    expect(candidateHoursLeft(endDate, tradeTime)).toBeCloseTo(47.9727, 3);
     const spotPrice = 1460.05;
     const sigma1m = 0.00047; // 0.047%
 
@@ -1456,7 +1461,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(nEdge).toBeCloseTo(0.0808, 3);
     expect(nEdge).toBeGreaterThanOrEqual(0.065); // raw edge cleared the old gate
 
-    // THE FIX: at exactly 48.0h the guard must now flag long-horizon (inclusive >=).
+    // THE FIX: at the true 47.97h the guard must now flag long-horizon (inclusive >=
+    // with 0.05h tolerance — anything that displays as "48.0h" is guarded).
     const guard = resolveShortHorizonBarrierGuard(
       {
         strategyArm: 'barrier-vol-quant',
@@ -1467,14 +1473,16 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     );
     expect(guard.isLongHorizon).toBe(true);
     expect(guard.isShortHorizon).toBe(false);
-    expect(guard.hoursLeft).toBeCloseTo(48, 1);
+    expect(guard.hoursLeft).toBeCloseTo(47.97, 1);
     expect(guard.edgeMultiplier).toBe(1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT);
 
     // After the 50% haircut the 8.1% raw edge drops to ~4.0% < 6.5% -> entry blocked.
     const hairCutEdge = nEdge * guard.edgeMultiplier;
     expect(hairCutEdge).toBeLessThan(0.065);
 
-    // Boundary monotonicity: 47.9h stays unguarded, 48.0h and 48.1h are guarded.
+    // Boundary monotonicity across the tolerance band: 47.9h (displays "47.9") stays
+    // unguarded; 47.95h (band edge), the true 47.97h, 48.0h and 48.1h are guarded.
+    // Under the old strict `> 48` check, 47.97h/48.0h would both be unguarded.
     const mkGuard = (hours: number) =>
       resolveShortHorizonBarrierGuard(
         {
@@ -1486,6 +1494,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       );
     expect(mkGuard(47.9).isLongHorizon).toBe(false);
     expect(mkGuard(47.9).edgeMultiplier).toBe(1);
+    expect(mkGuard(47.95).isLongHorizon).toBe(true);
+    expect(mkGuard(47.97).isLongHorizon).toBe(true);
     expect(mkGuard(48.0).isLongHorizon).toBe(true);
     expect(mkGuard(48.1).isLongHorizon).toBe(true);
 
