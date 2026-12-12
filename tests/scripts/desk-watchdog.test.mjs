@@ -282,3 +282,9 @@ test('shouldRunMultiAssetShadowScan enforces 30m cadence, pause-all/halt respect
   assert.equal(shouldRunMultiAssetShadowScan({ nowMs: Number.NaN, lastRunMs: 0 }), false);
   assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: 0, intervalMs: 0 }), false);
 });
+
+test('desk-watchdog keeps Slot 2 strictly opt-in via POLYKIT_CODE_SLOTS (never auto-spawns from leftover worktree)', () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts/polykit-metal/desk-watchdog.mjs'), 'utf8');
+  assert.match(src, /const slot2Enabled = Boolean\(process\.env\.POLYKIT_CODE_SLOTS\?\.includes\('2'\)\);/);
+  assert.doesNotMatch(src, /fs\.existsSync\(path\.join\(paths\.repoRoot,\s*'\.worktrees',\s*'qwen4-core-auto-2'\)\)/);
+});

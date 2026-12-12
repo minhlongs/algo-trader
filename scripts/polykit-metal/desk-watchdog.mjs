@@ -212,10 +212,8 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
   const slot2Dir = path.join(path.dirname(paths.coreUiPidPath), 'slot-2');
   const slot2PidFile = path.join(slot2Dir, 'qwen-code-ui.pid');
   const slot2Pid = readSlotPid(slot2PidFile);
-  const slot2Enabled =
-    process.env.POLYKIT_CODE_SLOTS?.includes('2') ||
-    Boolean(slot2Pid) ||
-    fs.existsSync(path.join(paths.repoRoot, '.worktrees', 'qwen4-core-auto-2'));
+  // Slot 2 is strictly opt-in via POLYKIT_CODE_SLOTS (1-tab peak-speed default; never auto-spawn from leftover worktree dir)
+  const slot2Enabled = Boolean(process.env.POLYKIT_CODE_SLOTS?.includes('2'));
   const polyUpdatedAtMs = Math.max(Number(handoff.updatedAtMs || 0), Number(handoff.heartbeatAtMs || 0));
   const polyStaleSec = polyUpdatedAtMs > 0 ? Math.max(0, Math.round((nowMs - polyUpdatedAtMs) / 1000)) : null;
   const codeIntentionallyIdle = codeTracker.pausedReason === 'idle-no-alpha-hypotheses';
