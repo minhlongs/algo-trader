@@ -20,10 +20,17 @@ test('P2-1: supervisor preflight sleeps on hw-brake and bypasses quiet watch tur
   try {
     const hwBrake = evaluateSupervisorPreflight({
       handoff: { recommendedNextMode: 'deep-tournament', consecutiveZeroTradeTurns: 0 },
-      hw: { cpuCount: 10, load1: 15.0, vmPressure: 1, thermalThrottled: false },
+      hw: { cpuCount: 10, load1: 23.0, vmPressure: 1, thermalThrottled: false },
     });
     assert.equal(hwBrake.action, 'sleep-hw-brake');
     assert.match(hwBrake.reason, /hw-brake/);
+
+    // Normal multi-tab Orca host load (14.5 on 10 cores) must NOT stall qwen-poly
+    const normalLoad = evaluateSupervisorPreflight({
+      handoff: { recommendedNextMode: 'deep-tournament', consecutiveZeroTradeTurns: 0 },
+      hw: { cpuCount: 10, load1: 14.5, vmPressure: 1, thermalThrottled: false },
+    });
+    assert.equal(normalLoad.action, 'wake-llm');
 
     const bypass1 = evaluateSupervisorPreflight({
       handoff: { recommendedNextMode: 'watch', consecutiveZeroTradeTurns: 5, watchPositions: [] },
@@ -35,7 +42,7 @@ test('P2-1: supervisor preflight sleeps on hw-brake and bypasses quiet watch tur
     const wakeAfterCap = evaluateSupervisorPreflight({
       handoff: { recommendedNextMode: 'watch', consecutiveZeroTradeTurns: 5, watchPositions: [] },
       hw: { cpuCount: 10, load1: 3.0, vmPressure: 1, thermalThrottled: false },
-      consecutiveBypasses: 2,
+      consecutiveBypasses: 1,
     });
     assert.equal(wakeAfterCap.action, 'wake-llm');
 

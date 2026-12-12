@@ -1627,26 +1627,29 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
   let fastExits = 0;
   let consecutiveRecoverableBreakers = 0;
   let consecutivePreflightBypasses = 0;
+  let supervisorLoopIter = 0;
 
   while (!fs.existsSync(cfg.pauseAllPath) && !fs.existsSync(cfg.pausePolyPath)) {
     pruneOldTranscripts(cfg.claudeHome, 20);
     const handoffPath = path.join(cfg.repoRoot, 'data', 'poly-next-input.json');
-    const preflight = evaluateSupervisorPreflight({
-      handoff: readHandoffSafe(handoffPath),
-      hw: sampleHostLoad(),
-      consecutiveBypasses: consecutivePreflightBypasses,
-    });
-    if (preflight.action === 'sleep-hw-brake' || preflight.action === 'bypass-zero-candidate') {
-      if (preflight.action === 'bypass-zero-candidate') {
-        consecutivePreflightBypasses += 1;
+    // Launch qwen-poly TUI immediately on first boot (iter 0); apply quiet/hw preflight between subsequent rotations
+    if (supervisorLoopIter > 0) {
+      const preflight = evaluateSupervisorPreflight({
+        handoff: readHandoffSafe(handoffPath),
+        hw: sampleHostLoad(),
+        consecutiveBypasses: consecutivePreflightBypasses,
+      });
+      if (preflight.action === 'sleep-hw-brake' || preflight.action === 'bypass-zero-candidate') {
+        if (preflight.action === 'bypass-zero-candidate') {
+          consecutivePreflightBypasses += 1;
+        }
         touchHandoffHeartbeat(handoffPath);
-      } else {
-        touchHandoffHeartbeat(handoffPath);
+        process.stdout.write(`[polykit-metal] supervisor preflight: ${preflight.reason} — sleeping ${preflight.sleepSec}s (0 LLM tokens)\n`);
+        await new Promise((r) => setTimeout(r, preflight.sleepSec * 1000));
+        continue;
       }
-      process.stdout.write(`[polykit-metal] supervisor preflight: ${preflight.reason} — sleeping ${preflight.sleepSec}s (0 LLM tokens)\n`);
-      await new Promise((r) => setTimeout(r, preflight.sleepSec * 1000));
-      continue;
     }
+    supervisorLoopIter += 1;
     consecutivePreflightBypasses = 0;
     if (!(await isEndpointHealthy(cfg, apiToken))) {
       await cmdStart(cfg, false);
