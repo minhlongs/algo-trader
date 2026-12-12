@@ -593,10 +593,14 @@ export function materializeRuntimeFiles(cfg, apiToken) {
   fs.mkdirSync(cfg.binDir, { recursive: true });
   fs.mkdirSync(path.join(cfg.repoRoot, 'data'), { recursive: true });
 
-  // Runtime harness manifest integrity check (~2ms): warn on drift, fail-closed when POLYKIT_STRICT_MANIFEST=1
+  // Runtime harness manifest integrity check (~2ms): warn on DRIFT/MISSING, fail-closed when POLYKIT_STRICT_MANIFEST=1
   const harnessState = inspectHarnessState(cfg);
-  if (harnessState.status === 'DRIFT') {
-    const msg = `[polykit-metal] WARN: harness/manifest.json drift detected (${harnessState.driftedFiles.join(', ')}); run 'polykit-metal harness-manifest --write' after verified edits.`;
+  if (harnessState.status !== 'READY') {
+    const detail =
+      harnessState.status === 'MISSING'
+        ? 'manifest.json missing'
+        : harnessState.driftedFiles.join(', ');
+    const msg = `[polykit-metal] WARN: harness/manifest.json integrity check ${harnessState.status} (${detail}); run 'polykit-metal harness-manifest --write' after verified edits.`;
     if (process.env.POLYKIT_STRICT_MANIFEST === '1') {
       throw new Error(msg);
     }
