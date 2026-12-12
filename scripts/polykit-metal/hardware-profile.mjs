@@ -81,7 +81,7 @@ export function computeMetalServerPlan(hw, opts = {}) {
   const pCores = Math.max(4, Number(hw?.pCores) || 8);
   const ramGb = Number(hw?.totalRamGb) || 0;
   const wiredLimitMb = Number(hw?.wiredLimitMb) || 0;
-  const threads = isMaxThermal ? Math.max(4, Math.min(12, pCores - 2)) : Math.max(4, Math.min(4, pCores - 2));
+  const threads = isMaxThermal ? Math.max(4, Math.min(12, pCores - 2)) : 4;
   const threadsBatch = isMaxThermal ? Math.max(6, Math.min(16, pCores)) : Math.max(4, Math.min(6, pCores));
 
   if (!hw?.isAppleSilicon) {

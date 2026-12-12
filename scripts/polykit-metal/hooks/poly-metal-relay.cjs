@@ -232,17 +232,22 @@ function classifyAppleHardware(hw) {
   return { level: 'NORMAL', cooldownMs: 0, reasons: [] };
 }
 
-function computeAdaptiveQuietCooldownMs({ handoff, hasActiveAlerts = false } = {}) {
-  if (hasActiveAlerts) return 0;
+function parseSafeCooldownMs(raw, fallbackMs) {
+  const n = Number(raw ?? fallbackMs);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 120_000) : 0;
+}
+
+function computeAdaptiveQuietCooldownMs({ handoff, hasActiveAlerts = false, dbTrades = 0 } = {}) {
+  if (hasActiveAlerts || dbTrades > 0) return 0;
   const entered = Number(handoff?.tradesEnteredLastTurn ?? 0);
   if (Number.isFinite(entered) && entered > 0) return 0;
   const streak = Number(handoff?.consecutiveZeroTradeTurns ?? 0);
   const mode = String(handoff?.lastMode || 'watch').toLowerCase();
   if (Number.isFinite(streak) && streak >= 5) {
-    return Math.max(0, Number(process.env.POLYKIT_QUIET_STREAK_COOLDOWN_MS ?? 25_000) || 0);
+    return parseSafeCooldownMs(process.env.POLYKIT_QUIET_STREAK_COOLDOWN_MS, 25_000);
   }
   if (mode === 'watch') {
-    return Math.max(0, Number(process.env.POLYKIT_QUIET_WATCH_COOLDOWN_MS ?? 12_000) || 0);
+    return parseSafeCooldownMs(process.env.POLYKIT_QUIET_WATCH_COOLDOWN_MS, 12_000);
   }
   return 0;
 }
@@ -394,21 +399,14 @@ function main() {
     }
     sleepSync(hwVerdict.cooldownMs);
     hwNote = `\n[HARDWARE-BRAKE ${hwVerdict.level}: cooled ${hwVerdict.cooldownMs / 1000}s (${hwVerdict.reasons.join(', ')})]`;
-  } else {
-    const packetTextQuiet = readCyclePacketQuiet();
-    const hasActiveAlerts = /STOP_LOSS_WARNING|HARVEST_READY|THU_QUAN/i.test(packetTextQuiet);
-    const quietMs = computeAdaptiveQuietCooldownMs({ handoff, hasActiveAlerts });
-    if (quietMs > 0) {
-      sleepSync(quietMs);
-      hwNote = `\n[THERMAL-COOL-FAST: quiet cycle cooled ${(quietMs / 1000).toFixed(0)}s to keep M1 Max fan silent]`;
-    }
   }
 
   const prevLintRetries = sameSession ? Number(prevTracker.lintRetries || 0) : 0;
+  const packetText = readCyclePacketQuiet();
   const lint = lintCycle({
     lastMessage: payload.last_assistant_message,
     handoff,
-    packetText: readCyclePacketQuiet(),
+    packetText,
     lintRetries: prevLintRetries,
   });
   try {
@@ -535,6 +533,15 @@ function main() {
     scheduleInteractiveClaudeExit();
     process.stdout.write(`${JSON.stringify({ continue: true })}\n`);
     return;
+  }
+
+  if (hwVerdict.level === 'NORMAL') {
+    const hasActiveAlerts = /STOP_LOSS_WARNING|HARVEST_READY|THU_QUAN/i.test(packetText);
+    const quietMs = computeAdaptiveQuietCooldownMs({ handoff, hasActiveAlerts, dbTrades });
+    if (quietMs > 0) {
+      sleepSync(quietMs);
+      hwNote = `\n[THERMAL-COOL-FAST: quiet cycle cooled ${(quietMs / 1000).toFixed(0)}s to keep M1 Max fan silent]`;
+    }
   }
 
   writeJson(paths.trackerPath, {

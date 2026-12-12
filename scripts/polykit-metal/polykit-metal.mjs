@@ -707,8 +707,10 @@ export function materializeRuntimeFiles(cfg, apiToken) {
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096',
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536',
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS:
+        String(process.env.POLYKIT_THERMAL_PROFILE || 'cool-fast').toLowerCase() === 'max' ? '65536' : '32768',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW:
+        String(process.env.POLYKIT_THERMAL_PROFILE || 'cool-fast').toLowerCase() === 'max' ? '65536' : '28672',
       CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '1000',
       CLAUDE_CODE_MODEL_CAPABILITIES:
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
@@ -1576,8 +1578,10 @@ async function cmdUi(cfg, openTerminal = false) {
       CLAUDE_CODE_NORMALIZE_PREFIX_CACHE: '1',
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '65536',
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS:
+        String(process.env.POLYKIT_THERMAL_PROFILE || 'cool-fast').toLowerCase() === 'max' ? '65536' : '32768',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW:
+        String(process.env.POLYKIT_THERMAL_PROFILE || 'cool-fast').toLowerCase() === 'max' ? '65536' : '28672',
     };
     delete childEnv.ANTHROPIC_API_KEY;
     delete childEnv.ORCA_AGENT_HOOK_PORT;
