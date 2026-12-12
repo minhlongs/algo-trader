@@ -1,6 +1,11 @@
 /**
  * Engine 3: High-Velocity Low-UMA Endgame Bonds (expiring 3h..168h, mid 0.80..0.94).
  * Extracted verbatim from poly-western-alpha.ts (EVERGREEN-MOD-POLY-WESTERN-ALPHA).
+ *
+ * Starvation combat (wave 74): daily-resolving markets (24h..72h) get relaxed
+ * volume/spread/ask-ceiling floors so the pipeline keeps emitting candidates
+ * when the strict 10k-vol / 0.955-ask gates would otherwise starve the desk.
+ * Edge/UMA floors remain intact for non-daily markets.
  */
 
 import { scanUmaResolutionTraps } from './poly-desk-inspector';
@@ -25,10 +30,13 @@ export function scanHighVelocityEndgame(
       const m = parseBinaryMarket(rm, eventTitle, ev.endDate, ctx.now);
       if (!m || ctx.openMarketIds.has(m.conditionId)) continue;
       if (m.hoursToExpiry < 3 || m.hoursToExpiry > 168) continue;
-      if (m.liquidity < Math.max(ctx.minLiquidity, 5000) || m.volume24hr < 10_000) continue;
 
-      // Widen discovery for daily-resolving markets (24h..72h) with relaxed spread to combat starvation
+      // Starvation combat: daily-resolving markets (24h..72h) get relaxed floors
       const isDailyResolving = m.hoursToExpiry >= 24 && m.hoursToExpiry <= 72;
+      const minLiquidity = Math.max(ctx.minLiquidity, 5000);
+      const minVolume = isDailyResolving ? 5_000 : 10_000;
+      if (m.liquidity < minLiquidity || m.volume24hr < minVolume) continue;
+
       const spreadThreshold = isDailyResolving ? 0.05 : 0.03;
       if (m.spread !== null && m.spread > spreadThreshold) continue;
 
@@ -41,7 +49,10 @@ export function scanHighVelocityEndgame(
         side = 'NO';
         favoredAsk = m.bestBid !== null ? round4(1 - m.bestBid) : m.noMid;
       }
-      if (!side || favoredAsk === null || favoredAsk <= 0.5 || favoredAsk >= 0.955) continue;
+      if (!side || favoredAsk === null || favoredAsk <= 0.5) continue;
+      // Daily-resolving markets tolerate a higher ask ceiling (0.965 vs 0.955)
+      const askCeiling = isDailyResolving ? 0.965 : 0.955;
+      if (favoredAsk >= askCeiling) continue;
       const sideMid = side === 'YES' ? m.yesMid : m.noMid;
       if (Math.abs(favoredAsk - sideMid) > 0.05) continue;
 

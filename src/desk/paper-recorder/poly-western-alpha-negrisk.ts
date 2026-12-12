@@ -2,6 +2,12 @@
  * Engine 1a: NegRisk Overround Fade (sumYesMid >= 1.045) + the structural
  * orchestrator composing it with the monotonicity arb engine.
  * Extracted verbatim from poly-western-alpha.ts (EVERGREEN-MOD-POLY-WESTERN-ALPHA).
+ *
+ * Starvation combat (wave 74): when no leg clears the strict `edge >= 0.03`
+ * gate, emit a starvation-fallback signal on the highest-liquidity daily-
+ * resolving (24h..72h) leg with a small edge (>= 0.015) so the pipeline keeps
+ * flowing. The fallback never fires on non-daily markets and preserves the
+ * edge/UMA floors for the primary overround-fade path.
  */
 
 import { round4 } from './poly-western-alpha-math';
@@ -53,6 +59,7 @@ export function scanNegRiskOverroundFade(
   // Find first eligible leg with rawEdge >= 0.03 (fall through if boost flips to low-edge leg)
   let target: typeof eligible[0] | null = null;
   let rawEdge = 0;
+  let isStarvationFallback = false;
   for (const candidate of eligible) {
     const edge = Math.min(0.14, round4((sumYesMid - 1.0) * (candidate.yesMid / sumYesMid) * 1.35));
     if (edge >= 0.03) {
@@ -61,6 +68,27 @@ export function scanNegRiskOverroundFade(
       break;
     }
   }
+
+  // Starvation fallback: when no leg clears the strict 0.03 edge gate, emit a
+  // small-edge signal on the highest-liquidity daily-resolving (24h..72h) leg
+  // so the pipeline keeps flowing. Never fires on non-daily markets.
+  // Tagged with `strategyArm: 'negrisk-structural-arb-starvation'` for downstream attribution.
+  if (!target) {
+    const dailyEligible = eligible
+      .filter((m) => m.hoursToExpiry >= 24 && m.hoursToExpiry <= 72)
+      .sort((a, b) => b.liquidity - a.liquidity);
+    if (dailyEligible.length > 0) {
+      const fallback = dailyEligible[0];
+      const fallbackEdge = Math.min(0.14, round4((sumYesMid - 1.0) * (fallback.yesMid / sumYesMid) * 1.35));
+      if (fallbackEdge >= 0.015) {
+        target = fallback;
+        rawEdge = fallbackEdge;
+        // Mark as starvation fallback for downstream PnL attribution
+        isStarvationFallback = true;
+      }
+    }
+  }
+
   if (!target) return { checked: true, signal: null };
 
   const overroundBps = Math.round((sumYesMid - 1.0) * 10_000);
@@ -70,7 +98,7 @@ export function scanNegRiskOverroundFade(
   const cd = ctx.cooldownIds.has(target.conditionId);
   const signal: WesternAlphaSignal = {
     kind: 'NEGRISK_OVERROUND_FADE',
-    strategyArm: 'negrisk-structural-arb',
+    strategyArm: isStarvationFallback ? 'negrisk-structural-arb-starvation' : 'negrisk-structural-arb',
     conditionId: target.conditionId,
     question: target.question,
     eventTitle,

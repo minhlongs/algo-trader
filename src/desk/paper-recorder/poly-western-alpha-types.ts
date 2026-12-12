@@ -60,6 +60,7 @@ export type WesternAlphaKind =
 
 export type WesternStrategyArm =
   | 'negrisk-structural-arb'
+  | 'negrisk-structural-arb-starvation'
   | 'smart-money-flow'
   | 'endgame-bond';
 

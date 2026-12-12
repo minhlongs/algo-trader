@@ -431,6 +431,63 @@ describe('poly-western-alpha engines', () => {
     // Non-daily market with 0.04 spread still fails strict 0.03 threshold
     expect(bonds.find((s) => s.conditionId === '0xfed-weekly-wide')).toBeUndefined();
   });
+
+  it('endgame engine relaxes volume floor (5k) and ask ceiling (0.965) for daily-resolving markets (starvation combat)', async () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    const in120h = new Date(now + 120 * 3_600_000).toISOString(); // Within 3-168h window but outside 24-72h daily window
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Low-Volume Endgame',
+        markets: [
+          {
+            // Daily-resolving (48h) with volume 7k (passes relaxed 5k floor, fails strict 10k)
+            // and favoredAsk 0.96 (passes relaxed 0.965 ceiling, fails strict 0.955)
+            conditionId: '0xdaily-lowvol-highask',
+            question: 'Will Bitcoin close above $105,000 today?',
+            description: 'Resolves Yes per the official daily close price published by major exchanges at 23:59 UTC.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.92", "0.08"]',
+            bestBid: 0.95,
+            bestAsk: 0.96,
+            liquidity: '12000',
+            volume24hr: '7000',
+            endDate: in48h,
+          },
+          {
+            // Non-daily (120h, within 3-168h window) with same volume 7k and ask 0.96
+            // Must fail strict volume floor (7k < 10k) — tests the gate, not the expiry cap
+            conditionId: '0xmidterm-lowvol-highask',
+            question: 'Will the Fed signal a rate cut this week?',
+            description: 'Resolves Yes per the official FOMC statement published after the meeting concludes.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.92", "0.08"]',
+            bestBid: 0.95,
+            bestAsk: 0.96,
+            liquidity: '12000',
+            volume24hr: '7000',
+            endDate: in120h,
+          },
+        ],
+      },
+    ];
+
+    const rep = await runWesternAlphaScan(store, {
+      deep: false,
+      now,
+      eventsFetcher: async () => events,
+    });
+
+    const bonds = rep.signals.filter((s) => s.kind === 'ENDGAME_VEL');
+    // Daily-resolving market passes relaxed volume (7k >= 5k) and ask ceiling (0.96 < 0.965)
+    expect(bonds.find((s) => s.conditionId === '0xdaily-lowvol-highask')).toBeDefined();
+    // Non-daily market (120h, within expiry window) fails strict volume floor (7k < 10k)
+    expect(bonds.find((s) => s.conditionId === '0xmidterm-lowvol-highask')).toBeUndefined();
+  });
+
 });
 
 describe('poly-western-alpha companions (modularization regression)', () => {
@@ -775,5 +832,115 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     expect(viaDirect).toEqual(viaBarrel);
     expect(viaBarrel.negriskEventsChecked).toBe(1);
     expect(viaBarrel.signals[0].kind).toBe('NEGRISK_OVERROUND_FADE');
+  });
+
+  it('negrisk engine emits starvation-fallback signal on daily-resolving leg when no leg clears 0.03 edge gate', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    // Construct a NegRisk basket where sumYesMid is just above 1.045 but no leg
+    // clears the strict 0.03 edge gate — forces the starvation-fallback path.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Low-Overround NegRisk Event',
+        negRisk: true,
+        markets: [
+          {
+            // Daily-resolving leg (48h) with moderate yesMid — highest liquidity
+            conditionId: '0xnegrisk-daily-hi',
+            question: 'Will Candidate A win by Friday?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.35", "0.65"]',
+            liquidity: '25000',
+            endDate: in48h,
+          },
+          {
+            // Non-daily leg (240h) with slightly lower yesMid
+            conditionId: '0xnegrisk-weekly-mid',
+            question: 'Will Candidate B win next month?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.34", "0.66"]',
+            liquidity: '18000',
+            endDate: in10d,
+          },
+          {
+            // Third leg to complete the NegRisk basket (sumYes = 0.35 + 0.34 + 0.36 = 1.05)
+            conditionId: '0xnegrisk-third',
+            question: 'Will Candidate C win?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.36", "0.64"]',
+            liquidity: '12000',
+            endDate: in10d,
+          },
+        ],
+      },
+    ];
+
+    const parsed = parseFixture(events);
+    expect(parsed).toHaveLength(3);
+    const res = scanNegRiskOverroundFade(true, parsed, 'Low-Overround NegRisk Event', makeCtx());
+    expect(res.checked).toBe(true);
+    // Starvation fallback fires: daily-resolving leg (0xnegrisk-daily-hi) gets emitted
+    // even though its edge is below the strict 0.03 gate (sumYes=1.05, edge ~0.022)
+    expect(res.signal).toBeDefined();
+    expect(res.signal?.conditionId).toBe('0xnegrisk-daily-hi');
+    expect(res.signal?.recommendedSide).toBe('NO');
+    expect(res.signal?.hoursToExpiry).toBe(48);
+    // Fallback edge is >= 0.015 (starvation floor) but < 0.03 (strict gate)
+    expect(res.signal?.estimatedEdge).toBeGreaterThanOrEqual(0.015);
+    expect(res.signal?.estimatedEdge).toBeLessThan(0.03);
+    // Fallback is tagged with starvation strategyArm for downstream attribution
+    expect(res.signal?.strategyArm).toBe('negrisk-structural-arb-starvation');
+  });
+
+  it('negrisk engine does NOT fire starvation-fallback on non-daily markets (preserves strict edge gate)', () => {
+    const events: RawGammaEvent[] = [
+      {
+        title: 'All-Weekly NegRisk Event',
+        negRisk: true,
+        markets: [
+          {
+            conditionId: '0xnegrisk-weekly-a',
+            question: 'Will Candidate A win next month?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.35", "0.65"]',
+            liquidity: '25000',
+            endDate: in10d,
+          },
+          {
+            conditionId: '0xnegrisk-weekly-b',
+            question: 'Will Candidate B win next month?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.34", "0.66"]',
+            liquidity: '18000',
+            endDate: in10d,
+          },
+          {
+            conditionId: '0xnegrisk-weekly-c',
+            question: 'Will Candidate C win next month?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.36", "0.64"]',
+            liquidity: '12000',
+            endDate: in10d,
+          },
+        ],
+      },
+    ];
+
+    const parsed = parseFixture(events);
+    const res = scanNegRiskOverroundFade(true, parsed, 'All-Weekly NegRisk Event', makeCtx());
+    expect(res.checked).toBe(true);
+    // No daily-resolving legs -> starvation fallback does NOT fire -> no signal
+    expect(res.signal).toBeNull();
   });
 });
