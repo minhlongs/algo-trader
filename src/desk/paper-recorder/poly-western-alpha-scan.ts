@@ -37,6 +37,12 @@ export async function runWesternAlphaScan(
       .map(([cid]) => cid),
   );
 
+  // PM-LIVE-LINTER (wave 86): starvation streak detection. The live handoff's
+  // `consecutiveZeroTradeTurns` crosses the L4_ZERO_STREAK threshold at 20;
+  // engines then apply their deeper daily-resolving discovery relaxation so the
+  // pipeline keeps feeding candidates during prolonged zero-trade streaks.
+  const starvationMode = (handoff?.consecutiveZeroTradeTurns ?? 0) >= 20;
+
   const ctx: ScanContext = {
     now,
     maxDaysToExpiry,
@@ -44,6 +50,7 @@ export async function runWesternAlphaScan(
     saturatedThemes: new Set(scorecard.saturatedThemes.map((t) => t.toLowerCase())),
     openMarketIds: new Set(openTrades.map((t) => t.market_id)),
     cooldownIds: activeCooldowns,
+    starvationMode,
   };
 
   const fetchEvents = opts.eventsFetcher ?? defaultEventsFetcher;

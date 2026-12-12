@@ -816,6 +816,77 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     expect(signals[0].velocityBpsPerDay).toBeGreaterThan(200);
   });
 
+  // ── PM-LIVE-LINTER (wave 86): deep starvation discovery relaxation ──────────
+  const deepStarvationFixture = (): RawGammaEvent[] => [
+    {
+      title: 'Daily Starvation Endgame',
+      markets: [
+        {
+          // Daily-resolving (36h) with liquidity/volume 3000: passes the deep
+          // starvation floor (2.5k) but fails the wave-74 floor (5k).
+          conditionId: '0xstarve-daily',
+          question: 'Will Bitcoin close above $105,000 today?',
+          description: 'Resolves Yes per the official daily close price published by major exchanges at 23:59 UTC.',
+          active: true,
+          closed: false,
+          outcomes: '["Yes", "No"]',
+          outcomePrices: '["0.85", "0.15"]',
+          bestBid: 0.84,
+          bestAsk: 0.87,
+          liquidity: '3000',
+          volume24hr: '3000',
+          endDate: new Date(now + 36 * 3_600_000).toISOString(),
+        },
+        {
+          // Non-daily (120h) with the same 3000/3000 — must stay strict (5k/10k).
+          conditionId: '0xstarve-nondaily',
+          question: 'Will the Fed signal a rate cut this week?',
+          description: 'Resolves Yes per the official FOMC statement published after the meeting concludes.',
+          active: true,
+          closed: false,
+          outcomes: '["Yes", "No"]',
+          outcomePrices: '["0.85", "0.15"]',
+          bestBid: 0.84,
+          bestAsk: 0.87,
+          liquidity: '3000',
+          volume24hr: '3000',
+          endDate: new Date(now + 120 * 3_600_000).toISOString(),
+        },
+      ],
+    } as RawGammaEvent,
+  ];
+
+  it('endgame engine deepens the daily-resolving floor to 2.5k under starvationMode (wave 86 PM-LIVE-LINTER)', () => {
+    const signals = scanHighVelocityEndgame(deepStarvationFixture(), makeCtx({ starvationMode: true }));
+    const daily = signals.find((s) => s.conditionId === '0xstarve-daily');
+    expect(daily).toBeDefined();
+    expect(daily!.kind).toBe('ENDGAME_VEL');
+    expect(daily!.recommendedSide).toBe('YES');
+    expect(daily!.strategyArm).toBe('endgame-bond');
+    // Non-daily market keeps the strict 5k liquidity / 10k volume floors
+    expect(signals.find((s) => s.conditionId === '0xstarve-nondaily')).toBeUndefined();
+  });
+
+  it('endgame engine keeps the wave-74 5k daily floor when starvationMode is off (no behavior drift)', () => {
+    const signals = scanHighVelocityEndgame(deepStarvationFixture(), makeCtx());
+    expect(signals).toHaveLength(0);
+    const strictSignals = scanHighVelocityEndgame(
+      deepStarvationFixture(),
+      makeCtx({ starvationMode: false }),
+    );
+    expect(strictSignals).toHaveLength(0);
+  });
+
+  it('endgame deep starvation relaxation never overrides an explicit caller minLiquidity floor', () => {
+    // ctx.minLiquidity = 5000 (> 3000 default) disables the deep relaxation,
+    // so the 3000-liquidity daily market stays rejected even under starvation.
+    const signals = scanHighVelocityEndgame(
+      deepStarvationFixture(),
+      makeCtx({ starvationMode: true, minLiquidity: 5000 }),
+    );
+    expect(signals.find((s) => s.conditionId === '0xstarve-daily')).toBeUndefined();
+  });
+
   it('barrel re-exports the exact original runtime surface and matches the scan companion byte-for-byte', async () => {
     expect(Object.keys(westernAlphaBarrel).sort()).toEqual([
       'round2',

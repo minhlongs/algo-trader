@@ -119,4 +119,12 @@ export interface ScanContext {
   saturatedThemes: Set<string>;
   openMarketIds: Set<string>;
   cooldownIds: Set<string>;
+  /**
+   * PM-LIVE-LINTER (wave 86): true when the live handoff reports a starvation
+   * streak (`consecutiveZeroTradeTurns >= 20`, the L4_ZERO_STREAK threshold).
+   * Engines may then apply a deeper discovery relaxation for daily-resolving
+   * (24h..72h) markets ONLY — spread/ask-ceiling/UMA/edge floors stay intact,
+   * so `poly-risk-guard.cjs` invariants are never weakened.
+   */
+  starvationMode?: boolean;
 }

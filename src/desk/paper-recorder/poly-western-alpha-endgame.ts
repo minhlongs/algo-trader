@@ -6,6 +6,14 @@
  * volume/spread/ask-ceiling floors so the pipeline keeps emitting candidates
  * when the strict 10k-vol / 0.955-ask gates would otherwise starve the desk.
  * Edge/UMA floors remain intact for non-daily markets.
+ *
+ * Deep starvation combat (wave 86, PM-LIVE-LINTER): when the live handoff
+ * reports `starvationMode` (consecutiveZeroTradeTurns >= 20, the L4_ZERO_STREAK
+ * threshold), daily-resolving markets get a deeper liquidity/volume floor
+ * relaxation (2.5k vs 5k) so the discovery pipeline keeps feeding the shadow-
+ * probe / maker-ambush ranking during prolonged zero-trade streaks. Spread,
+ * ask ceiling, UMA and side-band gates stay fully intact — no edge floor is
+ * weakened and `poly-risk-guard.cjs` invariants are untouched.
  */
 
 import { scanUmaResolutionTraps } from './poly-desk-inspector';
@@ -31,10 +39,19 @@ export function scanHighVelocityEndgame(
       if (!m || ctx.openMarketIds.has(m.conditionId)) continue;
       if (m.hoursToExpiry < 3 || m.hoursToExpiry > 168) continue;
 
-      // Starvation combat: daily-resolving markets (24h..72h) get relaxed floors
+      // Starvation combat: daily-resolving markets (24h..72h) get relaxed floors.
+      // Wave 86 (PM-LIVE-LINTER): under an active starvation streak the daily
+      // liquidity/volume floor deepens to 2.5k so discovery keeps feeding the
+      // pipeline; non-daily markets keep the strict 5k/10k floors untouched.
+      // The deep relaxation only applies at the default scan floor (ctx.minLiquidity
+      // <= 3000), so an explicit caller floor always wins.
       const isDailyResolving = m.hoursToExpiry >= 24 && m.hoursToExpiry <= 72;
-      const minLiquidity = Math.max(ctx.minLiquidity, 5000);
-      const minVolume = isDailyResolving ? 5_000 : 10_000;
+      const deepStarvation = ctx.starvationMode === true && ctx.minLiquidity <= 3000;
+      const dailyFloor = deepStarvation ? 2_500 : 5_000;
+      const minLiquidity = isDailyResolving
+        ? (deepStarvation ? dailyFloor : Math.max(ctx.minLiquidity, dailyFloor))
+        : Math.max(ctx.minLiquidity, 5_000);
+      const minVolume = isDailyResolving ? dailyFloor : 10_000;
       if (m.liquidity < minLiquidity || m.volume24hr < minVolume) continue;
 
       const spreadThreshold = isDailyResolving ? 0.05 : 0.03;

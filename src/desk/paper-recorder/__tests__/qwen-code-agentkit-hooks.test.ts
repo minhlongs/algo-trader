@@ -11,9 +11,11 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..');
 
 describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate', () => {
   let tmpDir: string;
+  let chainFile: string;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-code-hooks-test-'));
+    chainFile = path.join(tmpDir, 'chain-core.json');
   });
 
   afterEach(() => {
@@ -51,7 +53,10 @@ describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate',
       spawnSync(process.execPath, [guardPath], {
         input: JSON.stringify(payload),
         encoding: 'utf8',
-        env: { ...process.env, QWEN_CODE_STATE_DIR: tmpDir, ...extraEnv },
+        // Isolate BOTH chain-path resolvers: the guard prefers QWEN_CODE_CHAIN_PATH
+        // over QWEN_CODE_STATE_DIR, so an ambient chain path from the host session
+        // would leak into the test and break the reviewer-gate assertions below.
+        env: { ...process.env, QWEN_CODE_STATE_DIR: tmpDir, QWEN_CODE_CHAIN_PATH: chainFile, ...extraEnv },
       });
     const runGuard = (payload: unknown, extraEnv: Record<string, string> = {}) =>
       runGuardRes(payload, extraEnv).status;
@@ -71,7 +76,6 @@ describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate',
     expect(beforeRev.stderr).toContain('code-reviewer');
 
     const recorder = requireCjs(recorderPath);
-    const chainFile = path.join(tmpDir, 'chain-core.json');
     recorder.recordChainEvent({ hook_event_name: 'SubagentStop', session_id: 's1', agent_type: 'code-reviewer', cwd: REPO_ROOT }, { chainPath: chainFile });
     const afterRev = runGuardRes({ tool_name: 'Bash', tool_input: { command: 'git -C "$MAIN_ROOT" merge --ff-only HEAD' } }, wtEnv);
     const dirtyCheck = spawnSync('git', ['-C', REPO_ROOT, 'status', '--porcelain', '--', 'src/', 'scripts/'], { encoding: 'utf8' });

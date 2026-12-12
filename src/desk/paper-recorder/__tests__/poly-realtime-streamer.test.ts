@@ -2411,4 +2411,103 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     const { armMinEdgeFloor } = await import('../poly-realtime-streamer-sizing');
     expect(armMinEdgeFloor('barrier-vol-quant', 0.05)).toBeCloseTo(0.065, 10);
   });
+
+  // PM-LIVE-Y783U replay: `paper-1797113002034-y783u` (barrier-vol-quant, NO @ 0.3627 ->
+  // stop-loss exit 0.2772, -$3.54, -677bps CLV) was a 462.9h long-horizon BTC TOUCH
+  // barrier (spot $48030.1, sigma1m 0.036%, barrier $45,000 "dip to") entered on a 21.9%
+  // raw model edge. Root cause: model-vs-market divergence, NOT a gate bug — the market
+  // priced P(touch) at 63.7% (NO ask 0.3627) while the reflection-principle model said
+  // 41.8%. The EEAM1/WVEOD long-horizon guard applied its 50% haircut (21.9% -> 11.0%),
+  // which still cleared the 6.5% arm floor, so the entry passed BY DESIGN. The thesis's
+  // own "volatility regime jump" risk materialized: the NO mark fell to 0.2772 and the
+  // stop-loss capped the damage at -$3.54. This test pins the exact calibration chain
+  // (annualVol floor 0.35 clamp, touch reflection pYes 0.418, long-horizon band, 50%
+  // haircut, post-haircut edge above floor) so any future recalibration of the
+  // barrier-vol-quant arm is evaluated against this real losing pattern.
+  it('PM-LIVE-Y783U replay: 462.9h BTC touch barrier passes the long-horizon haircut by design', async () => {
+    const tradeTime = 1797113002034; // from trade ID paper-1797113002034-y783u
+    // Real Gamma endDate implied by the thesis "(462.9h left)": 462.9h after entry.
+    const endDate = new Date(tradeTime + 462.9 * 3_600_000).toISOString();
+    expect(candidateHoursLeft(endDate, tradeTime)).toBeCloseTo(462.9, 3);
+    const spotPrice = 48030.1;
+    const sigma1m = 0.00036; // 0.036%
+    const strike = 45000;
+
+    // Parse the barrier spec (BELOW direction — "dip to $45,000" is a TOUCH barrier).
+    const spec = parseCryptoBarrierSpec(
+      'Will Bitcoin dip to $45,000 by January 1?',
+      'Resolves YES if BTC price dips to $45,000 or lower at any point before expiry',
+      endDate,
+      tradeTime,
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.asset).toBe('BTC');
+    expect(spec!.direction).toBe('BELOW');
+    expect(spec!.isTouchBarrier).toBe(true);
+    expect(spec!.hoursLeft).toBeCloseTo(462.9, 1);
+
+    // The annualVol floor (0.35) clamps the raw sigma1m annualization UP:
+    // 0.036% * sqrt(525600) = 0.261 < 0.35. Without the floor the model would have said
+    // P(touch) = 2*Phi(-1.086) = 0.2774 (an even wider divergence from the market).
+    const rawAnnualVol = sigma1m * Math.sqrt(525_600);
+    expect(rawAnnualVol).toBeCloseTo(0.261, 3);
+    expect(rawAnnualVol).toBeLessThan(0.35);
+
+    // Model pYes at entry: 0.418 via the touch-barrier reflection principle
+    // P(touch) = 2*Phi(-|ln(spot/strike)| / sigmaT) with sigmaT = 0.35*sqrt(462.9/8760).
+    const pYes = computeCryptoBarrierProbYes(spec!, spotPrice, sigma1m);
+    expect(pYes).not.toBeNull();
+    expect(pYes!).toBeCloseTo(0.418, 3);
+
+    // Y783U entry evidence: thesis recorded "edge=21.9%" (raw netEdge, immutable) with
+    // NO bought at 0.3627 => nEdge = 1 - 0.418 - 0.3627 = 0.2193 (matches 21.9%).
+    const noBestAsk = 0.3627;
+    const nEdge = 1 - pYes! - noBestAsk;
+    expect(nEdge).toBeCloseTo(0.2193, 3);
+    expect(nEdge).toBeGreaterThanOrEqual(0.065); // raw edge cleared the arm floor
+    expect(nEdge).toBeLessThanOrEqual(0.35); // and the plausible-edge cap
+
+    // THE GUARD: at 462.9h the long-horizon band (>= 48h - 0.05h) applies the EEAM1/WVEOD
+    // 50% edge haircut. Short/mid-horizon flags must stay false (band monotonicity).
+    const shGuard = resolveShortHorizonBarrierGuard(
+      {
+        conditionId: '0xy783u',
+        question: 'Will Bitcoin dip to $45,000 by January 1?',
+        description: 'Resolves YES if BTC price dips to $45,000 or lower at any point before expiry',
+        endDateIso: endDate,
+        yesTokenId: 'tok-y783u-y',
+        noTokenId: 'tok-y783u-n',
+        pYes: pYes!,
+        confidence: 0.74,
+        strategyArm: 'barrier-vol-quant',
+        thesis:
+          'BTC spot=$48030.1 sigma1m=0.036% barrier=45000 BELOW (462.9h left); risk: volatility regime jump (edge=21.9%)',
+        triggerSource: 'ws-barrier-quant',
+      },
+      tradeTime,
+    );
+    expect(shGuard.isShortHorizon).toBe(false);
+    expect(shGuard.isMidHorizon).toBe(false);
+    expect(shGuard.isLongHorizon).toBe(true);
+    expect(shGuard.hoursLeft).toBeCloseTo(462.9, 1);
+    expect(shGuard.edgeMultiplier).toBe(1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT);
+
+    // After the 50% haircut the 21.9% raw edge drops to ~11.0%, which STILL clears the
+    // 6.5% barrier-vol-quant floor — the entry passed BY DESIGN. The loss was a
+    // model-vs-market divergence (market P(touch) 63.7% vs model 41.8%) whose thesis
+    // "volatility regime jump" risk materialized; no gate change is warranted for this
+    // pattern, and any recalibration proposal must be evaluated against these pins.
+    const hairCutEdge = nEdge * shGuard.edgeMultiplier;
+    expect(hairCutEdge).toBeCloseTo(0.1097, 3);
+    expect(hairCutEdge).toBeGreaterThanOrEqual(0.065);
+
+    // Stop-loss outcome pin: the recorded exit 0.2772 sat 30.5pts BELOW the model's fair
+    // NO (0.582) — the market moved against the position on the vol regime jump, and the
+    // exit guard (not the entry gate) did its job by capping the loss at -$3.54.
+    const fairNo = 1 - pYes!;
+    expect(fairNo).toBeCloseTo(0.582, 3);
+    const exitPrice = 0.2772;
+    expect(exitPrice).toBeLessThan(fairNo);
+    expect(fairNo - exitPrice).toBeCloseTo(0.3048, 3);
+  });
 });
