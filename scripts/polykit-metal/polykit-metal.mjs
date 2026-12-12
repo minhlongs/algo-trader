@@ -1627,6 +1627,7 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
   let fastExits = 0;
   let consecutiveRecoverableBreakers = 0;
   let consecutivePreflightBypasses = 0;
+  let consecutiveHwBrakes = 0;
   let supervisorLoopIter = 0;
 
   while (!fs.existsSync(cfg.pauseAllPath) && !fs.existsSync(cfg.pausePolyPath)) {
@@ -1638,13 +1639,16 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
         handoff: readHandoffSafe(handoffPath),
         hw: sampleHostLoad(),
         consecutiveBypasses: consecutivePreflightBypasses,
+        consecutiveHwBrakes,
       });
       if (
         preflight.action === 'sleep-hw-brake' ||
         preflight.action === 'bypass-zero-candidate' ||
         preflight.action === 'short-circuit-bat-chien'
       ) {
-        if (preflight.action !== 'sleep-hw-brake') {
+        if (preflight.action === 'sleep-hw-brake') {
+          consecutiveHwBrakes += 1;
+        } else {
           consecutivePreflightBypasses += 1;
         }
         touchHandoffHeartbeat(handoffPath);
@@ -1655,6 +1659,7 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
     }
     supervisorLoopIter += 1;
     consecutivePreflightBypasses = 0;
+    consecutiveHwBrakes = 0;
     if (!(await isEndpointHealthy(cfg, apiToken))) {
       await cmdStart(cfg, false);
     }

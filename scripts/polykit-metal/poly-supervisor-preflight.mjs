@@ -13,9 +13,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 
-const DEFAULT_HW_BRAKE_SLEEP_SEC = 45;
+const DEFAULT_HW_BRAKE_SLEEP_SEC = 20;
 const DEFAULT_QUIET_BYPASS_SLEEP_SEC = 25;
 const MAX_CONSECUTIVE_BYPASSES = 1;
+const MAX_CONSECUTIVE_HW_BRAKES = 1;
 
 export function sampleHostLoad(env = process.env) {
   if (env.POLYKIT_HW_MOCK_JSON) {
@@ -81,22 +82,27 @@ export function evaluateSupervisorPreflight({
   handoff = null,
   hw = null,
   consecutiveBypasses = 0,
+  consecutiveHwBrakes = 0,
   openPositionCount = null,
   urgentAlertCount = 0,
   postureMode = null,
   tradeableCandidateCount = null,
-  loadRatioThreshold = 2.2,
+  loadRatioThreshold = 5.0,
 } = {}) {
   const cpuCount = Math.max(1, Number(hw?.cpuCount || 8));
   const load1 = Number(hw?.load1 ?? 0);
   const vmPressure = Number(hw?.vmPressure ?? 1);
   const thermalThrottled = Boolean(hw?.thermalThrottled);
 
-  if (thermalThrottled || vmPressure >= 2 || load1 >= cpuCount * loadRatioThreshold) {
+  // macOS loadavg inflates on I/O wait even when CPU is 80% idle; require severe load (>=5.0x cores),
+  // real vmPressure >= 2, or thermal throttle, and cap consecutive brakes so qwen-poly never starves forever.
+  const criticalVm = vmPressure >= 4;
+  const hwStressed = thermalThrottled || vmPressure >= 2 || load1 >= cpuCount * loadRatioThreshold;
+  if (hwStressed && (criticalVm || consecutiveHwBrakes < MAX_CONSECUTIVE_HW_BRAKES)) {
     return {
       action: 'sleep-hw-brake',
       sleepSec: DEFAULT_HW_BRAKE_SLEEP_SEC,
-      reason: `hw-brake(load1=${load1.toFixed(1)}/${cpuCount},vm=${vmPressure},thermal=${thermalThrottled})`,
+      reason: `hw-brake(load1=${load1.toFixed(1)}/${cpuCount},vm=${vmPressure},thermal=${thermalThrottled},brake=${consecutiveHwBrakes + 1}/${MAX_CONSECUTIVE_HW_BRAKES})`,
     };
   }
 
