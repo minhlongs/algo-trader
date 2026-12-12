@@ -73,6 +73,47 @@ function runGit(cwd, args) {
   return spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30_000 });
 }
 
+const FROZEN_BENCHMARK_FILES = [
+  'scripts/alpha-rd-benchmark.mjs',
+  'scripts/alpha-rd-benchmark-scoring.mjs',
+  'scripts/alpha-rd-cross-venue-scoring.mjs',
+  'scripts/alpha-rd-fixtures/scenarios.json',
+  'scripts/alpha-rd-fixtures/cross-venue-scenarios.json',
+];
+
+function isRegisteredWorktree(mainRoot, worktreePath) {
+  const res = runGit(mainRoot, ['worktree', 'list', '--porcelain']);
+  if (res.status !== 0) return false;
+  let realTarget;
+  try {
+    realTarget = fs.realpathSync(worktreePath);
+  } catch {
+    return false;
+  }
+  for (const line of String(res.stdout || '').split('\n')) {
+    if (!line.startsWith('worktree ')) continue;
+    try {
+      if (fs.realpathSync(line.slice('worktree '.length).trim()) === realTarget) return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+function verifyFrozenBenchmarkParity(mainRoot, worktreePath) {
+  for (const rel of FROZEN_BENCHMARK_FILES) {
+    const mainFile = path.join(mainRoot, rel);
+    const wtFile = path.join(worktreePath, rel);
+    if (!fs.existsSync(mainFile)) continue;
+    if (!fs.existsSync(wtFile)) return { ok: false, file: rel };
+    const a = fs.readFileSync(mainFile);
+    const b = fs.readFileSync(wtFile);
+    if (!a.equals(b)) return { ok: false, file: rel };
+  }
+  return { ok: true };
+}
+
 export function runSafeMainMerge({
   mainRoot,
   worktreePath,
@@ -87,11 +128,24 @@ export function runSafeMainMerge({
   const lockDir = path.join(leaseRootDir, 'main-merge.lock');
   const releaseLock = acquireMainMergeLock(lockDir, slot);
   try {
+    if (!isRegisteredWorktree(mainRoot, worktreePath)) {
+      return { ok: false, code: 'UNREGISTERED_WORKTREE', message: `Worktree ${worktreePath} is not registered under ${mainRoot}.` };
+    }
+
     if (!skipReviewerCheck) {
       const defaultChainDir = slot === 1 ? leaseRootDir : path.join(leaseRootDir, `slot-${slot}`);
       const resolvedChainPath = chainPath || path.join(defaultChainDir, 'chain-core.json');
-      if (!resolvedChainPath || !fs.existsSync(resolvedChainPath)) {
+      if (!resolvedChainPath || path.basename(resolvedChainPath) !== 'chain-core.json' || !fs.existsSync(resolvedChainPath)) {
         return { ok: false, code: 'MISSING_REVIEWER', message: `Slot ${slot} chain file missing (${resolvedChainPath}).` };
+      }
+      try {
+        const realRoot = fs.realpathSync(leaseRootDir);
+        const realChain = fs.realpathSync(resolvedChainPath);
+        if (realChain !== realRoot && !realChain.startsWith(`${realRoot}${path.sep}`)) {
+          return { ok: false, code: 'MISSING_REVIEWER', message: `Chain file outside canonical state dir.` };
+        }
+      } catch {
+        return { ok: false, code: 'MISSING_REVIEWER', message: `Chain file realpath check failed.` };
       }
       let done = [];
       try {
@@ -129,14 +183,18 @@ export function runSafeMainMerge({
       rebased = true;
     }
 
-    // Fail-closed: ensure the branch ref being merged equals the exact verified worktree HEAD
+    // Fail-closed: ensure mainRoot's refs/heads/<branch> equals the exact verified worktree HEAD
     const headRev = runGit(worktreePath, ['rev-parse', '--verify', 'HEAD']);
-    const branchRev = runGit(worktreePath, ['rev-parse', '--verify', `refs/heads/${branch}`]);
+    const branchRev = runGit(mainRoot, ['rev-parse', '--verify', `refs/heads/${branch}`]);
     if (headRev.status !== 0 || branchRev.status !== 0 || headRev.stdout.trim() !== branchRev.stdout.trim()) {
       return { ok: false, code: 'BRANCH_HEAD_MISMATCH', message: `Branch ${branch} does not match worktree HEAD.` };
     }
 
     if (!skipOos) {
+      const parity = verifyFrozenBenchmarkParity(mainRoot, worktreePath);
+      if (!parity.ok) {
+        return { ok: false, code: 'OOS_BENCHMARK_TAMPERED', message: `Frozen benchmark file differs from main: ${parity.file}` };
+      }
       const benchPath = path.join(worktreePath, 'scripts', 'alpha-rd-benchmark.mjs');
       if (!fs.existsSync(benchPath)) {
         return { ok: false, code: 'OOS_BENCHMARK_MISSING', message: `Missing frozen OOS benchmark at ${benchPath}` };
@@ -203,8 +261,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const defaultWt = slot === 1 ? path.join(mainRoot, '.worktrees', 'qwen4-core-auto') : path.join(mainRoot, '.worktrees', `qwen4-core-auto-${slot}`);
   const worktreePath = path.resolve(getArg('--worktree', process.env.QWEN_CODE_WORKTREE || defaultWt));
   const branch = getArg('--branch', process.env.QWEN_CODE_BRANCH || (slot === 1 ? 'qwen4/core-auto' : `qwen4/core-auto-${slot}`));
-  const chainPath = getArg('--chain', process.env.QWEN_CODE_CHAIN_PATH || '');
-  const out = runSafeMainMerge({ mainRoot, worktreePath, branch, slot, chainPath });
+  // Always derive canonical chain-core.json from leaseRootDir in CLI mode (ignore untrusted --chain overrides)
+  const out = runSafeMainMerge({ mainRoot, worktreePath, branch, slot });
   console.log(JSON.stringify(out));
   process.exit(out.ok ? 0 : 2);
 }
