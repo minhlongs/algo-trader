@@ -131,7 +131,11 @@ function render(d) {
   const gList = Array.isArray(d.glossary) ? d.glossary : [];
   document.getElementById('glossary').innerHTML = gList.length === 0 ? '<div class="dim">Khong co ma canh bao VETO nao dang bat.</div>' :
     gList.map(g => '<div class="gloss"><b>' + esc(g.code) + ':</b> ' + esc(g.meaning) + '</div>').join('');
-  document.getElementById('hf').innerHTML = '<span class="dim">Unified Sleeve:</span> <span class="amb">PolyKit v4 (8 arms)</span> + <span class="cyn">HyperForest CEX/HL (Funding Carry &amp; L2 Maker)</span>';
+  const ma = d.multiAsset;
+  const maHtml = ma && ma.available
+    ? '<div style="margin-top:6px"><span class="dim">Multi-Asset 4-Sleeve:</span> <span class="' + (ma.stale ? 'dim' : 'pos') + '">' + esc(ma.regimeState) + (ma.stale ? ' (STALE)' : '') + '</span> | <span class="cyn">' + esc(ma.fundingSummary) + '</span> | <span class="amb">' + esc(ma.statArbSummary) + '</span> | Shadow=' + num(ma.shadowTradeCount) + '</div>'
+    : '';
+  document.getElementById('hf').innerHTML = '<span class="dim">Unified Sleeve:</span> <span class="amb">PolyKit v4 (8 arms)</span> + <span class="cyn">HyperForest CEX/HL (Funding Carry &amp; L2 Maker)</span>' + maHtml;
 }
 
 const es = new EventSource('/api/stream');

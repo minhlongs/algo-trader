@@ -17,6 +17,10 @@ import {
 } from './poly-quant-mentor-explainer';
 import { readPolySessionHandoff } from './poly-realtime-streamer';
 import { getPaperDbPath, SqlitePaperStore } from './sqlite-paper-store';
+import {
+  readMultiAssetCockpitSummary,
+  type MultiAssetCockpitSummary,
+} from '../multi-asset/multi-asset-shadow-ledger';
 
 export interface DeskPositionView {
   id: string; shortId: string; side: string; strategy: string; theme: string;
@@ -47,6 +51,7 @@ export interface DeskCockpitSnapshot {
   glossary: Array<{ code: string; meaning: string }>;
   hyperforest: { available: boolean; cashBalanceUsd: number; openPositions: number; tradeHistoryCount: number };
   watchdog?: { status: string; restartsLastHourTotal: number; failClosedTriggered: boolean; timestampIso: string };
+  multiAsset?: MultiAssetCockpitSummary;
 }
 
 const finiteOr = (v: unknown, fb: number): number => {
@@ -191,6 +196,7 @@ export function buildDeskCockpitSnapshot(opts: { dbPath?: string; hyperforestPat
       glossary: decodeSignalGlossaries(`${posture.mode} ${handoff.lastSummary || ''}`),
       hyperforest: hf,
       watchdog: readWatchdogStatus(path.join(path.dirname(dbPath), 'watchdog-status.json')),
+      multiAsset: readMultiAssetCockpitSummary(path.dirname(dbPath)),
     };
   } finally {
     store.close();
