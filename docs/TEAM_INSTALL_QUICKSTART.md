@@ -7,9 +7,9 @@
 
 ## 1. Yêu cầu máy (Apple Silicon)
 
-- **Mac:** Apple Silicon (`M1 / M2 / M3 / M4` — khuyên dùng bản **Pro / Max / Ultra >= 32 GB RAM**).
-- **Ổ cứng trống:** `>= 25 GB` (để tải model Qwen4 GGUF cục bộ + workspace).
-- **Công cụ:** `Node.js >= 22`, `Homebrew`, `pnpm` (`corepack enable`), và `Claude Code CLI` (`npm install -g @anthropic-ai/claude-code`).
+- **Mac:** Apple Silicon (`M1 / M2 / M3 / M4` — bắt buộc **`>= 36 GB RAM`** cho bản chạy local `Qwen4-35B`; máy `< 36 GB` cần chạy chế độ remote với `POLYKIT_REMOTE_URL` + `--skip-model`).
+- **Ổ cứng trống:** `>= 35 GB` (để tải model `Qwen4-35B` GGUF ~30 GB cục bộ + workspace).
+- **Công cụ:** `Node.js >= 22`, `curl`, `pnpm` (`corepack enable`), và `Claude Code CLI` (`npm install -g @anthropic-ai/claude-code`).
 
 ---
 
@@ -63,7 +63,7 @@ pnpm exec tsx src/desk/cli/cashclaw-cli.ts paper-ledger multi-asset-scorecard --
 
 ## 4. Cập nhật thuật toán mới từ team (`qwen-code`)
 
-Mỗi khi team push thuật toán mới lên `main`, chỉ cần kéo code và reload nhẹ (không cần tải lại model 22 GB):
+Mỗi khi team push thuật toán mới lên `main`, chỉ cần kéo code và reload nhẹ (không cần tải lại model ~30 GB):
 
 ```bash
 git pull --ff-only origin main
