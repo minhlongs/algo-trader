@@ -1,0 +1,82 @@
+/**
+ * Engine 3: High-Velocity Low-UMA Endgame Bonds (expiring 3h..168h, mid 0.80..0.94).
+ * Extracted verbatim from poly-western-alpha.ts (EVERGREEN-MOD-POLY-WESTERN-ALPHA).
+ */
+
+import { scanUmaResolutionTraps } from './poly-desk-inspector';
+import { round4 } from './poly-western-alpha-math';
+import { parseBinaryMarket } from './poly-western-alpha-parse';
+import type {
+  RawGammaEvent,
+  ScanContext,
+  WesternAlphaSignal,
+} from './poly-western-alpha-types';
+
+/** Engine 3: High-Velocity Low-UMA Endgame Bonds (expiring 3h..168h, mid 0.80..0.94). */
+export function scanHighVelocityEndgame(
+  events: RawGammaEvent[],
+  ctx: ScanContext,
+): WesternAlphaSignal[] {
+  const signals: WesternAlphaSignal[] = [];
+
+  for (const ev of events) {
+    const eventTitle = (ev.title || '').trim();
+    for (const rm of ev.markets ?? []) {
+      const m = parseBinaryMarket(rm, eventTitle, ev.endDate, ctx.now);
+      if (!m || ctx.openMarketIds.has(m.conditionId)) continue;
+      if (m.hoursToExpiry < 3 || m.hoursToExpiry > 168) continue;
+      if (m.liquidity < Math.max(ctx.minLiquidity, 5000) || m.volume24hr < 10_000) continue;
+      if (m.spread !== null && m.spread > 0.03) continue;
+
+      let side: 'YES' | 'NO' | null = null;
+      let favoredAsk: number | null = null;
+      if (m.yesMid >= 0.8 && m.yesMid <= 0.94) {
+        side = 'YES';
+        favoredAsk = m.bestAsk ?? m.yesMid;
+      } else if (m.yesMid >= 0.06 && m.yesMid <= 0.2) {
+        side = 'NO';
+        favoredAsk = m.bestBid !== null ? round4(1 - m.bestBid) : m.noMid;
+      }
+      if (!side || favoredAsk === null || favoredAsk <= 0.5 || favoredAsk >= 0.955) continue;
+      const sideMid = side === 'YES' ? m.yesMid : m.noMid;
+      if (Math.abs(favoredAsk - sideMid) > 0.05) continue;
+
+      const uma = scanUmaResolutionTraps(m.question, m.description, m.endDateIso, ctx.now);
+      if (
+        uma.riskLevel === 'HIGH' ||
+        uma.flags.some((f) => f.code === 'INTRADAY_CANDLE_TOUCH' || f.code === 'MULTI_CONDITION_OR_INDEX')
+      ) {
+        continue;
+      }
+
+      const netUpTo97 = Math.max(0.02, round4(0.97 - favoredAsk));
+      const days = Math.max(0.25, m.hoursToExpiry / 24);
+      const velocityBpsPerDay = Math.round((netUpTo97 * 10_000) / days);
+      const capped = ctx.saturatedThemes.has(m.theme);
+      const cd = ctx.cooldownIds.has(m.conditionId);
+
+      signals.push({
+        kind: 'ENDGAME_VEL',
+        strategyArm: 'endgame-bond',
+        conditionId: m.conditionId,
+        question: m.question,
+        eventTitle,
+        theme: m.theme,
+        themeCapped: capped,
+        alreadyOpen: false,
+        onCooldown: cd,
+        recommendedSide: side,
+        marketMidPrice: round4(favoredAsk),
+        estimatedEdge: netUpTo97,
+        hoursToExpiry: m.hoursToExpiry,
+        velocityBpsPerDay,
+        liquidityUsd: Math.round(m.liquidity),
+        volume24hr: Math.round(m.volume24hr),
+        alphaSummary: `${uma.riskLevel}-UMA ${side}@${favoredAsk.toFixed(3)} exp=${m.hoursToExpiry}h -> ${velocityBpsPerDay}bps/day carry`,
+        rankScore: velocityBpsPerDay * (capped || cd ? 0.25 : 1),
+      });
+    }
+  }
+
+  return signals;
+}
