@@ -216,4 +216,12 @@ test('core-safety-guard breaks degenerate consecutive identical Bash loops on 3r
   }
 });
 
+test('qwen-code rotates cleanly after 1 wave (MAX_RELAYS_PER_SESSION=1) and uses 85% autocompact window on Slot 1', () => {
+  const relaySrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts/core-auto/hooks/core-auto-relay.cjs'), 'utf8');
+  assert.match(relaySrc, /MAX_RELAYS_PER_SESSION\s*=\s*Number\(process\.env\.QWEN_CODE_MAX_RELAYS\)\s*\|\|\s*1/);
+
+  const qwenCodeSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts/core-auto/qwen-code.mjs'), 'utf8');
+  assert.match(qwenCodeSrc, /QWEN_CODE_AUTO_COMPACT_WINDOW\s*\|\|\s*\(Number\(cfg\.slot \|\| 1\) === 1 \? 112000 : 52000\)/);
+});
+
 

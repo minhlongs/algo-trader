@@ -598,8 +598,8 @@ export function materializeAgentKitHome(cfg, endpoint) {
           Math.max(
             25,
             Math.round(
-              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || (Number(cfg.slot || 1) === 1 ? 100000 : 40960)) ||
-                (Number(cfg.slot || 1) === 1 ? 100000 : 40960)) /
+              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || (Number(cfg.slot || 1) === 1 ? 112000 : 52000)) ||
+                (Number(cfg.slot || 1) === 1 ? 112000 : 52000)) /
                 Math.max(
                   1,
                   Number(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || (Number(cfg.slot || 1) === 1 ? 131072 : 65536)) ||
@@ -1067,8 +1067,8 @@ async function cmdUi(cfg, openTerminal = false) {
           Math.max(
             25,
             Math.round(
-              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || (Number(cfg.slot || 1) === 1 ? 100000 : 40960)) ||
-                (Number(cfg.slot || 1) === 1 ? 100000 : 40960)) /
+              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || (Number(cfg.slot || 1) === 1 ? 112000 : 52000)) ||
+                (Number(cfg.slot || 1) === 1 ? 112000 : 52000)) /
                 Math.max(
                   1,
                   Number(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || (Number(cfg.slot || 1) === 1 ? 131072 : 65536)) ||
