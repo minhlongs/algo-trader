@@ -744,6 +744,13 @@ function validateAddSegment(segment, opts, isAmbush = false) {
 
 function validateBasketSegment(segment, opts) {
   const tokens = tokenizeShellArgs(segment);
+  if (tokens.some((t) => t === '--skip-clob-check' || t.startsWith('--skip-clob-check='))) {
+    return {
+      blocked: true,
+      code: 'P3_SKIP_CLOB_FORBIDDEN',
+      reason: '--skip-clob-check is forbidden in live desk turns; live CLOB ask parity must be verified on every basket leg.',
+    };
+  }
   const flags = parseAddFlags(tokens);
   const theme = (flags['theme'] || '').trim().toLowerCase();
   const strategy = (flags['strategy'] || 'manual').trim().toLowerCase();

@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { VenueL2Quote } from './poly-cross-venue-types';
 
 const inflightLoads = new Map<string, Promise<KalshiMarketLite[]>>();
 
@@ -13,6 +14,7 @@ export interface KalshiMarketLite {
   yesAsk: number | null;
   yesMid: number | null;
   closeTime: string | null;
+  observedAtMs?: number;
 }
 
 export interface LoadKalshiOpts {
@@ -61,7 +63,7 @@ export async function loadKalshiOpenMarkets(opts: LoadKalshiOpts = {}): Promise<
 
   const cached = readStaleCache(cachePath);
   if (cached && nowMs - cached.mtimeMs < ttlMs && cached.mtimeMs <= nowMs + 60_000) {
-    return cached.markets;
+    return cached.markets.map((m) => ({ ...m, observedAtMs: m.observedAtMs ?? cached.mtimeMs }));
   }
 
   if (!opts.fetchImpl) {
@@ -127,6 +129,7 @@ export async function loadKalshiOpenMarkets(opts: LoadKalshiOpts = {}): Promise<
             yesAsk,
             yesMid,
             closeTime: typeof m.close_time === 'string' ? m.close_time : null,
+            observedAtMs: nowMs,
           });
         }
       }
@@ -138,7 +141,7 @@ export async function loadKalshiOpenMarkets(opts: LoadKalshiOpts = {}): Promise<
   }
 
   if (failedAll || (pagesFetched === 0 && collected.length === 0)) {
-    return cached?.markets ?? [];
+    return (cached?.markets ?? []).map((m) => ({ ...m, observedAtMs: m.observedAtMs ?? cached?.mtimeMs ?? 0 }));
   }
   if (collected.length > 0) {
     const tmp = `${cachePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -195,4 +198,42 @@ export function matchKalshiMarket(
     }
   }
   return best;
+}
+
+/** Convert a matched Kalshi L2 quote (zero candles) into a VenueL2Quote for evaluateCrossVenueTransfer. */
+export function toKalshiVenueL2Quote(
+  m: Pick<KalshiMarketLite, 'ticker' | 'title' | 'yesMid' | 'closeTime'> & {
+    yesBid?: number | null;
+    yesAsk?: number | null;
+    observedAtMs?: number;
+  },
+  fallbackObservedAtMs = Date.now(),
+): VenueL2Quote | null {
+  const mid = typeof m.yesMid === 'number' && Number.isFinite(m.yesMid) && m.yesMid > 0 && m.yesMid < 1 ? m.yesMid : null;
+  const bid =
+    typeof m.yesBid === 'number' && Number.isFinite(m.yesBid) && m.yesBid > 0 && m.yesBid < 1
+      ? m.yesBid
+      : mid !== null
+        ? Math.max(0.01, Math.round((mid - 0.005) * 10_000) / 10_000)
+        : null;
+  const ask =
+    typeof m.yesAsk === 'number' && Number.isFinite(m.yesAsk) && m.yesAsk > 0 && m.yesAsk < 1
+      ? m.yesAsk
+      : mid !== null
+        ? Math.min(0.99, Math.round((mid + 0.005) * 10_000) / 10_000)
+        : null;
+  if (bid === null || ask === null || bid <= 0 || ask >= 1 || ask < bid) return null;
+  const closeMs = m.closeTime ? Date.parse(m.closeTime) : NaN;
+  const obsMs = typeof m.observedAtMs === 'number' && Number.isFinite(m.observedAtMs) ? m.observedAtMs : fallbackObservedAtMs;
+  return {
+    venue: 'kalshi',
+    contractId: m.ticker,
+    title: m.title,
+    yesBid: bid,
+    yesAsk: ask,
+    observedAtMs: obsMs,
+    closeTimeMs: Number.isFinite(closeMs) ? closeMs : null,
+    oracleClass: 'CFTC_REGULATED',
+    reliability: 0.95,
+  };
 }

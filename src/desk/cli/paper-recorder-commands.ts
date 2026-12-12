@@ -2356,12 +2356,38 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
     .requiredOption('--confidence <n>', 'Signal confidence (0.60..1.00)')
     .requiredOption('--thesis <text>', 'Coupled basket thesis + edge math (>=15 chars)')
     .requiredOption('--legs <json>', 'JSON array of 2 legs: [{"marketId","side","sizeUsd","entryPrice","estProbYes","role":"CHINH"|"KY"}]')
-    .action((opts: { theme: string; strategy: string; confidence: string; thesis: string; legs: string }) => {
+    .option('--skip-clob-check', 'Skip live CLOB ask parity check (offline/unit-test only)')
+    .action(async (opts: { theme: string; strategy: string; confidence: string; thesis: string; legs: string; skipClobCheck?: boolean }) => {
       let legs: BasketLegInput[];
       try {
         legs = JSON.parse(opts.legs) as BasketLegInput[];
       } catch {
         fail('Invalid --legs JSON array');
+      }
+      if (!opts.skipClobCheck && Array.isArray(legs)) {
+        for (const leg of legs) {
+          const cid = String(leg?.marketId || '').trim();
+          const legSide = String(leg?.side || '').toUpperCase();
+          if (!/^0x[0-9a-f]{10,}$/i.test(cid) || (legSide !== 'YES' && legSide !== 'NO')) continue;
+          let snap: Awaited<ReturnType<typeof inspectMarketLive>> | null = null;
+          try {
+            snap = await inspectMarketLive(cid, { sizeUsd: Number(leg.sizeUsd) || 15, includeTape: false });
+          } catch {
+            // Non-fatal if offline / CLOB unreachable
+          }
+          if (snap) {
+            const sideBook = legSide === 'YES' ? snap.yes : snap.no;
+            const liveAsk = sideBook.effectiveCostWithFee ?? sideBook.vwapPrice ?? sideBook.bestAsk;
+            if (liveAsk !== null && liveAsk !== undefined && liveAsk > 0 && liveAsk < 1) {
+              const diffBps = Math.round(Math.abs(Number(leg.entryPrice) - liveAsk) * 10_000);
+              if (diffBps > 300) {
+                fail(
+                  `add-basket rejected: leg ${cid} (${legSide}) entryPrice ${leg.entryPrice} diverges ${diffBps}bps (>300bps) from live ask ${liveAsk.toFixed(4)}`,
+                );
+              }
+            }
+          }
+        }
       }
       const store = openStore();
       try {

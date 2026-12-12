@@ -11,12 +11,11 @@ export interface CrossVenueIntel {
     ticker: string;
     title: string;
     score: number;
-    yesMid: number;
-    /** Top-of-book YES bid (null when the public REST payload omits it). */
     yesBid: number | null;
-    /** Top-of-book YES ask (null when the public REST payload omits it). */
     yesAsk: number | null;
+    yesMid: number;
     closeTime: string | null;
+    observedAtMs?: number;
   } | null;
   news: NewsVelocity | null;
 }
@@ -59,10 +58,11 @@ export async function fetchCrossVenueIntel(
         ticker: matched.market.ticker,
         title: matched.market.title,
         score: matched.score,
+        yesBid: matched.market.yesBid,
+        yesAsk: matched.market.yesAsk,
         yesMid: matched.market.yesMid,
-        yesBid: matched.market.yesBid ?? null,
-        yesAsk: matched.market.yesAsk ?? null,
         closeTime: matched.market.closeTime,
+        observedAtMs: matched.market.observedAtMs,
       };
     }
   }
