@@ -705,18 +705,46 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
 
   // PM-FLEET-BLEEDING-ARM: Read-only federated fleet telemetry summary (surfaces multi-node bleeding arms to qwen-code)
   try {
-    const fleetPath = path.join(cwd, 'data/fleet-telemetry-summary.json');
-    if (fs.existsSync(fleetPath)) {
+    const localFleetPath = path.join(cwd, 'data/fleet-telemetry-summary.json');
+    const mainRoot = resolveMainRepoRoot(cwd);
+    const fleetPath = fs.existsSync(localFleetPath)
+      ? localFleetPath
+      : mainRoot
+        ? path.join(mainRoot, 'data/fleet-telemetry-summary.json')
+        : localFleetPath;
+    const alphaCodeMtimeMs = Number(postmortem?.alphaWatchedMtimeMs || 0);
+    const recentlyEditedAlpha =
+      alphaCodeMtimeMs > 0 && nowMs - alphaCodeMtimeMs < ALPHA_RECENT_EDIT_COOLDOWN_MS;
+    if (!recentlyEditedAlpha && fs.existsSync(fleetPath)) {
       const fleet = JSON.parse(fs.readFileSync(fleetPath, 'utf8'));
       const genMs = Date.parse(String(fleet?.generatedAtIso || ''));
-      const isFresh = Number.isFinite(genMs) && nowMs - genMs <= 24 * 60 * 60 * 1000 && genMs <= nowMs + 60_000;
+      const isFresh =
+        Number.isFinite(genMs) &&
+        nowMs - genMs <= 24 * 60 * 60 * 1000 &&
+        genMs <= nowMs + 60_000 &&
+        (alphaCodeMtimeMs === 0 || genMs > alphaCodeMtimeMs);
       const topFleetBleed = isFresh && Array.isArray(fleet?.bleedingArms) ? fleet.bleedingArms[0] : null;
-      if (topFleetBleed && typeof topFleetBleed.arm === 'string') {
+      const validArm =
+        topFleetBleed &&
+        typeof topFleetBleed.arm === 'string' &&
+        /^[a-zA-Z0-9._-]{1,48}$/.test(topFleetBleed.arm) &&
+        Number.isFinite(Number(topFleetBleed.wins)) &&
+        Number.isFinite(Number(topFleetBleed.closed)) &&
+        Number.isFinite(Number(topFleetBleed.reportingNodes)) &&
+        Number.isFinite(Number(topFleetBleed.netPnlUsd)) &&
+        Number.isFinite(Number(fleet?.activeNodes));
+      if (validArm) {
+        const arm = topFleetBleed.arm;
+        const wins = Number(topFleetBleed.wins);
+        const closed = Number(topFleetBleed.closed);
+        const reportingNodes = Number(topFleetBleed.reportingNodes);
+        const netPnlUsd = Number(topFleetBleed.netPnlUsd);
+        const activeNodes = Number(fleet.activeNodes);
         findings.push({
           id: 'PM-FLEET-BLEEDING-ARM',
           weight: 22,
-          title: `Fleet-Wide Bleeding Arm (${topFleetBleed.arm}: ${topFleetBleed.wins}/${topFleetBleed.closed} wins across ${topFleetBleed.reportingNodes} nodes, $${topFleetBleed.netPnlUsd})`,
-          evidence: `Federated fleet telemetry (${fleet.activeNodes} active nodes) flagged ${topFleetBleed.arm} with ${topFleetBleed.wins}/${topFleetBleed.closed} wins and $${topFleetBleed.netPnlUsd} aggregate paper PnL.`,
+          title: `Fleet-Wide Bleeding Arm (${arm}: ${wins}/${closed} wins across ${reportingNodes} nodes, $${netPnlUsd})`,
+          evidence: `Federated fleet telemetry (${activeNodes} active nodes) flagged ${arm} with ${wins}/${closed} wins and $${netPnlUsd} aggregate paper PnL.`,
           diagnosisHint:
             'Inspect arm calibration/veto gates in `poly-western-alpha.ts` and `strategy-tournament.ts` to fix the fleet-wide failure mode without weakening `poly-risk-guard.cjs`; verify with `alpha-rd-benchmark.mjs`.',
           targetFiles: [
