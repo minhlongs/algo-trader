@@ -76,11 +76,11 @@ export function countOpen(db: DatabaseSync): number {
   return Number(row?.cnt ?? 0);
 }
 
-/** Return exact count of settled binary ACTIVE trades (`resolved_outcome IN ('YES', 'NO')`). */
+/** Return exact count of Brier-scorable settled binary ACTIVE trades (`resolved_outcome IN ('YES', 'NO')` with valid `est_prob` in `(0, 1)`). */
 export function countResolvedActiveTrades(db: DatabaseSync): number {
   const row = db
     .prepare(
-      "SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'closed' AND COALESCE(mode, 'active') = 'active' AND resolved_outcome IN ('YES', 'NO')",
+      "SELECT COUNT(*) AS cnt FROM paper_trades_v3 WHERE status = 'closed' AND COALESCE(mode, 'active') = 'active' AND resolved_outcome IN ('YES', 'NO') AND est_prob IS NOT NULL AND est_prob > 0 AND est_prob < 1",
     )
     .get() as { cnt?: number } | undefined;
   return Number(row?.cnt ?? 0);
