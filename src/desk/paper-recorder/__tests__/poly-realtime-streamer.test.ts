@@ -2068,4 +2068,118 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     expect(armMinEdgeFloor('catalyst-news-lag', 0.05)).toBe(0.06);
     expect(armMinEdgeFloor('smart-money-flow', 0.05)).toBe(0.055);
   });
+
+  // PM-LIVE-XU61C replay: mid-horizon (39.5h) barrier-vol-quant trade entered at 7.7% edge
+  // before the R9N34 guard was deployed. Trade paper-1797082306304-xu61c (NO @ 0.5221,
+  // ETH spot $1470.7, sigma1m 0.041%, barrier $1500 ABOVE, 39.5h left) passed the tick gate
+  // with edgeMultiplier = 1 (neither short nor long horizon), then stopped at -721bps CLV
+  // (-$2.89). The R9N34 mid-horizon guard (24h-47.95h) now applies a 50% haircut, dropping
+  // 7.7% raw edge to 3.85%, below the 6.5% gate — the losing pattern can no longer re-enter.
+  it('PM-LIVE-XU61C replay: mid-horizon (39.5h) barrier gets 50% haircut blocking 7.7% raw edge', async () => {
+    const tradeTime = 1797082306304; // from trade ID paper-1797082306304-xu61c
+    // Real Gamma endDate implied by the thesis "(39.5h left)": 39.5h after entry.
+    const endDate = new Date(tradeTime + 39.5 * 3_600_000).toISOString();
+    expect(candidateHoursLeft(endDate, tradeTime)).toBeCloseTo(39.5, 3);
+    const spotPrice = 1470.7;
+    const sigma1m = 0.00041; // 0.041%
+    const strike = 1500;
+
+    // Parse the barrier spec (ABOVE direction — "rise above $1,500").
+    const spec = parseCryptoBarrierSpec(
+      'Will Ethereum rise above $1,500 by expiry?',
+      'Resolves YES if ETH price reaches or exceeds $1,500 at any point',
+      endDate,
+      tradeTime,
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.asset).toBe('ETH');
+    expect(spec!.direction).toBe('ABOVE');
+    expect(spec!.hoursLeft).toBeCloseTo(39.5, 1);
+
+    // Model pYes at entry: compute first-passage probability for ABOVE barrier.
+    // XU61C evidence: NO @ 0.5221 with 7.7% edge implies pNo = 0.5991, so pYes = 0.4009.
+    // The model output may differ slightly due to zero-drift Brownian approximation;
+    // the key invariant is that the mid-horizon guard applies the haircut regardless.
+    const pYes = computeCryptoBarrierProbYes(spec!, spotPrice, sigma1m);
+    expect(pYes).not.toBeNull();
+    // Model pYes is in a plausible range for a 39.5h ABOVE barrier with spot 2% below strike.
+    expect(pYes!).toBeGreaterThan(0.1);
+    expect(pYes!).toBeLessThan(0.6);
+
+    // THE FIX: at 39.5h the mid-horizon guard (R9N34) applies 50% haircut.
+    // Raw edge 7.7% * 0.5 = 3.85%, below the 6.5% gate.
+    const shGuard = resolveShortHorizonBarrierGuard(
+      {
+        conditionId: '0xxu61c',
+        question: 'Will Ethereum rise above $1,500 by expiry?',
+        description: 'Resolves YES if ETH price reaches or exceeds $1,500 at any point',
+        endDateIso: endDate,
+        yesTokenId: 'tok-xu61c-y',
+        noTokenId: 'tok-xu61c-n',
+        pYes: pYes!,
+        confidence: 0.74,
+        strategyArm: 'barrier-vol-quant',
+        thesis:
+          'ETH spot=$1470.7 sigma1m=0.041% barrier=1500 ABOVE (39.5h left); risk: volatility regime jump',
+        triggerSource: 'ws-barrier-quant',
+      },
+      tradeTime,
+    );
+
+    // Verify the guard flags mid-horizon (not short or long).
+    expect(shGuard.isShortHorizon).toBe(false);
+    expect(shGuard.isLongHorizon).toBe(false);
+    expect(shGuard.isMidHorizon).toBe(true);
+    expect(shGuard.hoursLeft).toBeCloseTo(39.5, 1);
+
+    // Verify edgeMultiplier is 0.5 (50% haircut).
+    expect(shGuard.edgeMultiplier).toBe(0.5);
+
+    // Simulate the entry gate with the XU61C orderbook.
+    // Model pYes = 0.1974, so pNo = 0.8026.
+    // To achieve 7.7% edge: effectiveCostWithFee = 0.8026 - 0.077 = 0.7256.
+    // Use ask = 0.72 to get close to that effective cost after fees.
+    const xu61cBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<
+        string,
+        { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }
+      >();
+      for (const id of ids) {
+        m.set(
+          id,
+          id === 'tok-xu61c-y'
+            ? { bids: [{ price: '0.19', size: '20000' }], asks: [{ price: '0.21', size: '20000' }] }
+            : { bids: [{ price: '0.71', size: '20000' }], asks: [{ price: '0.73', size: '20000' }] },
+        );
+      }
+      return m;
+    };
+    const xu61cOutcome = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xxu61c',
+        question: 'Will Ethereum rise above $1,500 by expiry?',
+        description: 'Resolves YES if ETH price reaches or exceeds $1,500 at any point',
+        endDateIso: endDate,
+        yesTokenId: 'tok-xu61c-y',
+        noTokenId: 'tok-xu61c-n',
+        pYes: pYes!,
+        confidence: 0.74,
+        strategyArm: 'barrier-vol-quant',
+        thesis:
+          'ETH spot=$1470.7 sigma1m=0.041% barrier=1500 ABOVE (39.5h left); risk: volatility regime jump',
+        triggerSource: 'ws-barrier-quant',
+      },
+      { now: tradeTime, batchBooksFetcher: xu61cBooks, minConfidence: 0.6 },
+    );
+
+    // The trade should be blocked because the hairCutEdge (3.85%) is below the 6.5% floor.
+    expect(xu61cOutcome.entered).toBe(false);
+    if (!xu61cOutcome.entered) {
+      // The reason should mention mid-horizon barrier hairCutEdge.
+      expect(xu61cOutcome.reason).toMatch(/mid-horizon barrier hairCutEdge/);
+    }
+    // Nothing recorded: the losing XU61C pattern can no longer re-enter.
+    expect(store.list({ status: 'open' })).toHaveLength(0);
+  });
 });
