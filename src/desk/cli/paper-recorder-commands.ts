@@ -46,6 +46,11 @@ import {
   type CalibrationCandidate,
 } from '../paper-recorder/poly-calibration-selector';
 import {
+  autoSeedFairValues,
+  formatAutoSeedLine,
+  type AutoSeedCandidate,
+} from '../paper-recorder/poly-fair-value-auto-seeder';
+import {
   formatKyChinhProposalLines,
   generateKyChinhProposals,
   type SubgraphCandidate,
@@ -2009,6 +2014,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         const shadowCandidates: ShadowProbeCandidate[] = [];
         const subgraphCandidates: SubgraphCandidate[] = [];
         const calibrationCandidates: CalibrationCandidate[] = [];
+        const autoSeedCandidates: AutoSeedCandidate[] = [];
         if (weather) {
           for (const sig of weather.signals) {
             shadowCandidates.push({
@@ -2121,6 +2127,19 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               hoursToExpiry: inspect.hoursToExpiry,
               umaRiskLevel: inspect.uma.riskLevel,
             });
+            autoSeedCandidates.push({
+              conditionId: inspect.conditionId,
+              question: inspect.question,
+              theme: item.theme || inspect.theme || 'general',
+              yesTokenId: inspect.yesTokenId,
+              noTokenId: inspect.noTokenId,
+              polyYesMid,
+              umaRiskLevel: inspect.uma.riskLevel,
+              hoursToExpiry: inspect.hoursToExpiry,
+              kalshiYesMid: intel?.kalshi?.yesMid ?? null,
+              kalshiObservedAtMs: intel?.kalshi?.observedAtMs ?? null,
+              kalshiTicker: intel?.kalshi?.ticker ?? null,
+            });
             const order = prescribeTacticalOrder({
               posture,
               terrain,
@@ -2171,12 +2190,13 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           packetLines.push('', ...kyChinhLines);
         }
         const resolvedBrierCount = store.countResolvedActiveTrades();
+        const openExposureNodes = [
+          ...openTrades.map((t) => ({ id: t.market_id, theme: t.theme || '', sizeUsd: t.size_usd })),
+          ...restingAmbushes.map((r) => ({ id: r.condition_id, theme: r.theme || '', sizeUsd: r.size_usd })),
+        ];
         const calibPick = selectCalibrationHoldCandidate({
           candidates: calibrationCandidates,
-          openPositions: [
-            ...openTrades.map((t) => ({ id: t.market_id, theme: t.theme || '', sizeUsd: t.size_usd })),
-            ...restingAmbushes.map((r) => ({ id: r.condition_id, theme: r.theme || '', sizeUsd: r.size_usd })),
-          ],
+          openPositions: openExposureNodes,
           posture,
           resolvedBrierCount,
           bankrollUsd: effectiveBankrollUsd,
@@ -2184,6 +2204,17 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         const calibLine = formatCalibrationHoldLine(calibPick, resolvedBrierCount);
         if (calibLine) {
           packetLines.push('', calibLine);
+        }
+        const autoSeedSummary = autoSeedFairValues(store, {
+          candidates: autoSeedCandidates,
+          calibPick,
+          kyChinhProposals,
+          openPositions: openExposureNodes,
+          posture,
+        });
+        const autoSeedLine = formatAutoSeedLine(autoSeedSummary);
+        if (autoSeedLine) {
+          packetLines.push('', autoSeedLine);
         }
         try {
           const handoffFile =

@@ -113,7 +113,11 @@ export function evaluateStrategyTournament(
     const repeatOffender = arm.generation >= 3;
     const probationMult = repeatOffender ? 0.45 : 0.6;
     const computedMult =
-      arm.generation >= 2 && evaluatedActive.length === 0 ? probationMult : baseMult;
+      arm.generation >= 2 && evaluatedActive.length === 0
+        ? probationMult
+        : arm.generation >= 2 && evaluatedActive.length < pruneMinTrades
+          ? Math.min(probationMult, baseMult)
+          : baseMult;
 
     let status = arm.status;
     let kellyMultiplier = status === 'active' ? computedMult : 0;
@@ -147,6 +151,7 @@ export function evaluateStrategyTournament(
       const reqShadowClvBps = repeatOffender ? Math.max(promoteMinClvBps, 350) : promoteMinClvBps;
       if (
         evalShadow.length >= reqShadowTrades &&
+        shadowClvs.length >= reqShadowTrades &&
         shadowGenAvgClvBps !== null &&
         shadowGenAvgClvBps >= reqShadowClvBps &&
         shadowGenPnl > 0

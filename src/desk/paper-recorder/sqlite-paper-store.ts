@@ -118,7 +118,7 @@ export class SqlitePaperStore {
     return countOpen(this.db);
   }
 
-  /** Return exact count of settled binary ACTIVE trades (`resolved_outcome IN ('YES', 'NO')`). */
+  /** Return exact count of Brier-scorable settled binary ACTIVE trades (`resolved_outcome IN ('YES', 'NO')` with valid `est_prob` in `(0, 1)`). */
   countResolvedActiveTrades(): number {
     return countResolvedActiveTrades(this.db);
   }
