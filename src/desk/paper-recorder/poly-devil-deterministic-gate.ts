@@ -1,0 +1,131 @@
+import type { MarketInspectionReport } from './poly-desk-inspector';
+import { evaluateLongshotCalibrationGuard } from './poly-longshot-guard';
+
+export interface DeterministicDevilDecision {
+  readonly verdict: 'KILL' | 'CAUTION';
+  readonly adjPYes: number;
+  readonly reason: string;
+  readonly hardVeto: boolean;
+}
+
+export interface DevilEndpointConfig {
+  readonly baseUrl: string;
+  readonly token: string;
+  readonly model: string;
+  readonly route: 'cross-model' | 'local-metal';
+}
+
+function clampProb(value: number): number {
+  return Number.isFinite(value) ? Math.min(0.99, Math.max(0.01, Math.round(value * 10000) / 10000)) : 0.5;
+}
+
+/**
+ * Desk 4 Deterministic-First Pre-Gate (0ms, 0 LLM calls).
+ * Runs BEFORE any LLM Devil call on BOTH `subagent` and `inline` arms so quantitative traps
+ * (UMA HIGH risk, retail YES longshot <0.25 failing Jon-Becker calibration, thin book < sizeUsd,
+ * or strong opposing OBI + tape) are blocked deterministically instead of rubber-stamped.
+ */
+export function evaluateDeterministicDevilGate(
+  report: MarketInspectionReport,
+  side: 'YES' | 'NO',
+  priorProbYes: number,
+  sizeUsd: number,
+): DeterministicDevilDecision | null {
+  const cleanPrior = clampProb(priorProbYes);
+  const sideBook = side === 'YES' ? report.yes : report.no;
+  const entryPx = sideBook.effectiveCostWithFee ?? sideBook.vwapPrice ?? sideBook.bestAsk;
+
+  // 1. Hard Veto: UMA HIGH resolution ambiguity
+  if (report.uma.riskLevel === 'HIGH') {
+    const flags = report.uma.flags.map((f) => f.code).slice(0, 3).join(',') || 'high-uma';
+    return {
+      verdict: 'KILL',
+      adjPYes: cleanPrior,
+      reason: `deterministic-veto: UMA HIGH risk (${flags})`.slice(0, 220),
+      hardVeto: true,
+    };
+  }
+
+  // 2. Hard Veto: Jon-Becker Empirical Longshot / Negative-Edge Calibration Guard
+  if (entryPx !== null && entryPx !== undefined && entryPx > 0 && entryPx < 1) {
+    const winProb = side === 'YES' ? cleanPrior : 1 - cleanPrior;
+    const guard = evaluateLongshotCalibrationGuard({
+      side,
+      entryPrice: entryPx,
+      rawNetEdge: winProb - entryPx,
+      executionStyle: 'TAKER',
+    });
+    if (!guard.allowTaker || guard.action === 'BLOCK_TAKER_LONGSHOT' || guard.action === 'SKIP_NEGATIVE_EDGE') {
+      const haircut = guard.haircutBps / 10_000;
+      const adjPYes = side === 'YES' ? clampProb(cleanPrior - haircut) : clampProb(cleanPrior + haircut);
+      return {
+        verdict: 'KILL',
+        adjPYes,
+        reason: `deterministic-veto: ${guard.action} (${guard.reason})`.slice(0, 220),
+        hardVeto: true,
+      };
+    }
+  }
+
+  // 3. Hard Veto: Thin orderbook (cannot safely absorb target size within 4c)
+  const reqSize = Math.max(1, Number(sizeUsd || report.targetSizeUsd || 25));
+  if (!sideBook.sufficientDepth || sideBook.depthWithin4cUsd < reqSize) {
+    return {
+      verdict: 'KILL',
+      adjPYes: cleanPrior,
+      reason: `deterministic-veto: thin book d4c=$${sideBook.depthWithin4cUsd.toFixed(0)} < $${reqSize.toFixed(0)}`.slice(0, 220),
+      hardVeto: true,
+    };
+  }
+
+  // 4. Deterministic CAUTION: Strong opposing orderbook imbalance + opposing live tape flow
+  const opposingObi = sideBook.obi4c !== null && sideBook.obi4c !== undefined && sideBook.obi4c <= -0.35;
+  const opposingTape =
+    Boolean(report.tape) &&
+    report.tape!.dominantSide !== side &&
+    Math.abs(report.tape!.tapeImbalance) >= 0.4;
+  if (opposingObi && opposingTape) {
+    return {
+      verdict: 'CAUTION',
+      adjPYes: cleanPrior,
+      reason: `deterministic-caution: opposing OBI=${sideBook.obi4c?.toFixed(2)} & tape=${report.tape!.dominantSide} (${report.tape!.tapeImbalance.toFixed(2)})`.slice(0, 220),
+      hardVeto: false,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Opt-in Cross-Model Investment Committee router for Desk 4.
+ * When `POLYKIT_DEVIL_CROSS_MODEL_URL` + `POLYKIT_DEVIL_CROSS_MODEL` are configured AND
+ * `sizeUsd >= POLYKIT_DEVIL_CROSS_MODEL_MIN_USD` (default $30), routes isolated Devil review
+ * to a non-Qwen4 model family (e.g., via OmniRoute `:20129`) to break same-model echo chamber.
+ * Otherwise defaults 100% offline to Local Metal `:8091`.
+ */
+export function resolveDevilModelEndpoint(
+  opts: { baseUrl?: string; apiToken?: string; model?: string; sizeUsd?: number },
+  env: NodeJS.ProcessEnv = process.env,
+): DevilEndpointConfig {
+  const crossUrl = String(env.POLYKIT_DEVIL_CROSS_MODEL_URL || '').trim();
+  const crossModel = String(env.POLYKIT_DEVIL_CROSS_MODEL || '').trim();
+  const minUsdRaw = Number(env.POLYKIT_DEVIL_CROSS_MODEL_MIN_USD ?? 30);
+  const minUsd = Number.isFinite(minUsdRaw) && minUsdRaw >= 0 ? minUsdRaw : 30;
+  const sizeUsd = Number(opts.sizeUsd ?? 25);
+
+  if (!opts.baseUrl && !opts.model && crossUrl && crossModel && sizeUsd >= minUsd) {
+    return {
+      baseUrl: crossUrl.replace(/\/+$/, ''),
+      token: String(opts.apiToken || env.POLYKIT_DEVIL_CROSS_MODEL_TOKEN || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || '').trim(),
+      model: crossModel,
+      route: 'cross-model',
+    };
+  }
+
+  return {
+    baseUrl: (opts.baseUrl || env.POLYKIT_DEVIL_BASE_URL || env.ANTHROPIC_BASE_URL || 'http://127.0.0.1:8091').replace(/\/+$/, ''),
+    token: String(opts.apiToken || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || '').trim(),
+    model: opts.model || env.ANTHROPIC_MODEL || 'Qwen4-35B-A3B',
+    route: 'local-metal',
+  };
+}

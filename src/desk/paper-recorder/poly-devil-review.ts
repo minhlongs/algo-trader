@@ -1,6 +1,10 @@
 import * as crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fetchCleanNewsDigest, inspectMarketLive, type MarketInspectionReport } from './poly-desk-inspector';
+import {
+  evaluateDeterministicDevilGate,
+  resolveDevilModelEndpoint,
+} from './poly-devil-deterministic-gate';
 import { evaluateLongshotCalibrationGuard, formatLongshotCalibrationLine } from './poly-longshot-guard';
 import { SqlitePaperStore } from './sqlite-paper-store';
 
@@ -135,9 +139,8 @@ async function callIsolatedDevilModel(
   priorPYes: number,
   opts: RunDevilReviewOpts,
 ): Promise<{ verdict: DevilVerdict; adjPYes: number; reason: string }> {
-  const baseUrl = (opts.baseUrl || process.env.POLYKIT_DEVIL_BASE_URL || process.env.ANTHROPIC_BASE_URL || 'http://127.0.0.1:8091').replace(/\/+$/, '');
-  const token = opts.apiToken || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_API_KEY || '';
-  const model = opts.model || process.env.ANTHROPIC_MODEL || 'Qwen4-35B-A3B';
+  const endpoint = resolveDevilModelEndpoint(opts);
+  const { baseUrl, token, model } = endpoint;
   const headers: Record<string, string> = token
     ? { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': token, authorization: `Bearer ${token}` }
     : { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' };
@@ -173,15 +176,22 @@ export async function runDevilReview(opts: RunDevilReviewOpts): Promise<RunDevil
   const evidence = (buildDevilEvidence(report, news, opts.side, priorPYes) + (opts.extraEvidence ? `\n${opts.extraEvidence}` : '')).slice(0, 2000);
 
   const t0 = Date.now();
+  const detGate = evaluateDeterministicDevilGate(report, opts.side, priorPYes, opts.sizeUsd ?? 25);
   let out: { verdict: DevilVerdict; adjPYes: number; reason: string } = {
     verdict: 'PROCEED',
     adjPYes: priorPYes,
     reason: 'inline-arm: delegated to primary /poly-live [DEVIL]',
   };
   let latencyMs = 0;
-  if (arm === 'subagent') {
+  if (detGate?.hardVeto) {
+    // Desk 4 Deterministic-First: hard quantitative veto applies to BOTH arms with 0 LLM calls.
+    out = { verdict: detGate.verdict, adjPYes: detGate.adjPYes, reason: detGate.reason };
+  } else if (arm === 'subagent') {
     out = await callIsolatedDevilModel(evidence, priorPYes, opts);
     latencyMs = Math.max(1, Date.now() - t0);
+  } else if (detGate) {
+    // Inline arm honors deterministic CAUTION (e.g. opposing OBI + tape) instead of blind PROCEED.
+    out = { verdict: detGate.verdict, adjPYes: detGate.adjPYes, reason: detGate.reason };
   }
 
   const row: DevilReviewRow = {

@@ -769,13 +769,14 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
     }
   } catch { /* non-fatal fleet telemetry read */ }
 
-  // Live qwen-poly -> qwen-code closed-loop triggers (PM-LIVE-LINTER, PM-LIVE-DEVIL-AB, PM-LIVE-MULTI-ASSET)
+  // Live qwen-poly -> qwen-code closed-loop triggers (PM-LIVE-LINTER, PM-LIVE-DEVIL-AB, PM-LIVE-MULTI-ASSET, PM-LIVE-CALIBRATION)
   if (opts.includeLiveTriggers !== false) {
     findings.push(
       ...evaluateLivePolyLogTriggers({
         cwd,
         mainRepoRoot: resolveMainRepoRoot(cwd),
         postmortem,
+        dbPath: opts.dbPath || DEFAULT_DB_PATH,
         nowMs,
       }),
     );

@@ -14,6 +14,7 @@ import {
   parseDevilVerdict,
   runDevilReview,
 } from '../poly-devil-review';
+import { resolveDevilModelEndpoint } from '../poly-devil-deterministic-gate';
 import { SqlitePaperStore } from '../sqlite-paper-store';
 
 const requireCjs = createRequire(import.meta.url);
@@ -185,5 +186,51 @@ describe('poly-devil independent reviewer, A/B telemetry, and risk guard', () =>
     expect(evaluateToolCall({ tool_name: 'Bash', tool_input: { command: basketCmd } }, { dbPath, now, requireDevilReview: true })).toEqual({
       blocked: false,
     });
+  });
+
+  it('Desk 4 deterministic-first pre-gate kills YES<0.25 longshot & UMA HIGH on inline arm with 0 LLM calls and supports opt-in cross-model committee', async () => {
+    const dbPath = path.join(tmpDir, 'det-gate.db');
+    const now = Date.UTC(2026, 11, 12, 12, 0, 0);
+    let fetchCalls = 0;
+
+    // 1. Retail YES longshot (<0.25) with insufficient edge -> deterministic KILL even on inline arm (0 LLM calls!)
+    const longshotReport = makeReport('0xlongshot');
+    longshotReport.yes = { ...longshotReport.yes, bestBid: 0.15, bestAsk: 0.16, vwapPrice: 0.16, effectiveCostWithFee: 0.16 };
+    const killLongshot = await runDevilReview({
+      dbPath, marketId: '0xlongshot', side: 'YES', priorProbYes: 0.22, sizeUsd: 30, forceArm: 'inline', nowMs: now,
+      inspectFn: async () => longshotReport, newsFn: async () => [],
+      fetchImpl: (async () => { fetchCalls += 1; throw new Error('must not call LLM'); }) as typeof fetch,
+    });
+    expect(killLongshot.row.verdict).toBe('KILL');
+    expect(killLongshot.row.reason).toContain('deterministic-veto');
+    expect(fetchCalls).toBe(0);
+
+    // 2. UMA HIGH risk -> deterministic KILL on subagent arm with 0 LLM calls
+    const umaReport = makeReport('0xuma');
+    umaReport.uma = { riskLevel: 'HIGH', flags: [{ code: 'SUBJECTIVE_WORDING', severity: 'HIGH', detail: 'ambiguous' }], theme: 'macro' };
+    const killUma = await runDevilReview({
+      dbPath, marketId: '0xuma', side: 'YES', priorProbYes: 0.6, sizeUsd: 25, forceArm: 'subagent', nowMs: now + 1000,
+      inspectFn: async () => umaReport, newsFn: async () => [],
+      fetchImpl: (async () => { fetchCalls += 1; throw new Error('must not call LLM'); }) as typeof fetch,
+    });
+    expect(killUma.row.verdict).toBe('KILL');
+    expect(killUma.row.reason).toContain('UMA HIGH');
+    expect(fetchCalls).toBe(0);
+
+    // 3. Opt-in cross-model committee router: offline local by default, cross-model only when env configured & sizeUsd >= minUsd
+    const localDefault = resolveDevilModelEndpoint({ sizeUsd: 40 }, {});
+    expect(localDefault.route).toBe('local-metal');
+    expect(localDefault.baseUrl).toBe('http://127.0.0.1:8091');
+
+    const crossEnv = {
+      POLYKIT_DEVIL_CROSS_MODEL_URL: 'http://127.0.0.1:20129/api',
+      POLYKIT_DEVIL_CROSS_MODEL: 'claude-sonnet-5-5',
+      POLYKIT_DEVIL_CROSS_MODEL_MIN_USD: '30',
+    };
+    expect(resolveDevilModelEndpoint({ sizeUsd: 20 }, crossEnv).route).toBe('local-metal');
+    const crossPicked = resolveDevilModelEndpoint({ sizeUsd: 35 }, crossEnv);
+    expect(crossPicked.route).toBe('cross-model');
+    expect(crossPicked.baseUrl).toBe('http://127.0.0.1:20129/api');
+    expect(crossPicked.model).toBe('claude-sonnet-5-5');
   });
 });

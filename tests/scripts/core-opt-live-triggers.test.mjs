@@ -118,3 +118,69 @@ test('PM-LIVE-MULTI-ASSET reads shadow ledger, ignores unsafe sleeve names, and 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('PM-LIVE-CALIBRATION stays silent below N=30 (anti-p-hacking) and fires at N>=30 with cooldown', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-trig-calib-'));
+  const nowMs = Date.now();
+  try {
+    const guardFile = path.join(dir, 'src/desk/paper-recorder/poly-longshot-guard.ts');
+    fs.mkdirSync(path.dirname(guardFile), { recursive: true });
+    fs.writeFileSync(guardFile, '// old\n');
+    const oldDate = new Date(nowMs - LIVE_SIGNAL_COOLDOWN_MS - 60_000);
+    fs.utimesSync(guardFile, oldDate, oldDate);
+
+    // N=13 (< 30): MUST NOT fire even if net negative (prevents p-hacking on small sample)
+    const smallN = evaluateLivePolyLogTriggers({
+      cwd: dir,
+      nowMs,
+      postmortem: { behavior: { linter: { available: false }, devilAb: { available: false } } },
+      profitProof: {
+        modernClosedCount: 13,
+        modernWins: 4,
+        modernClosedPnlUsd: -53.52,
+        meanClvBps: -30.1,
+        lowEntryEarlyStopLossCount: 5,
+        verdict: 'INSUFFICIENT_SAMPLE_NOT_YET_PROVEN',
+      },
+    });
+    assert.equal(smallN.length, 0);
+
+    // N=30 (>= 30) & net negative -> MUST fire PM-LIVE-CALIBRATION
+    const active = evaluateLivePolyLogTriggers({
+      cwd: dir,
+      nowMs,
+      postmortem: { behavior: { linter: { available: false }, devilAb: { available: false } } },
+      profitProof: {
+        modernClosedCount: 30,
+        modernWins: 9,
+        modernClosedPnlUsd: -45.0,
+        meanClvBps: -22.5,
+        lowEntryEarlyStopLossCount: 6,
+        verdict: 'NET_NEGATIVE_STOP_AND_RECALIBRATE',
+      },
+    });
+    assert.equal(active.length, 1);
+    assert.equal(active[0].id, 'PM-LIVE-CALIBRATION');
+    assert.match(active[0].title, /N=30/);
+
+    // Recent edit -> enters 2h cooldown
+    const freshDate = new Date(nowMs - 5 * 60_000);
+    fs.utimesSync(guardFile, freshDate, freshDate);
+    const cooled = evaluateLivePolyLogTriggers({
+      cwd: dir,
+      nowMs,
+      postmortem: { behavior: { linter: { available: false }, devilAb: { available: false } } },
+      profitProof: {
+        modernClosedCount: 30,
+        modernWins: 9,
+        modernClosedPnlUsd: -45.0,
+        meanClvBps: -22.5,
+        lowEntryEarlyStopLossCount: 6,
+        verdict: 'NET_NEGATIVE_STOP_AND_RECALIBRATE',
+      },
+    });
+    assert.equal(cooled.length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
