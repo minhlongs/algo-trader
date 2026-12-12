@@ -46,6 +46,7 @@ import {
   runMultiAssetSleeveScan,
 } from '../multi-asset/multi-asset-sleeve-router';
 import { fetchLiveMultiAssetFeed } from '../multi-asset/multi-asset-live-feed';
+import { recordMultiAssetShadowSignals } from '../multi-asset/multi-asset-shadow-ledger';
 import {
   closeTradeEarlyLive,
   evaluateStrategyTournament,
@@ -965,12 +966,18 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
     .option('--live', 'Fetch strictly public read-only Hyperliquid + Binance funding & ETH/BTC ticks (zero API keys)')
     .option('--input <path>', 'Path to real read-only market snapshot JSON (recentMarketReturns, fundingQuotes, pairLabel, pairSeries)')
     .option('--demo', 'Explicitly run with labeled synthetic DEMO_FIXTURE inputs (never used silently)')
+    .option('--record-shadow', 'Record actionable Sleeve B/C signals to isolated data/multi-asset-shadow-ledger.jsonl ($0 paper; forbidden with --demo)')
     .option('--json', 'Output structured JSON instead of compact qwen-poly packet')
     .option('--equity <usd>', 'Paper equity base in USD (default: 1000)', '1000')
-    .action(async (opts: { live?: boolean; input?: string; demo?: boolean; json?: boolean; equity?: string }) => {
+    .action(async (opts: { live?: boolean; input?: string; demo?: boolean; recordShadow?: boolean; json?: boolean; equity?: string }) => {
       const modeCount = Number(Boolean(opts.live)) + Number(Boolean(opts.input)) + Number(Boolean(opts.demo));
       if (modeCount !== 1) {
         process.stderr.write('Error: provide exactly one of --live, --input <snapshot.json>, or --demo.\n');
+        process.exitCode = 2;
+        return;
+      }
+      if (opts.recordShadow && opts.demo) {
+        process.stderr.write('Error: --record-shadow cannot be used with --demo synthetic fixtures.\n');
         process.exitCode = 2;
         return;
       }
@@ -1060,7 +1067,13 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           try { fs.unlinkSync(tmp); } catch { /* ignore cleanup failure */ }
         }
       }
-      process.stdout.write(`${opts.json ? JSON.stringify(res, null, 2) : formatCompactMultiAssetPacket(res)}\n`);
+      let shadowNote = '';
+      if (opts.recordShadow) {
+        const ledgerPath = path.join(path.dirname(dbPath), 'multi-asset-shadow-ledger.jsonl');
+        const rec = recordMultiAssetShadowSignals(res, ledgerPath);
+        shadowNote = `\nShadowLedger: recorded=${rec.recorded.length} skippedDup=${rec.skippedDuplicates} (${path.basename(ledgerPath)})`;
+      }
+      process.stdout.write(`${opts.json ? JSON.stringify(res, null, 2) : `${formatCompactMultiAssetPacket(res)}${shadowNote}`}\n`);
     });
 
   // ── paper-ledger tournament-tick (MTM/CLV + Bandit fast pruning) ────────────
