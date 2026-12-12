@@ -492,11 +492,23 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
       // Ignore
     }
   }
+  const paperRecorderDir = path.join(cwd, 'src/desk/paper-recorder');
   const alphaWatchedPaths = [
-    path.join(cwd, 'src/desk/paper-recorder/poly-western-alpha.ts'),
-    path.join(cwd, 'src/desk/paper-recorder/strategy-tournament.ts'),
-    path.join(cwd, 'src/desk/paper-recorder/poly-binh-phap-engine.ts'),
+    path.join(paperRecorderDir, 'poly-western-alpha.ts'),
+    path.join(paperRecorderDir, 'strategy-tournament.ts'),
+    path.join(paperRecorderDir, 'poly-binh-phap-engine.ts'),
   ];
+  try {
+    if (fs.existsSync(paperRecorderDir)) {
+      for (const name of fs.readdirSync(paperRecorderDir)) {
+        if (/^(?:poly-western-alpha|strategy-tournament|poly-binh-phap).*\.ts$/i.test(name) && !name.endsWith('.test.ts')) {
+          alphaWatchedPaths.push(path.join(paperRecorderDir, name));
+        }
+      }
+    }
+  } catch {
+    // Non-fatal companion scan
+  }
   let alphaWatchedMtimeMs = 0;
   for (const cp of alphaWatchedPaths) {
     try {

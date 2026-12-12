@@ -178,9 +178,9 @@ export async function runDevilReview(opts: RunDevilReviewOpts): Promise<RunDevil
   const t0 = Date.now();
   const detGate = evaluateDeterministicDevilGate(report, opts.side, priorPYes, opts.sizeUsd ?? 25);
   let out: { verdict: DevilVerdict; adjPYes: number; reason: string } = {
-    verdict: 'PROCEED',
+    verdict: 'CAUTION',
     adjPYes: priorPYes,
-    reason: 'inline-arm: delegated to primary /poly-live [DEVIL]',
+    reason: 'inline-arm: no deterministic veto; primary /poly-live [DEVIL] must verify before entry',
   };
   let latencyMs = 0;
   if (detGate?.hardVeto) {

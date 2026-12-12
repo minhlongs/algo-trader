@@ -426,11 +426,11 @@ export class SqlitePaperStore {
     return (row as unknown as PaperTradeRow) ?? null;
   }
 
-  /** Return true when the ledger already holds an open ACTIVE trade for marketId. */
+  /** Return true when the ledger already holds an open ACTIVE trade for marketId (case-insensitive, trimmed). */
   hasOpenTradeForMarket(marketId: string): boolean {
     const row = this.db
       .prepare(
-        "SELECT 1 AS found FROM paper_trades_v3 WHERE market_id = ? AND status = 'open' AND COALESCE(mode, 'active') = 'active' LIMIT 1",
+        "SELECT 1 AS found FROM paper_trades_v3 WHERE LOWER(TRIM(market_id)) = LOWER(TRIM(?)) AND status = 'open' AND COALESCE(mode, 'active') = 'active' LIMIT 1",
       )
       .get(marketId);
     return Boolean(row);

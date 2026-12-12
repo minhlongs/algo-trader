@@ -90,7 +90,7 @@ describe('poly-devil independent reviewer, A/B telemetry, and risk guard', () =>
       fetchImpl: (async () => { fetchCalls += 1; throw new Error('inline must not call fetch'); }) as typeof fetch,
     });
     expect(inlineRes.row.arm).toBe('inline');
-    expect(inlineRes.row.verdict).toBe('PROCEED');
+    expect(inlineRes.row.verdict).toBe('CAUTION');
     expect(fetchCalls).toBe(0);
 
     const subRes = await runDevilReview({
@@ -232,5 +232,17 @@ describe('poly-devil independent reviewer, A/B telemetry, and risk guard', () =>
     expect(crossPicked.route).toBe('cross-model');
     expect(crossPicked.baseUrl).toBe('http://127.0.0.1:20129/api');
     expect(crossPicked.model).toBe('claude-sonnet-5-5');
+
+    // 4. NO-side inverted --prob hint: passing pNo=0.88 instead of pYes=0.12 triggers deterministic KILL with actionable hint
+    const noInvertReport = makeReport('0xnoinv');
+    noInvertReport.no = { ...noInvertReport.no, bestBid: 0.78, bestAsk: 0.80, vwapPrice: 0.80, effectiveCostWithFee: 0.80 };
+    const killInvert = await runDevilReview({
+      dbPath, marketId: '0xnoinv', side: 'NO', priorProbYes: 0.88, sizeUsd: 15, forceArm: 'inline', nowMs: now + 2000,
+      inspectFn: async () => noInvertReport, newsFn: async () => [],
+      fetchImpl: (async () => { fetchCalls += 1; throw new Error('must not call LLM'); }) as typeof fetch,
+    });
+    expect(killInvert.row.verdict).toBe('KILL');
+    expect(killInvert.row.reason).toContain('did you pass pNo=');
+    expect(fetchCalls).toBe(0);
   });
 });
