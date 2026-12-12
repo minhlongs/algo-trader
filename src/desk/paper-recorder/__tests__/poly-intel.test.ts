@@ -3,7 +3,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fetchNewsVelocity } from '../poly-intel-news';
-import { loadKalshiOpenMarkets, matchKalshiMarket, type KalshiMarketLite } from '../poly-intel-kalshi';
+import {
+  loadKalshiOpenMarkets,
+  matchKalshiMarket,
+  toKalshiVenueL2Quote,
+  type KalshiMarketLite,
+} from '../poly-intel-kalshi';
 import { alignedGapBps, fetchCrossVenueIntel, formatIntelLine } from '../poly-intel';
 
 describe('poly-intel free Kalshi & News RSS cross-venue layer', () => {
@@ -109,5 +114,24 @@ describe('poly-intel free Kalshi & News RSS cross-venue layer', () => {
     expect(alignedGapBps(intel, 0.45, 'NO')).toBe(-500);
     expect(formatIntelLine(intel, 0.45, 'YES')).toContain('Intel: Kalshi KXFED-26DEC mid=0.500 gap=+500bps');
     expect(formatIntelLine({ kalshi: null, news: null }, 0.45, 'YES')).toBe('Intel: Kalshi=no-match | News=unavailable');
+
+    const l2 = toKalshiVenueL2Quote(
+      { ticker: 'KXFED-26DEC', eventTicker: 'KXFED', title: 'Fed cut', yesBid: 0.48, yesAsk: 0.52, yesMid: 0.5, closeTime: null, observedAtMs: now },
+      now + 5000,
+    );
+    expect(l2).toEqual({
+      venue: 'kalshi',
+      contractId: 'KXFED-26DEC',
+      title: 'Fed cut',
+      yesBid: 0.48,
+      yesAsk: 0.52,
+      observedAtMs: now,
+      closeTimeMs: null,
+      oracleClass: 'CFTC_REGULATED',
+      reliability: 0.95,
+    });
+    expect(
+      toKalshiVenueL2Quote({ ticker: 'BAD', eventTicker: 'BAD', title: 'Bad', yesBid: 0.6, yesAsk: 0.5, yesMid: 0.55, closeTime: null }),
+    ).toBeNull();
   });
 });

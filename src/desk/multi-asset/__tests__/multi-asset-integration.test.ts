@@ -114,4 +114,12 @@ describe('PolyKit v4 x trade-bot QuantLib Multi-Asset 4-Sleeve Integration (100%
     expect(packet).toContain('MULTI-ASSET 4-SLEEVE SCAN');
     expect(scan.actionableCount).toBeGreaterThanOrEqual(1);
   });
+
+  it('rejects same-venue duplicate funding quotes instead of emitting SHORT_X_LONG_X', async () => {
+    const verdict = await evaluateFundingBasisSleeve([
+      { venueId: 'hyperliquid', symbol: 'SOL-PERP', fundingRate: 0.0005, fundingIntervalHours: 1, markPrice: 180, takerFeeRate: 0.00035 },
+      { venueId: 'hyperliquid', symbol: 'SOL-PERP', fundingRate: -0.0001, fundingIntervalHours: 1, markPrice: 180, takerFeeRate: 0.00035 },
+    ]);
+    expect(verdict).toBeNull();
+  });
 });

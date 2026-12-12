@@ -5,9 +5,9 @@
  * Eliminates wasted Qwen4 LLM turns in `polykit-metal.mjs ui`:
  *   1. Supervisor-side `hw-brake`: sleeps outside the LLM when host load/memory pressure is high
  *      (zero `sleep && uptime` LLM turns).
- *   2. Deterministic zero-candidate bypass: when `watch` mode has >=3 zero-trade turns, 0 open
- *      positions, and 0 urgent exit alerts, skips up to 2 consecutive LLM wakes while refreshing
- *      the handoff heartbeat so `desk-watchdog` never flags a false zombie stall.
+ *   2. Deterministic zero-candidate bypass: when `watch` mode has >=3 zero-trade turns and 0 urgent
+ *      exit alerts, skips 1 quiet LLM wake (25s) while refreshing the handoff heartbeat so
+ *      `desk-watchdog` never flags a false zombie stall.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -107,7 +107,7 @@ export function evaluateSupervisorPreflight({
         ? handoff.watchPositions.length
         : Number(handoff?.openPositionCount ?? 0);
 
-  // Allow up to 2 quiet watch bypasses (max 3m) whenever zero urgent alerts exist,
+  // Allow 1 quiet watch bypass (25s) whenever zero urgent alerts exist,
   // including when calm open positions or multi-hour calibration-hold trades are open.
   if (
     nextMode === 'watch' &&

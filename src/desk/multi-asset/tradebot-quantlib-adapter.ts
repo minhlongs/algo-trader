@@ -104,21 +104,30 @@ export async function evaluateFundingBasisSleeve(
   if (mod?.FundingBasisEngine) {
     try {
       const opp = new mod.FundingBasisEngine({ minHurdleRateAnnual }).findBestOpportunity(valid, 30);
-      if (opp) return { source: 'trade-bot-quantlib', symbol: opp.symbol, shortVenueId: opp.shortVenueId, longVenueId: opp.longVenueId, netAnnualYield: opp.netAnnualYield, status: opp.status };
+      if (opp && opp.shortVenueId.toLowerCase() !== opp.longVenueId.toLowerCase()) {
+        return { source: 'trade-bot-quantlib', symbol: opp.symbol, shortVenueId: opp.shortVenueId, longVenueId: opp.longVenueId, netAnnualYield: opp.netAnnualYield, status: opp.status };
+      }
     } catch { /* fall through to deterministic local fallback */ }
   }
-  const bySymbol = new Map<string, VenueFundingQuoteInput[]>();
+  const bySymbol = new Map<string, Map<string, VenueFundingQuoteInput>>();
   for (const q of valid) {
-    const arr = bySymbol.get(q.symbol) || [];
-    arr.push(q);
-    bySymbol.set(q.symbol, arr);
+    const venueKey = q.venueId.trim().toLowerCase();
+    if (!venueKey) continue;
+    let byVenue = bySymbol.get(q.symbol);
+    if (!byVenue) {
+      byVenue = new Map<string, VenueFundingQuoteInput>();
+      bySymbol.set(q.symbol, byVenue);
+    }
+    byVenue.set(venueKey, q);
   }
   let best: FundingBasisVerdict | null = null;
-  for (const [symbol, group] of bySymbol) {
+  for (const [symbol, byVenue] of bySymbol) {
+    const group = [...byVenue.values()];
     if (group.length < 2) continue;
     const sorted = [...group].sort((a, b) => b.fundingRate * (24 / b.fundingIntervalHours) - a.fundingRate * (24 / a.fundingIntervalHours));
     const shortLeg = sorted[0]!;
     const longLeg = sorted[sorted.length - 1]!;
+    if (shortLeg.venueId.toLowerCase() === longLeg.venueId.toLowerCase()) continue;
     const gross = (shortLeg.fundingRate * (24 / shortLeg.fundingIntervalHours) - longLeg.fundingRate * (24 / longLeg.fundingIntervalHours)) * 365;
     const feeDrag = (shortLeg.takerFeeRate + longLeg.takerFeeRate) * 2 * (365 / 30);
     const netAnnualYield = Number((gross - feeDrag - 0.02).toFixed(4));
