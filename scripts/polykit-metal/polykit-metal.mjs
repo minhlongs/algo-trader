@@ -1480,7 +1480,32 @@ export function classifyDeskSessionExit({
   return { action: 'continue', nextConsecutive: 0 };
 }
 
-async function cmdUi(cfg, openTerminal = false) {
+export function pruneOldTranscripts(claudeHome, keepCount = 20) {
+  const projectsDir = path.join(claudeHome, 'projects');
+  if (!fs.existsSync(projectsDir)) return 0;
+  let removed = 0;
+  try {
+    const files = [];
+    for (const sub of fs.readdirSync(projectsDir)) {
+      const subPath = path.join(projectsDir, sub);
+      try {
+        if (!fs.statSync(subPath).isDirectory()) continue;
+        for (const f of fs.readdirSync(subPath)) {
+          if (!f.endsWith('.jsonl')) continue;
+          const full = path.join(subPath, f);
+          files.push({ full, mtimeMs: fs.statSync(full).mtimeMs });
+        }
+      } catch { /* ignore unreadable subdir */ }
+    }
+    files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const old of files.slice(Math.max(1, keepCount))) {
+      try { fs.unlinkSync(old.full); removed += 1; } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+  return removed;
+}
+
+async function cmdUi(cfg, openTerminal = false, headless = false) {
   await cmdStart(cfg, false);
   const apiToken = resolveActiveApiToken(cfg, true);
   materializeRuntimeFiles(cfg, apiToken);
@@ -1523,6 +1548,7 @@ async function cmdUi(cfg, openTerminal = false) {
   let consecutiveRecoverableBreakers = 0;
 
   while (!fs.existsSync(cfg.pauseAllPath) && !fs.existsSync(cfg.pausePolyPath)) {
+    pruneOldTranscripts(cfg.claudeHome, 20);
     if (!(await isEndpointHealthy(cfg, apiToken))) {
       await cmdStart(cfg, false);
     }
@@ -1556,6 +1582,7 @@ async function cmdUi(cfg, openTerminal = false) {
     } else {
       claudeArgs.push('--append-system-prompt', LEAN_DESK_SYSTEM_PROMPT);
     }
+    if (headless) claudeArgs.push('-p');
     claudeArgs.push(prompt);
 
     const startTs = Date.now();
@@ -1607,12 +1634,26 @@ async function cmdUi(cfg, openTerminal = false) {
     const caffeinate = whichSync('caffeinate', ['/usr/bin']);
     const runBin = caffeinate || claudeBin;
     const runArgs = caffeinate ? ['-i', claudeBin, ...claudeArgs] : claudeArgs;
-
-    const res = spawnSync(runBin, runArgs, {
-      cwd: cfg.deskWorkspace,
-      env: childEnv,
-      stdio: 'inherit',
-    });
+    let headlessFd = null;
+    if (headless) {
+      const hLog = path.join(cfg.stateDir, 'poly-headless.log');
+      try {
+        if (fs.existsSync(hLog) && fs.statSync(hLog).size >= 2 * 1024 * 1024) {
+          fs.renameSync(hLog, `${hLog}.1`);
+        }
+        headlessFd = fs.openSync(hLog, 'a', 0o600);
+      } catch { headlessFd = null; }
+    }
+    let res;
+    try {
+      res = spawnSync(runBin, runArgs, {
+        cwd: cfg.deskWorkspace,
+        env: childEnv,
+        stdio: headless ? ['ignore', headlessFd ?? 'ignore', headlessFd ?? 'ignore'] : 'inherit',
+      });
+    } finally {
+      if (headlessFd !== null) { try { fs.closeSync(headlessFd); } catch { /* ignore */ } }
+    }
     const exitCode =
       res.signal === 'SIGINT'
         ? 130
@@ -1713,7 +1754,7 @@ async function main() {
       await cmdBench(cfg);
       break;
     case 'ui':
-      await cmdUi(cfg, argv.includes('--open-terminal'));
+      await cmdUi(cfg, argv.includes('--open-terminal'), argv.includes('--headless'));
       break;
     case 'harness-manifest': {
       const hooksDir = path.dirname(cfg.riskGuardHookPath);

@@ -7,6 +7,8 @@
  * `backend` (:8091/:8090), `poly` (qwen-poly), and `code` (qwen-code).
  */
 
+import crypto from 'node:crypto';
+
 export const DEFAULT_WATCHDOG_CONFIG = Object.freeze({
   pollSec: 30,
   polyStaleSec: 900, // 15 min without poly-next-input.json update => zombie stall
@@ -17,10 +19,18 @@ export const DEFAULT_WATCHDOG_CONFIG = Object.freeze({
   multiAssetScanIntervalMs: 30 * 60 * 1000, // 30 min non-blocking paper shadow scan
 });
 
+export function computeDeterministicJitterMs(seed, maxJitterMs = 300_000) {
+  if (!Number.isFinite(maxJitterMs) || maxJitterMs <= 0) return 0;
+  const h = crypto.createHash('sha256').update(String(seed || 'default')).digest();
+  const frac = h.readUInt32BE(0) / 0xffffffff;
+  return Math.floor(frac * maxJitterMs);
+}
+
 export function shouldRunMultiAssetShadowScan({
   nowMs,
   lastRunMs = 0,
   intervalMs = DEFAULT_WATCHDOG_CONFIG.multiAssetScanIntervalMs,
+  jitterMs = 0,
   paused = false,
   halted = false,
   inFlight = false,
@@ -28,8 +38,9 @@ export function shouldRunMultiAssetShadowScan({
   if (paused || halted || inFlight || !Number.isFinite(nowMs) || !Number.isFinite(intervalMs) || intervalMs <= 0) {
     return false;
   }
+  const safeJitter = Number.isFinite(jitterMs) && jitterMs > 0 ? jitterMs : 0;
   if (!Number.isFinite(lastRunMs) || lastRunMs <= 0) return true;
-  return Math.abs(nowMs - lastRunMs) >= intervalMs;
+  return Math.abs(nowMs - lastRunMs) >= intervalMs + safeJitter;
 }
 
 const HOUR_MS = 3_600_000;

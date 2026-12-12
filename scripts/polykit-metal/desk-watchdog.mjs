@@ -15,6 +15,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_WATCHDOG_CONFIG,
+  computeDeterministicJitterMs,
   evaluateWatchdogTick,
   pruneRestartWindow,
   shouldRunMultiAssetShadowScan,
@@ -67,7 +68,15 @@ function resolvePaths() {
 
 const readJsonSafe = (p, fb = {}) => { try { return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : fb; } catch { return fb; } };
 const mtimeMsSafe = (p) => { try { return fs.existsSync(p) ? fs.statSync(p).mtimeMs : 0; } catch { return 0; } };
-const logLine = (paths, msg) => { try { fs.appendFileSync(paths.logPath, `${new Date().toISOString()} ${msg}\n`, 'utf8'); } catch { /* ignore */ } };
+const MAX_LOG_BYTES = 2 * 1024 * 1024;
+const logLine = (paths, msg) => {
+  try {
+    if (fs.existsSync(paths.logPath) && fs.statSync(paths.logPath).size >= MAX_LOG_BYTES) {
+      try { fs.renameSync(paths.logPath, `${paths.logPath}.1`); } catch { /* ignore */ }
+    }
+    fs.appendFileSync(paths.logPath, `${new Date().toISOString()} ${msg}\n`, 'utf8');
+  } catch { /* ignore */ }
+};
 
 function writeJsonAtomic(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -116,15 +125,16 @@ function terminateTree(pids) {
 
 function maybeTriggerMultiAssetShadowScan(paths, history, nowMs, pauseAll, halted) {
   const lastRunMs = Number(history.lastMultiAssetScanMs || 0);
-  if (!shouldRunMultiAssetShadowScan({ nowMs, lastRunMs, paused: pauseAll, halted, inFlight: activeMultiAssetPid > 0 })) {
+  const jitterMs = computeDeterministicJitterMs(`${os.hostname()}:${paths.repoRoot}`, 300_000);
+  if (!shouldRunMultiAssetShadowScan({ nowMs, lastRunMs, jitterMs, paused: pauseAll, halted, inFlight: activeMultiAssetPid > 0 })) {
     return;
   }
   try {
-    const child = spawn(
-      process.execPath,
-      ['--import', 'tsx', 'src/desk/cli/cashclaw-cli.ts', 'paper-ledger', 'multi-asset-scan', '--live', '--record-shadow'],
-      { cwd: paths.repoRoot, detached: true, stdio: 'ignore' },
-    );
+    const compiledCli = path.join(paths.repoRoot, 'dist', 'desk', 'cli', 'cashclaw-cli.js');
+    const spawnArgs = fs.existsSync(compiledCli)
+      ? ['--no-warnings', compiledCli, 'paper-ledger', 'multi-asset-scan', '--live', '--record-shadow']
+      : ['--import', 'tsx', 'src/desk/cli/cashclaw-cli.ts', 'paper-ledger', 'multi-asset-scan', '--live', '--record-shadow'];
+    const child = spawn(process.execPath, spawnArgs, { cwd: paths.repoRoot, detached: true, stdio: 'ignore' });
     const pid = Number(child.pid || 0);
     if (pid <= 1) return;
     activeMultiAssetPid = pid;
@@ -205,7 +215,18 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
       history.backendFailures = 0;
       recover('backend', [], paths.polyScript, ['start']);
     } else {
-      if (tick.services.poly.action === 'restart') recover('poly', polyPids, paths.polyScript, ['ui', '--open-terminal']);
+      const uiArgs = process.env.POLYKIT_HEADLESS === '1' ? ['ui', '--headless'] : ['ui', '--open-terminal'];
+      if (tick.services.poly.action === 'restart') {
+        if (process.env.POLYKIT_HEADLESS === '1') {
+          history.poly = [...pruneRestartWindow(history.poly || [], nowMs), nowMs];
+          terminateTree(polyPids);
+          logLine(paths, `[RECOVER-HEADLESS] poly: ${tick.services.poly.reason}`);
+          const c = spawn(process.execPath, ['--no-warnings', paths.polyScript, ...uiArgs], { cwd: paths.repoRoot, detached: true, stdio: 'ignore' });
+          c.unref();
+        } else {
+          recover('poly', polyPids, paths.polyScript, uiArgs);
+        }
+      }
       if (tick.services.code.action === 'restart') recover('code', codePids, paths.codeScript, ['ui', '--open-terminal']);
     }
 

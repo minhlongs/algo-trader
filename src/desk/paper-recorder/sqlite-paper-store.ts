@@ -233,10 +233,12 @@ export function getPaperDbPath(): string {
 export class SqlitePaperStore {
   private readonly db: DatabaseSync;
   readonly dbPath: string;
+  private readonly isReadOnly: boolean;
 
   constructor(dbPath?: string, opts: { readOnly?: boolean } = {}) {
     this.dbPath = dbPath ?? getPaperDbPath();
-    if (opts.readOnly) {
+    this.isReadOnly = Boolean(opts.readOnly);
+    if (this.isReadOnly) {
       this.db = new DatabaseSync(this.dbPath, { readOnly: true });
       this.db.exec('PRAGMA query_only = ON;');
       this.db.exec('PRAGMA busy_timeout = 5000;');
@@ -852,6 +854,13 @@ export class SqlitePaperStore {
   }
 
   close(): void {
+    if (!this.isReadOnly) {
+      try {
+        this.db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+      } catch {
+        // Non-fatal: another reader may hold a snapshot
+      }
+    }
     this.db.close();
   }
 }
