@@ -1,9 +1,73 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 export const LIVE_SIGNAL_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+export const CALIBRATION_MIN_STATISTICAL_N = 30;
+const LEGACY_STRATEGIES = new Set(['qwen4-cli-desk', 'legacy', 'endgame-v2', 'qwen-calibration-v1']);
 const MAX_LEDGER_LINES = 5000;
 const SAFE_SLEEVE_RE = /^[a-zA-Z0-9._-]{1,48}$/;
+
+export function readModernProfitProofSummary(dbPath) {
+  if (!dbPath || !fs.existsSync(dbPath)) return null;
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const rows = db
+      .prepare(
+        `SELECT strategy, source, entry_price, pnl, clv_bps, exit_reason, est_prob
+         FROM paper_trades_v3
+         WHERE status != 'OPEN' AND (mode IS NULL OR mode = 'active')`,
+      )
+      .all();
+    let modernClosedCount = 0;
+    let modernWins = 0;
+    let modernClosedPnlUsd = 0;
+    let clvSum = 0;
+    let clvCount = 0;
+    let lowEntryEarlyStopLossCount = 0;
+    for (const r of rows) {
+      const strat = String(r.strategy || '').trim().toLowerCase();
+      const src = String(r.source || '').trim().toLowerCase();
+      if (src === 'legacy' || LEGACY_STRATEGIES.has(strat) || r.est_prob === null || r.est_prob === undefined) {
+        continue;
+      }
+      modernClosedCount += 1;
+      const pnl = Number(r.pnl || 0);
+      if (pnl > 0) modernWins += 1;
+      modernClosedPnlUsd += pnl;
+      if (r.clv_bps !== null && r.clv_bps !== undefined && Number.isFinite(Number(r.clv_bps))) {
+        clvSum += Number(r.clv_bps);
+        clvCount += 1;
+      }
+      const ep = Number(r.entry_price || 0);
+      if (ep > 0 && ep < 0.25 && String(r.exit_reason || '').toLowerCase().includes('stop')) {
+        lowEntryEarlyStopLossCount += 1;
+      }
+    }
+    return {
+      modernClosedCount,
+      modernWins,
+      modernClosedPnlUsd: Number(modernClosedPnlUsd.toFixed(2)),
+      meanClvBps: clvCount > 0 ? Number((clvSum / clvCount).toFixed(1)) : null,
+      lowEntryEarlyStopLossCount,
+      verdict:
+        modernClosedCount < CALIBRATION_MIN_STATISTICAL_N
+          ? 'INSUFFICIENT_SAMPLE_NOT_YET_PROVEN'
+          : modernClosedPnlUsd < 0
+            ? 'NET_NEGATIVE_STOP_AND_RECALIBRATE'
+            : 'EARLY_POSITIVE_UNPROVEN',
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
 
 function maxMtimeMs(cwd, relPaths) {
   let latest = 0;
@@ -40,6 +104,8 @@ export function evaluateLivePolyLogTriggers({
   cwd,
   mainRepoRoot = null,
   postmortem = null,
+  profitProof = null,
+  dbPath = null,
   nowMs = Date.now(),
   cooldownMs = LIVE_SIGNAL_COOLDOWN_MS,
 }) {
@@ -161,6 +227,37 @@ export function evaluateLivePolyLogTriggers({
       }
     } catch {
       // Non-fatal multi-asset ledger read
+    }
+  }
+
+  // 4. PM-LIVE-CALIBRATION: Statistical calibration / CLV / low-entry stop-loss trigger
+  // Strictly gated at modernClosedCount >= 30 (PROOF_MIN_STATISTICAL_N) to prevent automated p-hacking on small N!
+  const calibMtimeMs = maxMtimeMs(cwd, [
+    'src/desk/paper-recorder/poly-longshot-guard.ts',
+    'src/desk/paper-recorder/poly-western-alpha.ts',
+    'src/desk/paper-recorder/poly-profit-proof.ts',
+  ]);
+  const calibOnCooldown = calibMtimeMs > 0 && nowMs - calibMtimeMs < cooldownMs;
+  const resolvedDbPath = dbPath || resolveDataFile(cwd, mainRepoRoot, 'data/paper-trades.db');
+  const proof = profitProof ?? readModernProfitProofSummary(resolvedDbPath);
+  if (proof && !calibOnCooldown && Number(proof.modernClosedCount || 0) >= CALIBRATION_MIN_STATISTICAL_N) {
+    const netNeg = proof.verdict === 'NET_NEGATIVE_STOP_AND_RECALIBRATE' || Number(proof.modernClosedPnlUsd || 0) < 0;
+    const negClv = proof.meanClvBps !== null && proof.meanClvBps !== undefined && Number(proof.meanClvBps) < 0;
+    const lowEntryCluster = Number(proof.lowEntryEarlyStopLossCount || 0) >= 5;
+    if (netNeg || negClv || lowEntryCluster) {
+      findings.push({
+        id: 'PM-LIVE-CALIBRATION',
+        weight: 25,
+        title: `Live Quant Calibration Drift (N=${proof.modernClosedCount} modern, PnL=$${proof.modernClosedPnlUsd}, meanCLV=${proof.meanClvBps ?? 'na'}bps)`,
+        evidence: `poly-profit-proof (N=${proof.modernClosedCount} >= ${CALIBRATION_MIN_STATISTICAL_N}): wins=${proof.modernWins}, pnl=$${proof.modernClosedPnlUsd}, meanClvBps=${proof.meanClvBps ?? 'na'}, lowEntryEarlyStopLoss=${proof.lowEntryEarlyStopLossCount || 0}.`,
+        diagnosisHint:
+          'Inspect `src/desk/paper-recorder/poly-longshot-guard.ts` and `src/desk/paper-recorder/poly-western-alpha.ts` to tighten probability calibration / low-price entry filters without overfitting or weakening `poly-risk-guard.cjs`; verify on Frozen OOS benchmark and add unit tests.',
+        targetFiles: [
+          'src/desk/paper-recorder/poly-longshot-guard.ts',
+          'src/desk/paper-recorder/poly-western-alpha.ts',
+        ],
+        testFile: 'src/desk/paper-recorder/__tests__/poly-longshot-guard.test.ts',
+      });
     }
   }
 
