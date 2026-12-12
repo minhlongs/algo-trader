@@ -1635,11 +1635,14 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
     const handoffPath = path.join(cfg.repoRoot, 'data', 'poly-next-input.json');
     // Launch qwen-poly TUI immediately on first boot (iter 0); apply quiet/hw preflight between subsequent rotations
     if (supervisorLoopIter > 0) {
+      const handoff = readHandoffSafe(handoffPath);
       const preflight = evaluateSupervisorPreflight({
-        handoff: readHandoffSafe(handoffPath),
+        handoff,
         hw: sampleHostLoad(),
         consecutiveBypasses: consecutivePreflightBypasses,
         consecutiveHwBrakes,
+        postureMode: handoff?.postureMode ?? null,
+        tradeableCandidateCount: handoff?.tradeableCandidateCount ?? null,
       });
       if (
         preflight.action === 'sleep-hw-brake' ||

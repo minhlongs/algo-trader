@@ -230,12 +230,12 @@ test('P2-4: core-safety-guard escalates to C6_WAVE_ABORT after 3 loop trips & de
     assert.equal(skipRes.status, 2);
     assert.match(skipRes.stderr, /P3_SKIP_CLOB_FORBIDDEN/);
 
-    // Step 2: Devil Gate max_hops=1 enforcement (calls 1 & 2 pass, call 3 blocked with P13_DEVIL_MAX_HOPS_EXCEEDED)
+    // Step 2: Devil Gate max_hops=1 enforcement on real CLI command `poly-ledger devil` (calls 1 & 2 pass, call 3 blocked)
     const runDevil = () =>
       spawnSync(process.execPath, [riskGuardPath], {
         input: JSON.stringify({
           tool_name: 'Bash',
-          tool_input: { command: 'poly-ledger devil-check --market 0xdeadbeef123456' },
+          tool_input: { command: 'poly-ledger devil --market 0xdeadbeef123456 --side YES' },
         }),
         encoding: 'utf8',
         env: { ...process.env, POLYKIT_STATE_DIR: tmpDir },

@@ -119,5 +119,42 @@ describe('Loop + Graph Binh Pháp (Exposure Graph + KY_CHINH Subgraph)', () => {
     // AN_BINH freezes all proposals
     const frozen = computeWarPosture({ dailyRealizedPnl: -48, openMtmPnl: 0 });
     expect(generateKyChinhProposals({ posture: frozen, candidates: [] })).toEqual([]);
+
+    // Non-NegRisk general theme without Kalshi match must NOT emit bogus NEGRISK_PAIR
+    expect(
+      generateKyChinhProposals({
+        posture,
+        bankrollUsd: 1000,
+        candidates: [
+          { conditionId: '0xg1', question: 'Q1', theme: 'general', eventGroupKey: 'general:theme', side: 'YES', entryPrice: 0.45, estProbYes: 0.56, netEdge: 0.11, isNegRisk: false },
+          { conditionId: '0xg2', question: 'Q2', theme: 'general', eventGroupKey: 'general:theme', side: 'NO', entryPrice: 0.45, estProbYes: 0.44, netEdge: 0.11, isNegRisk: false },
+        ],
+      }),
+    ).toEqual([]);
+
+    // Tiny Quarter-Kelly sum (< $10) returns [] instead of inflating above Quarter-Kelly
+    expect(
+      generateKyChinhProposals({
+        posture,
+        bankrollUsd: 200,
+        candidates: [
+          { conditionId: '0xt1', question: 'T1', theme: 'fed-cuts', eventGroupKey: 'fomc:negrisk', side: 'YES', entryPrice: 0.45, estProbYes: 0.50, netEdge: 0.05, isNegRisk: true },
+          { conditionId: '0xt2', question: 'T2', theme: 'fed-cuts', eventGroupKey: 'fomc:negrisk', side: 'NO', entryPrice: 0.45, estProbYes: 0.50, netEdge: 0.05, isNegRisk: true },
+        ],
+      }),
+    ).toEqual([]);
+
+    // 2-leg basket counts as candidateWeight=2.0 -> 2 open us-macro (2*0.75=1.5) + 2.0 = 3.5 > 3.0 blocked
+    const basketBlocked = evaluateClusterExposure({
+      openPositions: [
+        { id: '0x1', theme: 'fed-cuts', sizeUsd: 15 },
+        { id: '0x2', theme: 'cpi-inflation', sizeUsd: 15 },
+      ],
+      candidate: { id: 'basket-fomc', theme: 'fomc-rates', sizeUsd: 20 },
+      candidateWeight: 2,
+      maxEffectiveCount: 3.0,
+    });
+    expect(basketBlocked.allowed).toBe(false);
+    expect(basketBlocked.effectiveCount).toBe(3.5);
   });
 });

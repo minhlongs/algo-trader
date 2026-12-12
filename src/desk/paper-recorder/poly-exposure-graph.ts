@@ -16,6 +16,7 @@ export interface ExposureNode {
 export interface ClusterExposureInput {
   readonly openPositions: readonly ExposureNode[];
   readonly candidate: ExposureNode;
+  readonly candidateWeight?: number;
   readonly maxEffectiveCount?: number;
   readonly maxClusterExposureUsd?: number;
   readonly pairCorrelations?: Readonly<Record<string, number>>;
@@ -101,7 +102,10 @@ export function evaluateClusterExposure(input: ClusterExposureInput): ClusterExp
   const cand = input.candidate;
   const candCluster = cand.macroCluster ?? resolveMacroCluster(cand.theme);
 
-  let effectiveCount = 1.0;
+  let effectiveCount =
+    typeof input.candidateWeight === 'number' && Number.isFinite(input.candidateWeight) && input.candidateWeight > 0
+      ? input.candidateWeight
+      : 1.0;
   let effectiveExposureUsd = Math.max(0, Number.isFinite(cand.sizeUsd) ? cand.sizeUsd : 0);
   const connectedIds: string[] = [];
 

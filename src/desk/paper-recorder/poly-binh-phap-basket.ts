@@ -67,6 +67,7 @@ export function executeKyChinhBasket(
       ...resting.map((r) => ({ id: r.condition_id, theme: r.theme || '', sizeUsd: r.size_usd })),
     ],
     candidate: { id: `basket-${theme}-${now}`, theme, sizeUsd: totalUsd },
+    candidateWeight: input.legs.length,
     maxEffectiveCount: 3.0,
     maxClusterExposureUsd: Math.max(60, posture.maxStakeUsd * 2.0),
   });

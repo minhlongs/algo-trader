@@ -70,7 +70,9 @@ function sizePair(
 ): { chinhUsd: number; kyUsd: number; totalUsd: number; weightedEdge: number } | null {
   const kellyChinh = bankrollUsd * 0.25 * (chinh.netEdge / Math.max(0.05, 1 - chinh.entryPrice));
   const kellyKy = bankrollUsd * 0.25 * (ky.netEdge / Math.max(0.05, 1 - ky.entryPrice));
-  const rawTotal = Math.min(posture.maxStakeUsd, Math.max(10, r2(kellyChinh + kellyKy)));
+  const kellySum = r2(kellyChinh + kellyKy);
+  if (kellySum < 10) return null;
+  const rawTotal = Math.min(posture.maxStakeUsd, kellySum);
   if (rawTotal < 10) return null;
 
   const chinhUsd = Math.max(5, r2(rawTotal * 0.65));
@@ -124,8 +126,11 @@ export function generateKyChinhProposals(input: {
       : ky.kalshiMatch
         ? toKalshiVenueL2Quote(ky.kalshiMatch, nowMs)
         : null;
-    const kind: KyChinhProposal['kind'] =
-      chinh.isNegRisk || ky.isNegRisk ? 'NEGRISK_PAIR' : kalshiQuote ? 'CROSS_VENUE_PAIR' : 'NEGRISK_PAIR';
+    const isNegRiskPair = chinh.isNegRisk || ky.isNegRisk;
+    const normTheme = chinh.theme.trim().toLowerCase();
+    if (!isNegRiskPair && !kalshiQuote) continue;
+    if (!isNegRiskPair && (!normTheme || normTheme === 'general' || normTheme === 'untagged')) continue;
+    const kind: KyChinhProposal['kind'] = isNegRiskPair ? 'NEGRISK_PAIR' : 'CROSS_VENUE_PAIR';
 
     proposals.push({
       kind,
