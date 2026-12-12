@@ -81,8 +81,17 @@ export function computeMetalServerPlan(hw, opts = {}) {
   const pCores = Math.max(4, Number(hw?.pCores) || 8);
   const ramGb = Number(hw?.totalRamGb) || 0;
   const wiredLimitMb = Number(hw?.wiredLimitMb) || 0;
-  const threads = isMaxThermal ? Math.max(4, Math.min(12, pCores - 2)) : 4;
-  const threadsBatch = isMaxThermal ? Math.max(6, Math.min(16, pCores)) : Math.max(4, Math.min(6, pCores));
+  const isFullResidentPre = ramGb >= 60 || (ramGb >= 48 && wiredLimitMb >= 43008);
+  const threads = isMaxThermal
+    ? Math.max(4, Math.min(12, pCores - 2))
+    : isFullResidentPre
+      ? Math.max(4, Math.min(6, pCores))
+      : 4;
+  const threadsBatch = isMaxThermal
+    ? Math.max(6, Math.min(16, pCores))
+    : isFullResidentPre
+      ? Math.max(6, Math.min(8, pCores))
+      : Math.max(4, Math.min(6, pCores));
 
   if (!hw?.isAppleSilicon) {
     return {
@@ -127,7 +136,7 @@ export function computeMetalServerPlan(hw, opts = {}) {
   const ctxSize = isFullResident ? 73728 : 49152;
   const parallel = 2;
   const batchSize = isFullResident ? 2048 : 1024;
-  const ubatchSize = isMaxThermal ? (isFullResident ? 2048 : 1024) : 512;
+  const ubatchSize = isMaxThermal ? (isFullResident ? 2048 : 1024) : (isFullResident ? 1024 : 512);
   const kvTypeK = 'q8_0';
   const kvTypeV = isFullResident ? 'q8_0' : 'q4_0';
   const fitMode = isFullResident ? 'off' : 'on';
@@ -194,7 +203,7 @@ export function computeMetalServerPlan(hw, opts = {}) {
     '--cache-type-v-draft',
     kvTypeV,
     '--reasoning-budget',
-    '512',
+    '256',
     '--no-reasoning-preserve',
     '--no-webui',
     '--metrics',

@@ -230,12 +230,12 @@ test('cool-fast profile trims M1 Max peak wattage/RAM and adaptive quiet cooldow
   assert.equal(cool.args[cool.args.indexOf('--ctx-size') + 1], '73728');
   assert.equal(cool.args[cool.args.indexOf('--kv-unified-per-slot') + 1], '65536');
   assert.equal(cool.args[cool.args.indexOf('--load-mode') + 1], 'mmap');
-  assert.equal(cool.args[cool.args.indexOf('--ubatch-size') + 1], '512');
-  assert.equal(cool.args[cool.args.indexOf('--threads') + 1], '4');
-  assert.equal(cool.args[cool.args.indexOf('--threads-batch') + 1], '6');
+  assert.equal(cool.args[cool.args.indexOf('--ubatch-size') + 1], '1024');
+  assert.equal(cool.args[cool.args.indexOf('--threads') + 1], '6');
+  assert.equal(cool.args[cool.args.indexOf('--threads-batch') + 1], '8');
   assert.equal(cool.args[cool.args.indexOf('--parallel') + 1], '2');
   assert.equal(cool.args[cool.args.indexOf('--spec-draft-n-max') + 1], '5');
-  assert.equal(cool.args[cool.args.indexOf('--reasoning-budget') + 1], '512');
+  assert.equal(cool.args[cool.args.indexOf('--reasoning-budget') + 1], '256');
   assert.equal(cool.args.includes('--no-reasoning-preserve'), true);
   assert.equal(cool.args.includes('--no-webui'), true);
 
