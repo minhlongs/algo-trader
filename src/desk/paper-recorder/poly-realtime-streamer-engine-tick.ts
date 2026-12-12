@@ -212,6 +212,9 @@ export class StreamerTick extends StreamerExecution {
     // PM-LIVE-WVEOD: inclusive `>=` boundary + 0.05h tolerance — `paper-1797051698231-wveod`
     // displayed "48.0h left" (toFixed(1)) while its true hoursLeft was 47.97h, escaping the
     // strict `>` check and passing 8.1% raw edge uncut before a -518bps CLV stop-loss.
+    // PM-LIVE-R9N34: the shared resolver now also flags the mid-horizon band (24h-47.95h),
+    // which previously carried edgeMultiplier = 1. `paper-1797078251960-r9n34` (40.6h)
+    // passed 9.0% raw edge uncut here and stopped at -784bps CLV (-$3.52).
     // Use the shared guard resolver so tick gating and entry-gate sizing can never
     // disagree on the horizon boundary again.
     const shGuard = resolveShortHorizonBarrierGuard(

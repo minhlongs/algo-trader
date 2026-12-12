@@ -16,7 +16,10 @@ import {
   hasDuplicateBarrierStrike,
   LONG_HORIZON_BARRIER_EDGE_HAIRCUT,
   LONG_HORIZON_BARRIER_HOURS,
+  LONG_HORIZON_BARRIER_TOLERANCE_HOURS,
   MAX_PLAUSIBLE_RAW_EDGE,
+  MID_HORIZON_BARRIER_EDGE_HAIRCUT,
+  MID_HORIZON_BARRIER_HOURS,
   normCdf,
   parseCryptoBarrierSpec,
   parseWsPayload,
@@ -744,6 +747,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       t0,
     );
     expect(nonBarrier.isShortHorizon).toBe(false);
+    expect(nonBarrier.isMidHorizon).toBe(false);
+    expect(nonBarrier.edgeMultiplier).toBe(1);
     expect(nonBarrier.maxStakeUsd).toBe(Number.POSITIVE_INFINITY);
 
     // Barrier arm beyond 24h: guard inactive
@@ -752,6 +757,7 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       t0,
     );
     expect(longHorizon.isShortHorizon).toBe(false);
+    expect(longHorizon.isMidHorizon).toBe(false);
 
     // candidateHoursLeft handles missing/unparseable dates defensively
     expect(candidateHoursLeft(null, t0)).toBeNull();
@@ -1496,7 +1502,9 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
         tradeTime,
       );
     expect(mkGuard(47.9).isLongHorizon).toBe(false);
-    expect(mkGuard(47.9).edgeMultiplier).toBe(1);
+    // PM-LIVE-R9N34: 47.9h sits in the mid-horizon band, so it is now haircut (was 1).
+    expect(mkGuard(47.9).isMidHorizon).toBe(true);
+    expect(mkGuard(47.9).edgeMultiplier).toBe(1 - MID_HORIZON_BARRIER_EDGE_HAIRCUT);
     expect(mkGuard(47.95).isLongHorizon).toBe(true);
     expect(mkGuard(47.97).isLongHorizon).toBe(true);
     expect(mkGuard(48.0).isLongHorizon).toBe(true);
@@ -1551,6 +1559,21 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
   // now a pure re-export barrel. These deterministic tests pin the barrel's
   // re-export identity (barrel symbol === companion original) and smoke-test
   // each companion's pure logic so future refactors cannot silently diverge.
+
+  let tmpDir: string;
+  let dbPath: string;
+  let store: SqlitePaperStore;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-mod-reg-test-'));
+    dbPath = path.join(tmpDir, 'paper-trades.db');
+    store = new SqlitePaperStore(dbPath);
+  });
+
+  afterEach(() => {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
 
   it('barrel re-exports the exact companion implementations (runtime identity)', () => {
     // quant companion
@@ -1648,8 +1671,30 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     );
     expect(longHorizon.isShortHorizon).toBe(false);
     expect(longHorizon.isLongHorizon).toBe(true);
+    expect(longHorizon.isMidHorizon).toBe(false);
     expect(longHorizon.edgeMultiplier).toBe(1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT); // 50% haircut for >48h
     expect(longHorizon.maxStakeUsd).toBe(Number.POSITIVE_INFINITY);
+    // PM-LIVE-R9N34: the 24h-47.95h band is now guarded (was edgeMultiplier = 1).
+    const midHorizon = quantResolveShortHorizonBarrierGuard(
+      mkCandidate(new Date(nowMs + 40.6 * 3_600_000).toISOString()),
+      nowMs,
+    );
+    expect(midHorizon.isShortHorizon).toBe(false);
+    expect(midHorizon.isLongHorizon).toBe(false);
+    expect(midHorizon.isMidHorizon).toBe(true);
+    expect(midHorizon.edgeMultiplier).toBe(1 - MID_HORIZON_BARRIER_EDGE_HAIRCUT);
+    expect(midHorizon.maxStakeUsd).toBe(Number.POSITIVE_INFINITY);
+    // Non-barrier arm in the mid-horizon band stays unguarded.
+    const nonBarrierMid = quantResolveShortHorizonBarrierGuard(
+      {
+        ...mkCandidate(new Date(nowMs + 40.6 * 3_600_000).toISOString()),
+        strategyArm: 'overreaction-fade',
+        triggerSource: 'ws-fair-sniper',
+      },
+      nowMs,
+    );
+    expect(nonBarrierMid.isMidHorizon).toBe(false);
+    expect(nonBarrierMid.edgeMultiplier).toBe(1);
   });
 
   it('risk-guards companion: barrier signature extraction and PM-01 side consistency', () => {
@@ -1788,5 +1833,137 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     // Verify the constants are exported and correct
     expect(LONG_HORIZON_BARRIER_HOURS).toBe(48);
     expect(LONG_HORIZON_BARRIER_EDGE_HAIRCUT).toBe(0.5);
+  });
+
+  // PM-LIVE-R9N34 replay: the 24h-47.95h "mid-horizon dead zone" carried NO edge
+  // haircut. paper-1797078251960-r9n34 (barrier-vol-quant NO @ 0.5834, 40.6h left,
+  // ETH spot $1465.36, sigma1m 0.032%, barrier $1500 ABOVE) passed the 6.5% tick
+  // gate on a 9.0% raw model edge with edgeMultiplier = 1, then stopped at -784bps
+  // CLV (-$3.52). The mid-horizon guard applies the same 50% haircut as the short
+  // and long guards, dropping that edge to 4.5% (below the gate) so it can't re-enter.
+  it('PM-LIVE-R9N34 replay: mid-horizon (40.6h) barrier gets edge haircut and blocks 9.0% raw edge', async () => {
+    const tradeTime = 1797078251960; // from trade ID paper-1797078251960-r9n34
+    // Real Gamma endDate implied by the thesis "(40.6h left)": 40.6h after entry.
+    const endDate = new Date(tradeTime + 40.6 * 3_600_000).toISOString();
+    expect(candidateHoursLeft(endDate, tradeTime)).toBeCloseTo(40.6, 3);
+    const spotPrice = 1465.36;
+    const sigma1m = 0.00032; // 0.032%
+    const strike = 1500;
+
+    // Parse the barrier spec (ABOVE direction, touch barrier — "reach $1,500").
+    const spec = parseCryptoBarrierSpec(
+      'Will Ethereum reach $1,500 above by expiry?',
+      'Resolves YES if ETH price reaches or exceeds $1,500 at any point',
+      endDate,
+      tradeTime,
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.asset).toBe('ETH');
+    expect(spec!.direction).toBe('ABOVE');
+    expect(spec!.isTouchBarrier).toBe(true);
+    expect(spec!.hoursLeft).toBeCloseTo(40.6, 1);
+
+    // Model pYes at entry: 0.3268 (OTM touch barrier, spot 2.3% below strike).
+    const pYes = computeCryptoBarrierProbYes(spec!, spotPrice, sigma1m);
+    expect(pYes).not.toBeNull();
+    expect(pYes!).toBeCloseTo(0.3268, 3);
+
+    // R9N34 entry evidence: NO bought at 0.5834 with 9.0% raw edge
+    // => nEdge = 1 - 0.3268 - 0.5834 = 0.0898 (matches the recorded edge=9.0%).
+    const noBestAsk = 0.5834;
+    const nEdge = 1 - pYes! - noBestAsk;
+    expect(nEdge).toBeCloseTo(0.0898, 3);
+    expect(nEdge).toBeGreaterThanOrEqual(0.065); // raw edge cleared the old unguarded gate
+
+    // THE FIX: at 40.6h the guard must now flag mid-horizon (was neither short nor long).
+    const guard = resolveShortHorizonBarrierGuard(
+      {
+        strategyArm: 'barrier-vol-quant',
+        triggerSource: 'ws-barrier-quant',
+        endDateIso: endDate,
+      },
+      tradeTime,
+    );
+    expect(guard.isMidHorizon).toBe(true);
+    expect(guard.isShortHorizon).toBe(false);
+    expect(guard.isLongHorizon).toBe(false);
+    expect(guard.hoursLeft).toBeCloseTo(40.6, 1);
+    expect(guard.edgeMultiplier).toBe(1 - MID_HORIZON_BARRIER_EDGE_HAIRCUT);
+
+    // After the 50% haircut the 9.0% raw edge drops to ~4.5% < 6.5% -> entry blocked.
+    const hairCutEdge = nEdge * guard.edgeMultiplier;
+    expect(hairCutEdge).toBeLessThan(0.065);
+    expect(hairCutEdge).toBeCloseTo(0.0449, 3);
+
+    // Boundary monotonicity across the whole barrier horizon spectrum: 15.7h (short),
+    // 24h/40.6h/47.9h (mid), 47.95h/48h/53h (long) — every band is now guarded.
+    const mkGuard = (hours: number) =>
+      resolveShortHorizonBarrierGuard(
+        {
+          strategyArm: 'barrier-vol-quant',
+          triggerSource: 'ws-barrier-quant',
+          endDateIso: new Date(tradeTime + hours * 3_600_000).toISOString(),
+        },
+        tradeTime,
+      );
+    expect(mkGuard(15.7).isShortHorizon).toBe(true);
+    expect(mkGuard(15.7).isMidHorizon).toBe(false);
+    expect(mkGuard(24).isMidHorizon).toBe(true);
+    expect(mkGuard(40.6).isMidHorizon).toBe(true);
+    expect(mkGuard(47.9).isMidHorizon).toBe(true);
+    expect(mkGuard(47.95).isLongHorizon).toBe(true);
+    expect(mkGuard(48).isLongHorizon).toBe(true);
+    expect(mkGuard(53).isLongHorizon).toBe(true);
+    // No horizon is left unguarded for a barrier arm.
+    for (const h of [15.7, 24, 40.6, 47.9, 47.95, 48, 53]) {
+      expect(mkGuard(h).edgeMultiplier).toBeLessThan(1);
+    }
+
+    // End-to-end gate replay: the R9N34 candidate must now be REJECTED by
+    // attemptLiveOrderbookEntry with the mid-horizon hairCutEdge reason.
+    const r9n34Books: BatchBooksFetcher = async (ids) => {
+      const m = new Map<
+        string,
+        { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }
+      >();
+      for (const id of ids) {
+        m.set(
+          id,
+          id === 'tok-r9n34-y'
+            ? { bids: [{ price: '0.41', size: '20000' }], asks: [{ price: '0.42', size: '20000' }] }
+            : { bids: [{ price: '0.57', size: '20000' }], asks: [{ price: '0.5834', size: '20000' }] },
+        );
+      }
+      return m;
+    };
+    const r9n34Outcome = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xr9n34',
+        question: 'Will Ethereum reach $1,500 above by expiry?',
+        description: 'Resolves YES if ETH price reaches or exceeds $1,500 at any point',
+        endDateIso: endDate,
+        yesTokenId: 'tok-r9n34-y',
+        noTokenId: 'tok-r9n34-n',
+        pYes: pYes!,
+        confidence: 0.74,
+        strategyArm: 'barrier-vol-quant',
+        thesis:
+          'ETH spot=$1465.36 sigma1m=0.032% barrier=1500 ABOVE (40.6h left); risk: volatility regime jump',
+        triggerSource: 'ws-barrier-quant',
+      },
+      { now: tradeTime, batchBooksFetcher: r9n34Books, minConfidence: 0.6 },
+    );
+    expect(r9n34Outcome.entered).toBe(false);
+    if (!r9n34Outcome.entered) {
+      expect(r9n34Outcome.reason).toMatch(/mid-horizon barrier hairCutEdge/);
+    }
+    // Nothing recorded: the losing R9N34 pattern can no longer re-enter.
+    expect(store.list({ status: 'open' })).toHaveLength(0);
+
+    // Verify the constants are exported and correct.
+    expect(MID_HORIZON_BARRIER_HOURS).toBe(24);
+    expect(MID_HORIZON_BARRIER_EDGE_HAIRCUT).toBe(0.5);
+    expect(LONG_HORIZON_BARRIER_TOLERANCE_HOURS).toBe(0.05);
   });
 });

@@ -75,6 +75,29 @@ export const LONG_HORIZON_BARRIER_TOLERANCE_HOURS = 0.05;
 export const LONG_HORIZON_BARRIER_EDGE_HAIRCUT = 0.5;
 
 /**
+ * PM-LIVE-R9N34 guard: horizon (hours) at or above which a barrier entry enters the
+ * "mid-horizon dead zone" — the band between the short-horizon (<24h) guard and the
+ * long-horizon (>=48h) guard that previously carried NO model-error haircut at all.
+ *
+ * Ledger evidence: `paper-1797078251960-r9n34` (barrier-vol-quant, NO @ 0.5834, 40.6h
+ * left, ETH spot $1465.36, sigma1m 0.032%, barrier $1500 ABOVE) passed the 6.5% tick
+ * gate on a 9.0% raw model edge with edgeMultiplier = 1 (neither guard fired), then
+ * stopped at -784bps CLV (-$3.52). At 40.6h the zero-drift Brownian first-passage
+ * probability is still dominated by model error: sigma1m is a 180-minute realized
+ * sample that cannot see regime jumps, and the 0.35 annual-vol floor understates
+ * true 40h+ jump risk. A 50% haircut (symmetric to both existing guards) drops the
+ * 9.0% raw edge to 4.5%, below the 6.5% gate — the entry is correctly blocked.
+ */
+export const MID_HORIZON_BARRIER_HOURS = 24;
+
+/**
+ * PM-LIVE-R9N34 edge haircut applied to mid-horizon (24h <= hoursLeft < 47.95h)
+ * barrier candidates. Symmetric to the short/long-horizon haircuts (0.5) so the
+ * entire barrier horizon spectrum is guarded, not just the two extremes.
+ */
+export const MID_HORIZON_BARRIER_EDGE_HAIRCUT = 0.5;
+
+/**
  * Resolve remaining hours-to-expiry for an entry candidate from `endDateIso`.
  * Returns null when the date is missing/unparseable (guard stays inactive).
  */
@@ -97,6 +120,12 @@ export function candidateHoursLeft(endDateIso: string | null, now: number): numb
  * tolerance band, so a candidate at 47.97h (which displays as "48.0h" via
  * toFixed(1)) is guarded identically to 48.1h — the strict `>` boundary let
  * `paper-1797051698231-wveod` slip through uncut and stop at -518bps CLV.
+ *
+ * PM-LIVE-R9N34: adds `isMidHorizon` for the 24h <= hoursLeft < 47.95h band that
+ * neither existing guard covered. `paper-1797078251960-r9n34` (40.6h, 9.0% raw
+ * edge, edgeMultiplier = 1) passed the tick gate uncut and stopped at -784bps CLV.
+ * The mid-horizon guard applies the same 50% haircut, dropping that edge to 4.5%
+ * (below the 6.5% gate) so the losing pattern can no longer re-enter.
  */
 export function resolveShortHorizonBarrierGuard(
   candidate: EntryCandidate,
@@ -111,19 +140,30 @@ export function resolveShortHorizonBarrierGuard(
     isBarrier &&
     hoursLeft !== null &&
     hoursLeft >= LONG_HORIZON_BARRIER_HOURS - LONG_HORIZON_BARRIER_TOLERANCE_HOURS;
+  // PM-LIVE-R9N34: mid-horizon = barrier, not short, not long, hoursLeft known.
+  // Equivalent to 24h <= hoursLeft < 47.95h given the two guards above.
+  const isMidHorizon =
+    isBarrier &&
+    hoursLeft !== null &&
+    !isShortHorizon &&
+    !isLongHorizon;
 
   // PM-03: short-horizon gets 50% haircut + $20 stake cap
   // PM-LIVE-EEAM1: long-horizon gets 50% haircut (no stake cap, but reduced edge)
+  // PM-LIVE-R9N34: mid-horizon gets 50% haircut (closes the dead zone)
   let edgeMultiplier = 1;
   if (isShortHorizon) {
     edgeMultiplier = 1 - SHORT_HORIZON_BARRIER_EDGE_HAIRCUT;
   } else if (isLongHorizon) {
     edgeMultiplier = 1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT;
+  } else if (isMidHorizon) {
+    edgeMultiplier = 1 - MID_HORIZON_BARRIER_EDGE_HAIRCUT;
   }
 
   return {
     isShortHorizon,
     isLongHorizon,
+    isMidHorizon,
     hoursLeft,
     edgeMultiplier,
     maxStakeUsd: isShortHorizon ? SHORT_HORIZON_BARRIER_MAX_USD : Number.POSITIVE_INFINITY,

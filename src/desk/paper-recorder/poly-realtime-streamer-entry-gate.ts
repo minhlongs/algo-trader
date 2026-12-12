@@ -267,13 +267,20 @@ export async function attemptLiveOrderbookEntry(
     };
   }
 
-  // PM-03 + PM-LIVE-EEAM1 guard: after the haircut, a short-horizon (<24h) or long-horizon (>48h)
-  // barrier entry must still clear the arm edge floor on residual edge — otherwise the model edge
-  // was almost entirely jump-risk or model-error premium, not alpha.
+  // PM-03 + PM-LIVE-EEAM1 + PM-LIVE-R9N34 guard: after the haircut, a short-horizon (<24h),
+  // mid-horizon (24h-47.95h) or long-horizon (>=48h) barrier entry must still clear the arm
+  // edge floor on residual edge — otherwise the model edge was almost entirely jump-risk or
+  // model-error premium, not alpha. The mid-horizon band previously carried NO haircut, so
+  // `paper-1797078251960-r9n34` (40.6h, 9.0% raw edge) passed uncut and stopped at -784bps.
   const hairCutNetEdge = hairCutEdge(netEdge);
-  const needsHaircutEnforcement = shGuard.isShortHorizon || shGuard.isLongHorizon;
+  const needsHaircutEnforcement =
+    shGuard.isShortHorizon || shGuard.isLongHorizon || shGuard.isMidHorizon;
   if (needsHaircutEnforcement && hairCutNetEdge < requiredEdge - 1e-6) {
-    const horizonLabel = shGuard.isShortHorizon ? 'short-horizon' : 'long-horizon';
+    const horizonLabel = shGuard.isShortHorizon
+      ? 'short-horizon'
+      : shGuard.isLongHorizon
+        ? 'long-horizon'
+        : 'mid-horizon';
     const riskLabel = shGuard.isShortHorizon ? 'jump risk' : 'model error';
     return {
       entered: false,

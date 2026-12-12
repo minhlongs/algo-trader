@@ -95,6 +95,11 @@ export interface ShortHorizonBarrierGuard {
   isShortHorizon: boolean;
   /** PM-LIVE-EEAM1/WVEOD: true when hoursLeft >= 48h - 0.05h tolerance (long-horizon, inclusive boundary). */
   isLongHorizon: boolean;
+  /**
+   * PM-LIVE-R9N34: true when 24h <= hoursLeft < 47.95h — the "mid-horizon dead zone"
+   * that neither the short-horizon (<24h) nor long-horizon (>=48h) guard covered.
+   */
+  isMidHorizon: boolean;
   hoursLeft: number | null;
   /** Post-haircut edge used for sizing/gating (raw edge * (1 - haircut)). */
   edgeMultiplier: number;
