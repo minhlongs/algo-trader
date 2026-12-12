@@ -296,17 +296,17 @@ test('Fleet Go-Live P0/P1: SSRF guard, first-run boot jitter, LaunchAgent fleet 
   }
 });
 
-test('Kongming M1 Max 64GB & Fleet 32GB Metal profiles enforce unified KV, similarity=0.5, no-reasoning-preserve, and MTP-5', () => {
+test('M1 Max 64GB keeps fast symmetric q8_0/q8_0 Metal kernel + similarity=0.5 + no-reasoning-preserve + MTP-5', () => {
   const plan64 = computeMetalServerPlan(
     { isAppleSilicon: true, platform: 'darwin', arch: 'arm64', totalRamGb: 64, pCores: 8, wiredLimitMb: 0 },
     { modelPath: '/tmp/model.gguf' },
   );
   assert.equal(plan64.tier, 'max-resident-64gb+');
-  assert.equal(plan64.ctxSize, 131072);
-  assert.equal(plan64.parallel, 3);
+  assert.equal(plan64.ctxSize, 73728);
+  assert.equal(plan64.parallel, 2);
   assert.equal(plan64.perSlotCtxSize, 65536);
   assert.equal(plan64.kvTypeK, 'q8_0');
-  assert.equal(plan64.kvTypeV, 'q4_0');
+  assert.equal(plan64.kvTypeV, 'q8_0');
   assert.ok(plan64.args.includes('--slot-prompt-similarity'));
   assert.ok(plan64.args.includes('0.5'));
   assert.ok(plan64.args.includes('--no-reasoning-preserve'));
