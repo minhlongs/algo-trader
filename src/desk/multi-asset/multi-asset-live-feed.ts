@@ -36,10 +36,22 @@ async function fetchWithRetry429(
 ): Promise<Response> {
   const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   if (res.status !== 429) return res;
-  const retryAfterSec = Number(res.headers.get('retry-after'));
-  const baseMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? Math.min(retryAfterSec * 1000, 4000) : 1000;
-  const jitterMs = Math.floor(Math.random() * 400);
-  await new Promise((r) => setTimeout(r, Math.min(baseMs + jitterMs, 4500)));
+  await res.body?.cancel().catch(() => {});
+  const rawRetry = res.headers.get('retry-after');
+  let baseMs = 1000;
+  if (rawRetry !== null && rawRetry.trim() !== '') {
+    const sec = Number(rawRetry);
+    if (Number.isFinite(sec) && sec >= 0) {
+      baseMs = Math.min(sec * 1000, 4000);
+    } else {
+      const dateMs = Date.parse(rawRetry);
+      if (Number.isFinite(dateMs)) baseMs = Math.max(0, Math.min(dateMs - Date.now(), 4000));
+    }
+  }
+  const jitterMs = baseMs === 0 ? 0 : Math.floor(Math.random() * 400);
+  if (baseMs + jitterMs > 0) {
+    await new Promise((r) => setTimeout(r, Math.min(baseMs + jitterMs, 4500)));
+  }
   return fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 }
 

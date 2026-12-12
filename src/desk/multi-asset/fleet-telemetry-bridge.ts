@@ -53,7 +53,7 @@ function detectHardwareUuid(): string | null {
   if (cachedHardwareUuid !== undefined) return cachedHardwareUuid;
   if (os.platform() !== 'darwin') { cachedHardwareUuid = null; return null; }
   try {
-    const out = execFileSync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {
+    const out = execFileSync('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500,
     });
     const m = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(out);

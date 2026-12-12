@@ -222,6 +222,7 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
           terminateTree(polyPids);
           logLine(paths, `[RECOVER-HEADLESS] poly: ${tick.services.poly.reason}`);
           const c = spawn(process.execPath, ['--no-warnings', paths.polyScript, ...uiArgs], { cwd: paths.repoRoot, detached: true, stdio: 'ignore' });
+          c.once('error', (err) => logLine(paths, `[RECOVER-HEADLESS-ERR] poly: ${err?.message || err}`));
           c.unref();
         } else {
           recover('poly', polyPids, paths.polyScript, uiArgs);

@@ -22,7 +22,7 @@ export const DEFAULT_WATCHDOG_CONFIG = Object.freeze({
 export function computeDeterministicJitterMs(seed, maxJitterMs = 300_000) {
   if (!Number.isFinite(maxJitterMs) || maxJitterMs <= 0) return 0;
   const h = crypto.createHash('sha256').update(String(seed || 'default')).digest();
-  const frac = h.readUInt32BE(0) / 0xffffffff;
+  const frac = h.readUInt32BE(0) / 0x1_0000_0000;
   return Math.floor(frac * maxJitterMs);
 }
 
