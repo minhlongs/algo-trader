@@ -243,10 +243,17 @@ test('cool-fast profile trims M1 Max peak wattage/RAM and adaptive quiet cooldow
   assert.equal(maxP.args[maxP.args.indexOf('--ctx-size') + 1], '73728');
   assert.equal(maxP.args[maxP.args.indexOf('--ubatch-size') + 1], '2048');
 
-  const tier36 = computeMetalServerPlan({ isAppleSilicon: true, totalRamGb: 36, pCores: 10, eCores: 4, wiredLimitMb: 0 }, { modelPath: '/tmp/m.gguf', thermalProfile: 'cool-fast' });
-  assert.equal(tier36.args[tier36.args.indexOf('--fit') + 1], 'on');
-  assert.equal(tier36.args[tier36.args.indexOf('--cache-type-k') + 1], 'q8_0');
-  assert.equal(tier36.args[tier36.args.indexOf('--cache-type-v') + 1], 'q4_0');
+  const tier32 = computeMetalServerPlan({ isAppleSilicon: true, totalRamGb: 32, pCores: 8, eCores: 2, wiredLimitMb: 0 }, { modelPath: '/tmp/m.gguf', thermalProfile: 'cool-fast' });
+  assert.equal(tier32.supportedLocal35B, true);
+  assert.equal(tier32.recommendedQuant, 'UD-IQ3_XXS');
+  assert.equal(tier32.minDiskGb, 22);
+  assert.equal(tier32.args[tier32.args.indexOf('--fit') + 1], 'on');
+  assert.equal(tier32.args[tier32.args.indexOf('--cache-type-k') + 1], 'q8_0');
+  assert.equal(tier32.args[tier32.args.indexOf('--cache-type-v') + 1], 'q4_0');
+
+  const tier16 = computeMetalServerPlan({ isAppleSilicon: true, totalRamGb: 16, pCores: 4, eCores: 4, wiredLimitMb: 0 }, { modelPath: '/tmp/m.gguf' });
+  assert.equal(tier16.supportedLocal35B, false);
+  assert.equal(cool.recommendedQuant, 'UD-IQ4_XS');
 
   // 0ms when trade entered or active stop-loss/harvest alert
   assert.equal(computeAdaptiveQuietCooldownMs({ handoff: { tradesEnteredLastTurn: 1, lastMode: 'watch', consecutiveZeroTradeTurns: 0 } }), 0);

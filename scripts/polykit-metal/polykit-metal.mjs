@@ -1072,12 +1072,15 @@ async function cmdSetup(cfg, { skipModel = false, installLlama = false } = {}) {
     }
 
     let modelPath = resolveModelPath(cfg);
-    if (!modelPath && !skipModel && hw.totalRamGb >= 36) {
-      console.log('[polykit-metal] Downloading unsloth/Qwen4-35B-A3B-GGUF (UD-IQ4_XS, ~30 GB)...');
+    const setupPlan = computeMetalServerPlan(hw, {});
+    if (!modelPath && !skipModel && setupPlan.supportedLocal35B) {
+      const quant = setupPlan.recommendedQuant || 'UD-IQ4_XS';
+      const approxGb = setupPlan.recommendedModelGb || 30;
+      console.log(`[polykit-metal] Downloading unsloth/Qwen4-35B-A3B-GGUF (${quant}, ~${approxGb} GB for ${hw.totalRamGb} GB RAM)...`);
       fs.mkdirSync(cfg.modelDir, { recursive: true });
       const pySnippet = [
         'from huggingface_hub import snapshot_download',
-        `p = snapshot_download("unsloth/Qwen4-35B-A3B-GGUF", allow_patterns=["*UD-IQ4_XS*.gguf"], local_dir=${JSON.stringify(cfg.modelDir)})`,
+        `p = snapshot_download("unsloth/Qwen4-35B-A3B-GGUF", allow_patterns=[${JSON.stringify(`*${quant}*.gguf`)}], local_dir=${JSON.stringify(cfg.modelDir)})`,
         'print("MODEL_READY:", p)',
       ].join('; ');
       const uvx = whichSync('uvx', [path.join(cfg.home, '.local', 'bin'), '/opt/homebrew/bin']);

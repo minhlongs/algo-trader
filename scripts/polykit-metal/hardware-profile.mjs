@@ -95,11 +95,11 @@ export function computeMetalServerPlan(hw, opts = {}) {
     };
   }
 
-  if (ramGb < 36) {
+  if (ramGb < 24) {
     return {
       supportedLocal35B: false,
       tier: 'insufficient-ram-for-35b',
-      reason: `Qwen4-35B-A3B UD-IQ4_XS (30 GB) requires >= 36 GB Unified Memory for zero-thrash Metal execution (detected ${ramGb} GB). Set POLYKIT_REMOTE_URL to point this machine at an M1/M2/M3/M4 Max or Colab L4 host.`,
+      reason: `Local Qwen4-35B-A3B requires >= 24 GB Unified Memory (UD-IQ3_XXS ~18 GB for 24–47 GB; UD-IQ4_XS ~30 GB for 48+ GB; detected ${ramGb} GB). Set POLYKIT_REMOTE_URL to connect to an M1/M2/M3/M4 Max or Colab L4 host.`,
       host,
       port,
       args: [],
@@ -107,7 +107,17 @@ export function computeMetalServerPlan(hw, opts = {}) {
   }
 
   const isFullResident = ramGb >= 60 || (ramGb >= 48 && wiredLimitMb >= 43008);
-  const tier = isFullResident ? 'max-resident-64gb+' : 'pro-max-mmap-36-48gb';
+  const supportsIq4 = ramGb >= 48;
+  const rawOverrideQuant = String(opts.modelQuant || process.env.POLYKIT_MODEL_QUANT || '').trim();
+  const safeOverrideQuant = /^[A-Za-z0-9_.-]{3,32}$/.test(rawOverrideQuant) ? rawOverrideQuant : '';
+  const recommendedQuant = safeOverrideQuant || (supportsIq4 ? 'UD-IQ4_XS' : 'UD-IQ3_XXS');
+  const recommendedModelGb = supportsIq4 ? 30 : 18;
+  const minDiskGb = supportsIq4 ? 35 : 22;
+  const tier = isFullResident
+    ? 'max-resident-64gb+'
+    : supportsIq4
+      ? 'pro-max-mmap-48gb'
+      : 'pro-max-iq3-24-36gb';
   // Zero-copy mmap on all Apple Silicon tiers avoids anonymous heap swap bloat on 64 GB Macs.
   const loadMode = 'mmap';
   // Total unified KV pool gives Slot 0 full per-slot ceiling + dedicated headroom for Slot 1 background/title calls.
@@ -196,6 +206,9 @@ export function computeMetalServerPlan(hw, opts = {}) {
   return {
     supportedLocal35B: true,
     tier,
+    recommendedQuant,
+    recommendedModelGb,
+    minDiskGb,
     loadMode,
     ctxSize,
     perSlotCtxSize,

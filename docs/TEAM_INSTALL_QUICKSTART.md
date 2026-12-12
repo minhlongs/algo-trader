@@ -5,10 +5,14 @@
 
 ---
 
-## 1. Yêu cầu máy (Apple Silicon)
+## 1. Yêu cầu máy (Apple Silicon — Tự động chọn Quant theo RAM)
 
-- **Mac:** Apple Silicon (`M1 / M2 / M3 / M4` — bắt buộc **`>= 36 GB RAM`** cho bản chạy local `Qwen4-35B`; máy `< 36 GB` cần chạy chế độ remote với `POLYKIT_REMOTE_URL` + `--skip-model`).
-- **Ổ cứng trống:** `>= 35 GB` (để tải model `Qwen4-35B` GGUF ~30 GB cục bộ + workspace).
+| Cấu hình RAM máy Mac | Quant `Qwen4-35B-A3B` tự chọn | Ổ trống cần | Context / KV |
+|---|---|---|---|
+| **`>= 48 GB`** (M1/M2/M3/M4 Max `48/64/96/128 GB`) | `UD-IQ4_XS` (`~30 GB`) | `>= 35 GB` | `73k pool / 65k slot`, `q8/q8` |
+| **`24–47 GB`** (M1 Max `32 GB`, M3/M4 Max `36 GB`, Pro `24 GB`) | `UD-IQ3_XXS` (`~18 GB`) | `>= 22 GB` | `36k pool / 32k slot`, `q8/q4`, `--fit on` |
+| **`< 24 GB`** (Air / Pro `8/16 GB`) | Chạy Remote (`POLYKIT_REMOTE_URL` + `--skip-model`) | `>= 5 GB` | Remote |
+
 - **Công cụ:** `Node.js >= 22.5` (cho `node:sqlite`), `curl`, `uv` (`curl -LsSf https://astral.sh/uv/install.sh | sh` để kéo GGUF), `pnpm` (`corepack enable`), và `Claude Code CLI` (`npm install -g @anthropic-ai/claude-code`).
 
 ---

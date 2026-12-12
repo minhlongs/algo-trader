@@ -53,25 +53,28 @@ fi
 RAM_BYTES="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
 [[ "$RAM_BYTES" =~ ^[0-9]+$ ]] || RAM_BYTES=0
 RAM_GB=$(( RAM_BYTES / 1073741824 ))
-if [[ "$RAM_GB" -lt 16 ]]; then
-  fail "Insufficient unified memory (${RAM_GB} GB). Minimum 36 GB for local Qwen4-35B (or 16+ GB with POLYKIT_REMOTE_URL)."
-elif [[ "$RAM_GB" -lt 36 ]]; then
+MIN_DISK_GB=35
+if [[ "$RAM_GB" -lt 24 ]]; then
   if [[ -n "${POLYKIT_REMOTE_URL:-}" ]] || [[ "$SKIP_MODEL" -eq 1 ]]; then
-    warn "Unified memory is ${RAM_GB} GB (< 36 GB required for local Qwen4-35B); remote/skip-model mode permitted."
+    warn "Unified memory is ${RAM_GB} GB (< 24 GB required for local Qwen4-35B); remote/skip-model mode permitted."
+    MIN_DISK_GB=5
   else
-    fail "Unified memory is ${RAM_GB} GB (< 36 GB required for local Qwen4-35B). Pass --skip-model or set POLYKIT_REMOTE_URL."
+    fail "Unified memory is ${RAM_GB} GB (< 24 GB required for local Qwen4-35B). Pass --skip-model or set POLYKIT_REMOTE_URL."
   fi
+elif [[ "$RAM_GB" -lt 48 ]]; then
+  MIN_DISK_GB=22
+  ok "Unified Memory: ${RAM_GB} GB (auto-tier: UD-IQ3_XXS ~18 GB + cool-fast, zero Metal-OOM)"
 else
-  ok "Unified Memory: ${RAM_GB} GB (>= 36 GB local Qwen4-35B + cool-fast supported)"
+  MIN_DISK_GB=35
+  ok "Unified Memory: ${RAM_GB} GB (auto-tier: UD-IQ4_XS ~30 GB + 73k/65k + cool-fast)"
 fi
 
 FREE_KB="$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print $4}' || true)"
 [[ "$FREE_KB" =~ ^[0-9]+$ ]] || FREE_KB=0
 FREE_GB=$(( FREE_KB / 1048576 ))
-MIN_DISK_GB=35
 if [[ "$SKIP_MODEL" -eq 1 ]]; then MIN_DISK_GB=5; fi
 if [[ "$FREE_GB" -lt "$MIN_DISK_GB" ]]; then
-  fail "Free disk space is ${FREE_GB} GB (need >= ${MIN_DISK_GB} GB for ~30 GB Qwen4 GGUF + workspace)."
+  fail "Free disk space is ${FREE_GB} GB (need >= ${MIN_DISK_GB} GB for Qwen4 GGUF + workspace)."
 else
   ok "Free Disk: ${FREE_GB} GB (need >= ${MIN_DISK_GB} GB)"
 fi
