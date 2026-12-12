@@ -703,6 +703,32 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
     }
   }
 
+  // PM-FLEET-BLEEDING-ARM: Read-only federated fleet telemetry summary (surfaces multi-node bleeding arms to qwen-code)
+  try {
+    const fleetPath = path.join(cwd, 'data/fleet-telemetry-summary.json');
+    if (fs.existsSync(fleetPath)) {
+      const fleet = JSON.parse(fs.readFileSync(fleetPath, 'utf8'));
+      const genMs = Date.parse(String(fleet?.generatedAtIso || ''));
+      const isFresh = Number.isFinite(genMs) && nowMs - genMs <= 24 * 60 * 60 * 1000 && genMs <= nowMs + 60_000;
+      const topFleetBleed = isFresh && Array.isArray(fleet?.bleedingArms) ? fleet.bleedingArms[0] : null;
+      if (topFleetBleed && typeof topFleetBleed.arm === 'string') {
+        findings.push({
+          id: 'PM-FLEET-BLEEDING-ARM',
+          weight: 22,
+          title: `Fleet-Wide Bleeding Arm (${topFleetBleed.arm}: ${topFleetBleed.wins}/${topFleetBleed.closed} wins across ${topFleetBleed.reportingNodes} nodes, $${topFleetBleed.netPnlUsd})`,
+          evidence: `Federated fleet telemetry (${fleet.activeNodes} active nodes) flagged ${topFleetBleed.arm} with ${topFleetBleed.wins}/${topFleetBleed.closed} wins and $${topFleetBleed.netPnlUsd} aggregate paper PnL.`,
+          diagnosisHint:
+            'Inspect arm calibration/veto gates in `poly-western-alpha.ts` and `strategy-tournament.ts` to fix the fleet-wide failure mode without weakening `poly-risk-guard.cjs`; verify with `alpha-rd-benchmark.mjs`.',
+          targetFiles: [
+            'src/desk/paper-recorder/poly-western-alpha.ts',
+            'src/desk/paper-recorder/strategy-tournament.ts',
+          ],
+          testFile: 'src/desk/paper-recorder/__tests__/poly-western-alpha.test.ts',
+        });
+      }
+    }
+  } catch { /* non-fatal fleet telemetry read */ }
+
   // ALPHA-04: Wire Non-Candle Cross-Venue Price-Transfer + Maker Auto-Cancel into scout-packet & ambush sweep
   const crossVenueExists = fs.existsSync(
     path.join(cwd, 'src/desk/paper-recorder/poly-cross-venue-transfer-engine.ts'),
