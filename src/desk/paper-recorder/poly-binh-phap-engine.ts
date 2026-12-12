@@ -22,7 +22,7 @@ const DEFAULT_BASE_BANKROLL_USD = 1000;
 const MIN_EFFECTIVE_BANKROLL_USD = 200;
 
 export function resolveEffectiveBankrollUsd(explicitBankrollUsd?: number | null, totalRealizedPnlUsd = 0): number {
-  if (typeof explicitBankrollUsd === 'number' && Number.isFinite(explicitBankrollUsd) && explicitBankrollUsd > 0) {
+  if (typeof explicitBankrollUsd === 'number' && Number.isFinite(explicitBankrollUsd)) {
     return Math.max(MIN_EFFECTIVE_BANKROLL_USD, r2(explicitBankrollUsd));
   }
   const pnl = typeof totalRealizedPnlUsd === 'number' && Number.isFinite(totalRealizedPnlUsd) ? totalRealizedPnlUsd : 0;
@@ -66,7 +66,13 @@ export function computeWarPosture(input: WarPostureInput): WarPostureState {
     };
   }
 
-  if (daily >= 15 && typeof input.brierScore === 'number' && Number.isFinite(input.brierScore) && input.brierScore <= 0.18) {
+  if (
+    daily >= 15 &&
+    typeof input.brierScore === 'number' &&
+    Number.isFinite(input.brierScore) &&
+    input.brierScore >= 0 &&
+    input.brierScore <= 0.18
+  ) {
     return {
       mode: 'TONG_CONG',
       dailyRealizedPnl: daily,

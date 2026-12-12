@@ -4,6 +4,7 @@ import {
   computeWarPosture,
   evaluateFiveSpies,
   extractUmaFlagCodes,
+  resolveEffectiveBankrollUsd,
 } from '../poly-binh-phap-engine';
 import {
   identifyZombieTrimTargets,
@@ -35,10 +36,20 @@ describe('PolyKit v4 Sun Tzu Quant Warfare Engine (poly-binh-phap-engine & tacti
     expect(off.mode).toBe('TONG_CONG');
     expect(off.maxStakeUsd).toBe(50);
 
-    // Cold-start (brierScore=null/undefined) must NOT unlock TONG_CONG ($50 cap) before calibration is proven
-    const coldStart = computeWarPosture({ dailyRealizedPnl: 22, openMtmPnl: 4, brierScore: null });
-    expect(coldStart.mode).toBe('CHINH_CHIEN');
-    expect(coldStart.maxStakeUsd).toBe(40);
+    // Cold-start (brierScore=null/undefined) or out-of-range (<0 or >0.18) must NOT unlock TONG_CONG ($50 cap)
+    expect(computeWarPosture({ dailyRealizedPnl: 22, openMtmPnl: 4, brierScore: null }).mode).toBe('CHINH_CHIEN');
+    expect(computeWarPosture({ dailyRealizedPnl: 22, openMtmPnl: 4 }).mode).toBe('CHINH_CHIEN');
+    expect(computeWarPosture({ dailyRealizedPnl: 22, openMtmPnl: 4, brierScore: -0.05 }).mode).toBe('CHINH_CHIEN');
+    expect(computeWarPosture({ dailyRealizedPnl: 22, openMtmPnl: 4, brierScore: 0.181 }).mode).toBe('CHINH_CHIEN');
+    expect(computeWarPosture({ dailyRealizedPnl: 22, openMtmPnl: 4, brierScore: 0.18 }).mode).toBe('TONG_CONG');
+
+    // resolveEffectiveBankrollUsd monotonic clamping & PnL scaling
+    expect(resolveEffectiveBankrollUsd(undefined, 0)).toBe(1000);
+    expect(resolveEffectiveBankrollUsd(undefined, -350)).toBe(650);
+    expect(resolveEffectiveBankrollUsd(undefined, -950)).toBe(200);
+    expect(resolveEffectiveBankrollUsd(0)).toBe(200);
+    expect(resolveEffectiveBankrollUsd(-50)).toBe(200);
+    expect(resolveEffectiveBankrollUsd(Number.NaN, 120)).toBe(1120);
   });
 
   it('extracts clean UMA flag codes (zero [object Object]) and vetoes TUYET_DIA / QUAI_DIA swamps', () => {
