@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { resolveQwenCodeConfig } from '../../scripts/core-auto/qwen-code.mjs';
+import { claimMissionForSlot, readActiveLeases, releaseSlotLease } from '../../scripts/core-auto/mission-lease.mjs';
+import { runSafeMainMerge } from '../../scripts/core-auto/safe-main-merge.mjs';
+import { discoverEvergreenMissions } from '../../scripts/core-opt-evergreen-queue.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+
+test('resolveQwenCodeConfig isolates worktree, branch, stateDir, claudeHome, and handoff per slot while sharing leaseRootDir', () => {
+  const s1 = resolveQwenCodeConfig({}, 1);
+  const s2 = resolveQwenCodeConfig({}, 2);
+  assert.equal(s1.slot, 1);
+  assert.equal(s2.slot, 2);
+  assert.notEqual(s1.worktreePath, s2.worktreePath);
+  assert.notEqual(s1.worktreeBranch, s2.worktreeBranch);
+  assert.notEqual(s1.stateDir, s2.stateDir);
+  assert.notEqual(s1.claudeHome, s2.claudeHome);
+  assert.notEqual(s1.claudeSettingsPath, s2.claudeSettingsPath);
+  assert.notEqual(s1.coreHandoffPath, s2.coreHandoffPath);
+  assert.equal(s1.leaseRootDir, s2.leaseRootDir);
+  assert.match(s2.worktreePath, /qwen4-core-auto-2$/);
+  assert.equal(s2.worktreeBranch, 'qwen4/core-auto-2');
+});
+
+test('mission-lease enforces disjoint mission IDs and targetFiles across Slot 1 and Slot 2', () => {
+  const leaseRootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lease-test-'));
+  const nowMs = Date.now();
+  try {
+    const candidates = [
+      { id: 'PM-LIVE-LINTER', weight: 25, targetFiles: ['src/a.ts', 'src/b.ts'], testFile: 'src/__tests__/a.test.ts' },
+      { id: 'ALPHA-03', weight: 24, targetFiles: ['src/a.ts'], testFile: 'src/__tests__/a.test.ts' },
+      { id: 'PM-LIVE-DEVIL-AB', weight: 22, targetFiles: ['src/devil.ts'], testFile: 'src/__tests__/devil.test.ts' },
+    ];
+    const r1 = claimMissionForSlot({ leaseRootDir, slot: 1, pid: process.pid, candidates, nowMs });
+    assert.equal(r1.mission?.id, 'PM-LIVE-LINTER');
+
+    // Slot 2 must skip ALPHA-03 (shares src/a.ts with Slot 1) and claim disjoint PM-LIVE-DEVIL-AB
+    const r2 = claimMissionForSlot({ leaseRootDir, slot: 2, pid: process.pid, candidates, nowMs });
+    assert.equal(r2.mission?.id, 'PM-LIVE-DEVIL-AB');
+    assert.equal(r2.conflictWithPeer, false);
+    assert.equal(readActiveLeases({ leaseRootDir, nowMs }).length, 2);
+
+    // Slot 3 with no disjoint candidate left must report conflictWithPeer
+    const r3 = claimMissionForSlot({ leaseRootDir, slot: 3, pid: process.pid, candidates, nowMs });
+    assert.equal(r3.mission, null);
+    assert.equal(r3.conflictWithPeer, true);
+
+    // Releasing Slot 1 frees PM-LIVE-LINTER
+    releaseSlotLease({ leaseRootDir, slot: 1, nowMs });
+    assert.equal(readActiveLeases({ leaseRootDir, nowMs }).length, 1);
+  } finally {
+    fs.rmSync(leaseRootDir, { recursive: true, force: true });
+  }
+});
+
+test('discoverEvergreenMissions returns multiple candidates for 2-tab parallelism', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'evergreen-multi-'));
+  try {
+    const prDir = path.join(dir, 'src/desk/paper-recorder');
+    fs.mkdirSync(path.join(prDir, '__tests__'), { recursive: true });
+    fs.writeFileSync(path.join(prDir, 'mod-alpha.ts'), 'export function runAlpha() { return 1; }\n');
+    fs.writeFileSync(path.join(prDir, 'mod-beta.ts'), 'export function runBeta() { return 2; }\n');
+    const found = discoverEvergreenMissions(dir, { maxFindings: 6 });
+    assert.equal(found.length, 2);
+    assert.notEqual(found[0].id, found[1].id);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runSafeMainMerge serializes 2 worktree slots with automatic rebase onto advanced main', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'safe-merge-'));
+  const leaseRootDir = path.join(root, 'leases');
+  const mainRepo = path.join(root, 'main');
+  const wt1 = path.join(root, 'wt1');
+  const wt2 = path.join(root, 'wt2');
+  try {
+    fs.mkdirSync(mainRepo, { recursive: true });
+    const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+    git(mainRepo, ['init', '-b', 'main']);
+    git(mainRepo, ['config', 'user.email', 'test@local']);
+    git(mainRepo, ['config', 'user.name', 'Test']);
+    fs.writeFileSync(path.join(mainRepo, 'base.txt'), 'v0\n');
+    git(mainRepo, ['add', 'base.txt']);
+    git(mainRepo, ['commit', '-m', 'init']);
+    git(mainRepo, ['worktree', 'add', '-b', 'slot-1', wt1, 'main']);
+    git(mainRepo, ['worktree', 'add', '-b', 'slot-2', wt2, 'main']);
+
+    fs.writeFileSync(path.join(wt1, 'a.txt'), 'from slot 1\n');
+    git(wt1, ['add', 'a.txt']);
+    git(wt1, ['commit', '-m', 'feat: slot 1']);
+
+    fs.writeFileSync(path.join(wt2, 'b.txt'), 'from slot 2\n');
+    git(wt2, ['add', 'b.txt']);
+    git(wt2, ['commit', '-m', 'feat: slot 2']);
+
+    const m1 = runSafeMainMerge({ mainRoot: mainRepo, worktreePath: wt1, branch: 'slot-1', slot: 1, leaseRootDir, skipBuild: true, skipOos: true });
+    assert.equal(m1.ok, true);
+    assert.equal(m1.rebased, false);
+
+    // Slot 2 branched before Slot 1 merged -> must auto-rebase and merge cleanly
+    const m2 = runSafeMainMerge({ mainRoot: mainRepo, worktreePath: wt2, branch: 'slot-2', slot: 2, leaseRootDir, skipBuild: true, skipOos: true });
+    assert.equal(m2.ok, true);
+    assert.equal(m2.rebased, true);
+    assert.equal(fs.existsSync(path.join(mainRepo, 'a.txt')), true);
+    assert.equal(fs.existsSync(path.join(mainRepo, 'b.txt')), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('colab-max-speed-server.sh configures L4 24GB for 2-tab + subagent concurrency without idle slot eviction', () => {
+  const sh = fs.readFileSync(path.join(REPO_ROOT, 'scripts/core-auto/colab-max-speed-server.sh'), 'utf8');
+  assert.match(sh, /PARALLEL="\$\{PARALLEL:-3\}"/);
+  assert.match(sh, /KV_TYPE_K="\$\{KV_TYPE_K:-q8_0\}"/);
+  assert.match(sh, /KV_TYPE_V="\$\{KV_TYPE_V:-q4_0\}"/);
+  assert.match(sh, /--slot-prompt-similarity 0\.5/);
+  assert.match(sh, /--cont-batching/);
+  assert.doesNotMatch(sh, /--no-cache-idle-slots/);
+});

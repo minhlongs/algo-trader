@@ -72,9 +72,9 @@ Check `postmortemScore`, `alphaScore`, and `eslintErrors` in `--wave-packet`:
 ### Step 5 (`deliver & hot-upgrade poly-ledger`) — Commit, `--ff-only` `main`, `build:fast`, `--handoff-write`
 1. **KEEP** ONLY when `AFTER_ERRORS === 0` AND (`AFTER_SCORE < BEFORE_SCORE`):
    - Stage ONLY explicitly edited files (`git add -- <explicit files>`), commit on `qwen4/core-auto` with conventional commit (ZERO AI mentions, NEVER `git push`).
-   - Fast-forward `main` AND recompile `build:fast`:
+   - Serialized safe merge to `main` (auto-rebase + OOS re-verify + `build:fast` inside `main-merge.lock`):
      ```bash
-     MAIN_ROOT="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)" && test -z "$(git -C "$MAIN_ROOT" status --porcelain --untracked-files=no)" && git -C "$MAIN_ROOT" merge --ff-only qwen4/core-auto && (cd "$MAIN_ROOT" && m1-gate pnpm run build:fast)
+     node scripts/core-auto/safe-main-merge.mjs --slot "${QWEN_CODE_SLOT:-1}"
      ```
    - Log wave & write handoff:
      ```bash

@@ -144,30 +144,43 @@ function safeUsername() {
   }
 }
 
-export function resolveQwenCodeConfig(env = process.env) {
+export function resolveQwenCodeConfig(env = process.env, slotOverride = null) {
   const home = os.homedir();
   const username = safeUsername();
+  const rawSlot = slotOverride !== null && slotOverride !== undefined ? slotOverride : env.QWEN_CODE_SLOT;
+  const parsedSlot = Number(rawSlot);
+  const slot = Number.isInteger(parsedSlot) && parsedSlot >= 1 && parsedSlot <= 8 ? parsedSlot : 1;
   const repoRoot = path.resolve(env.QWEN_CODE_REPO_ROOT || DEFAULT_REPO_ROOT);
-  const dataHome = path.resolve(
+  const baseDataHome = path.resolve(
     env.QWEN_CODE_DATA_HOME || path.join(home, '.local', 'share', 'qwen-code'),
   );
+  const dataHome = slot === 1 ? baseDataHome : path.join(baseDataHome, `slot-${slot}`);
   const binDir = path.resolve(env.QWEN_CODE_BIN_DIR || path.join(home, '.local', 'bin'));
-  const stateDir = path.resolve(
+  const baseStateDir = path.resolve(
     env.QWEN_CODE_STATE_DIR || path.join(os.tmpdir(), `qwen-code-${username}`),
   );
-  const worktreePath = path.resolve(
-    env.QWEN_CODE_WORKTREE || path.join(repoRoot, '.worktrees', 'qwen4-core-auto'),
-  );
+  const stateDir = slot === 1 || env.QWEN_CODE_STATE_DIR ? baseStateDir : path.join(baseStateDir, `slot-${slot}`);
+  const defaultWorktree =
+    slot === 1
+      ? path.join(repoRoot, '.worktrees', 'qwen4-core-auto')
+      : path.join(repoRoot, '.worktrees', `qwen4-core-auto-${slot}`);
+  const worktreePath = path.resolve(env.QWEN_CODE_WORKTREE || defaultWorktree);
+  const worktreeBranch = env.QWEN_CODE_BRANCH || (slot === 1 ? 'qwen4/core-auto' : `qwen4/core-auto-${slot}`);
+  const coreHandoffPath =
+    env.CORE_HANDOFF_PATH ||
+    path.join(repoRoot, 'data', slot === 1 ? 'core-next-input.json' : `core-next-input.slot-${slot}.json`);
 
   return {
+    slot,
     home,
     username,
     repoRoot,
     worktreePath,
-    worktreeBranch: 'qwen4/core-auto',
+    worktreeBranch,
     dataHome,
     binDir,
     stateDir,
+    leaseRootDir: baseStateDir,
     claudeHome: path.join(dataHome, 'claude-home'),
     claudeSettingsPath: path.join(dataHome, 'claude-settings.json'),
     qwenCodeBin: path.join(binDir, 'qwen-code'),
@@ -181,7 +194,7 @@ export function resolveQwenCodeConfig(env = process.env) {
     chainPath: path.join(stateDir, 'chain-core.json'),
     paperDbPath: path.join(repoRoot, 'data', 'paper-trades.db'),
     polyHandoffPath: path.join(repoRoot, 'data', 'poly-next-input.json'),
-    coreHandoffPath: path.join(repoRoot, 'data', 'core-next-input.json'),
+    coreHandoffPath,
   };
 }
 
@@ -205,8 +218,10 @@ function ensureSecureDir(dirPath) {
 function writeSecureFile(filePath, content, mode = 0o600) {
   ensureSecureDir(path.dirname(filePath));
   assertNotSymlink(filePath);
-  fs.writeFileSync(filePath, content, { encoding: 'utf8', mode });
-  fs.chmodSync(filePath, mode);
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode });
+  fs.chmodSync(tmpPath, mode);
+  fs.renameSync(tmpPath, filePath);
 }
 
 function ensureGitExcludeNeverIndex(repoPath) {
@@ -557,8 +572,14 @@ export function materializeAgentKitHome(cfg, endpoint) {
       ANTHROPIC_DEFAULT_SONNET_MODEL: endpoint.model,
       ANTHROPIC_DEFAULT_HAIKU_MODEL: endpoint.model,
       CLAUDE_CODE_SUBAGENT_MODEL: endpoint.model,
+      QWEN_CODE_SLOT: String(cfg.slot),
       QWEN_CODE_REPO_ROOT: cfg.repoRoot,
+      QWEN_CODE_WORKTREE: cfg.worktreePath,
+      QWEN_CODE_BRANCH: cfg.worktreeBranch,
       QWEN_CODE_STATE_DIR: cfg.stateDir,
+      QWEN_CODE_LEASE_DIR: cfg.leaseRootDir,
+      QWEN_CODE_CHAIN_PATH: cfg.chainPath,
+      QWEN_CODE_TRACKER_PATH: cfg.trackerPath,
       PAPER_TRADES_DB: cfg.paperDbPath,
       POLY_HANDOFF_PATH: cfg.polyHandoffPath,
       CORE_HANDOFF_PATH: cfg.coreHandoffPath,
@@ -577,9 +598,9 @@ export function materializeAgentKitHome(cfg, endpoint) {
       CLAUDE_CODE_NORMALIZE_PREFIX_CACHE: '1',
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
-      CLAUDE_CODE_MAX_OUTPUT_TOKENS: '12288',
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: endpoint.maxContextTokens,
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || '65536'),
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(process.env.QWEN_CODE_MAX_OUTPUT_TOKENS || '8192'),
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || '65536'),
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || '40960'),
       CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '1000',
       CLAUDE_CODE_MODEL_CAPABILITIES:
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
@@ -724,7 +745,7 @@ async function cmdSetup(cfg) {
   await cmdDoctor(cfg, false);
 }
 
-function cmdStop(cfg) {
+function cmdStop(cfg, stopAll = false) {
   writeSecureFile(cfg.pausePath, `stopped ${new Date().toISOString()}\n`, 0o600);
   if (cfg.uiPidPath && fs.existsSync(cfg.uiPidPath)) {
     const uiPid = Number(fs.readFileSync(cfg.uiPidPath, 'utf8').trim());
@@ -743,13 +764,15 @@ function cmdStop(cfg) {
     }
   }
   const escapedSettings = cfg.claudeSettingsPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  spawnSync('pkill', ['-TERM', '-f', '(^|/)qwen-code(\\.mjs)?[[:space:]]+ui([[:space:]]|$)'], { stdio: 'ignore' });
   spawnSync('pkill', ['-TERM', '-f', escapedSettings], { stdio: 'ignore' });
-  console.log('[qwen-code] Paused and stopped qwen-code optimization loop.');
+  if (stopAll) {
+    spawnSync('pkill', ['-TERM', '-f', '(^|/)qwen-code(\\.mjs)?[[:space:]]+ui([[:space:]]|$)'], { stdio: 'ignore' });
+  }
+  console.log(`[qwen-code] Paused and stopped qwen-code slot ${cfg.slot}${stopAll ? ' (+ all slots)' : ''}.`);
 }
 
 export function checkWakeStatus(cfg) {
-  const defaultPollSec = Math.max(30, Number(process.env.QWEN_CODE_IDLE_POLL_SEC) || 300);
+  const defaultPollSec = Math.max(30, Number(process.env.QWEN_CODE_IDLE_POLL_SEC) || 180);
   if (process.env.QWEN_CODE_FORCE_WAKE === '1') {
     return { shouldWake: true, reason: 'forced-by-env', nextMissionId: null, idleSleepSec: defaultPollSec };
   }
@@ -765,12 +788,20 @@ export function checkWakeStatus(cfg) {
         metricsScript,
         '--should-wake',
         '--json',
+        '--slot',
+        String(cfg.slot || 1),
         '--db',
         cfg.paperDbPath,
         '--poly-handoff',
         cfg.polyHandoffPath,
       ],
-      { cwd: cfg.worktreePath, encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] },
+      {
+        cwd: cfg.worktreePath,
+        env: { ...process.env, QWEN_CODE_SLOT: String(cfg.slot || 1), QWEN_CODE_LEASE_DIR: cfg.leaseRootDir },
+        encoding: 'utf8',
+        timeout: 8000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
     ).trim();
     const parsed = JSON.parse(raw);
     return {
@@ -830,7 +861,8 @@ async function cmdUi(cfg, openTerminal = false) {
   }
 
   if (openTerminal) {
-    const cmdLine = `${shQuote(cfg.qwenCodeBin)} ui`;
+    const slotSuffix = cfg.slot > 1 ? ` --slot ${cfg.slot}` : '';
+    const cmdLine = `${shQuote(cfg.qwenCodeBin)} ui${slotSuffix}`;
     const osa = [
       'tell application "Terminal"',
       `  set newTab to do script ${JSON.stringify(cmdLine)}`,
@@ -907,6 +939,8 @@ async function cmdUi(cfg, openTerminal = false) {
           '--no-warnings',
           path.join(cfg.worktreePath, 'scripts', 'core-opt-metrics.mjs'),
           '--handoff-read',
+          '--slot',
+          String(cfg.slot || 1),
           '--db',
           cfg.paperDbPath,
           '--poly-handoff',
@@ -914,7 +948,12 @@ async function cmdUi(cfg, openTerminal = false) {
           '--handoff-file',
           cfg.coreHandoffPath,
         ],
-        { cwd: cfg.worktreePath, encoding: 'utf8', timeout: 15_000 },
+        {
+          cwd: cfg.worktreePath,
+          env: { ...process.env, QWEN_CODE_SLOT: String(cfg.slot || 1), QWEN_CODE_LEASE_DIR: cfg.leaseRootDir },
+          encoding: 'utf8',
+          timeout: 15_000,
+        },
       ).trim();
     } catch {
       handoffText = 'NextTier: Tier 0 (Live Trade Post-Mortem) | FirstStep: Run node scripts/core-opt-metrics.mjs --wave-packet';
@@ -922,7 +961,7 @@ async function cmdUi(cfg, openTerminal = false) {
 
     const prompt = `/core-auto\n\n${handoffText}`;
     const maxThinkingTokens = String(process.env.QWEN_CODE_MAX_THINKING_TOKENS || '512');
-    const autoCompactArg = String(process.env.QWEN_CODE_AUTOCOMPACT_ARG || '64k');
+    const autoCompactArg = String(process.env.QWEN_CODE_AUTOCOMPACT_ARG || 'auto');
     const claudeArgs = [
       '--dangerously-skip-permissions',
       '--settings',
@@ -949,8 +988,14 @@ async function cmdUi(cfg, openTerminal = false) {
       ANTHROPIC_AUTH_TOKEN: liveEndpoint.token,
       NO_PROXY: noProxy,
       no_proxy: noProxy,
+      QWEN_CODE_SLOT: String(cfg.slot),
       QWEN_CODE_REPO_ROOT: cfg.repoRoot,
+      QWEN_CODE_WORKTREE: cfg.worktreePath,
+      QWEN_CODE_BRANCH: cfg.worktreeBranch,
       QWEN_CODE_STATE_DIR: cfg.stateDir,
+      QWEN_CODE_LEASE_DIR: cfg.leaseRootDir,
+      QWEN_CODE_CHAIN_PATH: cfg.chainPath,
+      QWEN_CODE_TRACKER_PATH: cfg.trackerPath,
       QWEN_CODE_SESSION_STARTED_AT_MS: String(startTs),
       PAPER_TRADES_DB: cfg.paperDbPath,
       POLY_HANDOFF_PATH: cfg.polyHandoffPath,
@@ -966,8 +1011,9 @@ async function cmdUi(cfg, openTerminal = false) {
       CLAUDE_CODE_NORMALIZE_PREFIX_CACHE: '1',
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: liveEndpoint.maxContextTokens,
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || '65536'),
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(process.env.QWEN_CODE_MAX_OUTPUT_TOKENS || '8192'),
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || '65536'),
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || '40960'),
     };
     delete childEnv.ANTHROPIC_API_KEY;
     delete childEnv.ORCA_AGENT_HOOK_PORT;
@@ -1062,7 +1108,9 @@ async function cmdUi(cfg, openTerminal = false) {
 async function main() {
   const argv = process.argv.slice(2);
   const sub = (argv[0] || 'doctor').toLowerCase();
-  const cfg = resolveQwenCodeConfig();
+  const slotIdx = argv.indexOf('--slot');
+  const slotArg = slotIdx >= 0 && argv[slotIdx + 1] ? Number(argv[slotIdx + 1]) : null;
+  const cfg = resolveQwenCodeConfig(process.env, slotArg);
 
   switch (sub) {
     case 'doctor':
@@ -1076,10 +1124,10 @@ async function main() {
       await cmdUi(cfg, argv.includes('--open-terminal'));
       break;
     case 'stop':
-      cmdStop(cfg);
+      cmdStop(cfg, argv.includes('--all'));
       break;
     default:
-      console.log('Usage: qwen-code <doctor [--json]|setup|ui [--open-terminal]|stop>');
+      console.log('Usage: qwen-code <doctor [--json]|setup|ui [--open-terminal]|stop [--all]> [--slot <1|2>]');
       process.exit(2);
   }
 }

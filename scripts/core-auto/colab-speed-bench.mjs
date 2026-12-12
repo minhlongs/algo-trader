@@ -69,12 +69,52 @@ async function runSample({ baseUrl, token, model, systemBlock, userText, maxToke
 
 async function main() {
   const cfg = loadEndpointConfig();
-  // ~1,200-token deterministic shared prefix so prefix-cache reuse is objectively measurable
-  const sharedPrefix = Array.from(
-    { length: 48 },
-    (_, i) => `Rule ${i + 1}: Keep PolyKit v4 modules strictly under 200 LOC, zero any, deterministic OOS gates.`,
-  ).join('\n');
+  const cIdx = process.argv.indexOf('--concurrency');
+  const concurrency = cIdx >= 0 ? Math.max(1, Math.min(4, Number(process.argv[cIdx + 1]) || 1)) : 1;
 
+  const makePrefix = (lane) =>
+    Array.from(
+      { length: 48 },
+      (_, i) => `Lane ${lane} Rule ${i + 1}: Keep PolyKit v4 modules strictly under 200 LOC, zero any, deterministic OOS gates.`,
+    ).join('\n');
+
+  if (concurrency >= 2) {
+    const lanes = Array.from({ length: concurrency }, (_, i) => i + 1);
+    const tAll = performance.now();
+    const coldRuns = await Promise.all(
+      lanes.map((lane) =>
+        runSample({
+          ...cfg,
+          systemBlock: makePrefix(lane),
+          userText: `Lane ${lane} turn 1: reply with a 30-word deterministic test checklist.`,
+        }),
+      ),
+    );
+    const warmRuns = await Promise.all(
+      lanes.map((lane) =>
+        runSample({
+          ...cfg,
+          systemBlock: makePrefix(lane),
+          userText: `Lane ${lane} turn 2: reply with a 30-word TypeScript strictness checklist.`,
+        }),
+      ),
+    );
+    const totalWallMs = Math.round(performance.now() - tAll);
+    const warmHitPcts = warmRuns.map((r) => {
+      const denom = (r.inTokens || 0) + (r.cacheRead || 0);
+      return denom > 0 ? Number(((r.cacheRead / denom) * 100).toFixed(1)) : null;
+    });
+    console.log(
+      JSON.stringify(
+        { endpoint: cfg.baseUrl, model: cfg.model, concurrency, totalWallMs, coldRuns, warmRuns, warmHitPcts },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  const sharedPrefix = makePrefix(1);
   const cold = await runSample({
     ...cfg,
     systemBlock: sharedPrefix,
