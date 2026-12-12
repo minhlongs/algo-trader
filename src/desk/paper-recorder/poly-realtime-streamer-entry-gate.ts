@@ -4,8 +4,8 @@
  * taker fee, scales sizing by Bandit kelly_multiplier, routes PRUNED arms to
  * shadow mode, and enforces the PM-01/PM-03/PM-04 + ALPHA-02 risk guards.
  * Extracted verbatim from poly-realtime-streamer.ts (EVERGREEN-MOD-POLY-REALTIME-
- * STREAMER). Kept as ONE cohesive function: the gate is atomic by design and
- * splitting would thread a dozen sizing/guard locals across module boundaries.
+ * STREAMER). The gate orchestration stays atomic; pure sizing/edge-floor math lives
+ * in poly-realtime-streamer-sizing.ts (EVERGREEN-MOD-POLY-REALTIME-STREAMER-ENTRY).
  */
 import { classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
 import {
@@ -19,28 +19,20 @@ import {
   formatLongshotCalibrationLine,
 } from './poly-longshot-guard';
 import type { SqlitePaperStore } from './sqlite-paper-store';
-import { clamp, resolveShortHorizonBarrierGuard, round2, round4 } from './poly-realtime-streamer-quant';
+import { resolveShortHorizonBarrierGuard, round4 } from './poly-realtime-streamer-quant';
 import {
   extractBarrierSignature,
   hasDuplicateBarrierStrike,
   MAX_PLAUSIBLE_RAW_EDGE,
   validateThesisSideConsistency,
 } from './poly-realtime-streamer-risk-guards';
+import { armMinEdgeFloor, computeActiveSizingUsd } from './poly-realtime-streamer-sizing';
 import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
 import type {
   EntryCandidate,
   EntryGateOptions,
   EntryOutcome,
 } from './poly-realtime-streamer-types';
-
-function armMinEdgeFloor(strategyArm: string, baseMinEdge: number): number {
-  if (strategyArm === 'macro-consensus-arb') return Math.max(baseMinEdge, 0.07);
-  if (strategyArm === 'catalyst-news-lag' || strategyArm === 'barrier-vol-quant') {
-    return Math.max(baseMinEdge, 0.06);
-  }
-  if (strategyArm === 'smart-money-flow') return Math.max(baseMinEdge, 0.055);
-  return baseMinEdge;
-}
 
 /**
  * Atomic L2 Orderbook-Verified Entry Gate for paper execution.
@@ -182,21 +174,20 @@ export async function attemptLiveOrderbookEntry(
 
   let targetUsd = 25;
   if (mode === 'active') {
-    const fullKelly = (pWin - prelimSummary.effectiveCostWithFee) / (1 - prelimSummary.effectiveCostWithFee);
-    if (!(fullKelly > 0)) return { entered: false, reason: 'non-positive Kelly' };
     // PM-03 + PM-LIVE-EEAM1: size on the post-haircut Kelly for short-horizon (<24h) or
     // long-horizon (>48h) barrier entries. Short-horizon also hard-caps the stake at
     // SHORT_HORIZON_BARRIER_MAX_USD to prevent a single jump from breaching the daily halt.
-    const effectiveKelly =
-      shGuard.isShortHorizon || shGuard.isLongHorizon
-        ? fullKelly * shGuard.edgeMultiplier
-        : fullKelly;
-    const rawTarget = bankroll * 0.25 * banditMult * effectiveKelly;
-    targetUsd = clamp(
+    const sized = computeActiveSizingUsd({
+      pWin,
+      entryPrice: prelimSummary.effectiveCostWithFee,
+      bankrollUsd: bankroll,
+      banditMult,
       minTradeUsd,
-      Math.min(maxTradeUsd, shGuard.maxStakeUsd),
-      round2(rawTarget),
-    );
+      maxTradeUsd,
+      shGuard,
+    });
+    if (sized === null) return { entered: false, reason: 'non-positive Kelly' };
+    targetUsd = sized;
   }
 
   let finalVwap = computeOrderbookVwap(chosenBook?.asks ?? [], targetUsd, {
