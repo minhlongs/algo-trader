@@ -349,6 +349,8 @@ export async function resolveBackendEndpoint(cfg, env = process.env, probeFn = p
 
   // Strict GPU isolation: ALL qwen-code slots are Colab-only via OmniRoute `:20129` (`qwen4-code`).
   // Never fall back to Local M1 Max Metal `:8091` (reserved 100% exclusively for `qwen-poly`).
+  // Slot 1 solo owns the full 131k Colab L4 unified KV pool (~100k autocompact); Slot 2+ stays compact at 65k.
+  const defaultMaxCtx = Number(cfg.slot || 1) === 1 ? '131072' : '65536';
   const omni = readExistingOmniCredentials(cfg.home);
   if (omni && (await probeFn('127.0.0.1', 20129))) {
     return {
@@ -356,7 +358,7 @@ export async function resolveBackendEndpoint(cfg, env = process.env, probeFn = p
       baseUrl: omni.baseUrl,
       token: omni.token,
       model: 'qwen4-code',
-      maxContextTokens: '65536',
+      maxContextTokens: env.QWEN_CODE_MAX_CONTEXT_TOKENS || defaultMaxCtx,
     };
   }
 
@@ -366,7 +368,7 @@ export async function resolveBackendEndpoint(cfg, env = process.env, probeFn = p
       baseUrl: omni.baseUrl,
       token: omni.token,
       model: 'qwen4-code',
-      maxContextTokens: '65536',
+      maxContextTokens: env.QWEN_CODE_MAX_CONTEXT_TOKENS || defaultMaxCtx,
     };
   }
 
@@ -587,15 +589,22 @@ export function materializeAgentKitHome(cfg, endpoint) {
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(process.env.QWEN_CODE_MAX_OUTPUT_TOKENS || '8192'),
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || '65536'),
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(
+        process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || (Number(cfg.slot || 1) === 1 ? '131072' : '65536'),
+      ),
       CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(
         Math.min(
           85,
           Math.max(
             25,
             Math.round(
-              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || 40960) || 40960) /
-                Math.max(1, Number(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || 65536) || 65536)) *
+              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || (Number(cfg.slot || 1) === 1 ? 100000 : 40960)) ||
+                (Number(cfg.slot || 1) === 1 ? 100000 : 40960)) /
+                Math.max(
+                  1,
+                  Number(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || (Number(cfg.slot || 1) === 1 ? 131072 : 65536)) ||
+                    (Number(cfg.slot || 1) === 1 ? 131072 : 65536),
+                )) *
                 100,
             ),
           ),
@@ -1014,15 +1023,22 @@ async function cmdUi(cfg, openTerminal = false) {
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(process.env.QWEN_CODE_MAX_OUTPUT_TOKENS || '8192'),
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || '65536'),
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(
+        process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || (Number(cfg.slot || 1) === 1 ? '131072' : '65536'),
+      ),
       CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(
         Math.min(
           85,
           Math.max(
             25,
             Math.round(
-              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || 40960) || 40960) /
-                Math.max(1, Number(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || 65536) || 65536)) *
+              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || (Number(cfg.slot || 1) === 1 ? 100000 : 40960)) ||
+                (Number(cfg.slot || 1) === 1 ? 100000 : 40960)) /
+                Math.max(
+                  1,
+                  Number(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || (Number(cfg.slot || 1) === 1 ? 131072 : 65536)) ||
+                    (Number(cfg.slot || 1) === 1 ? 131072 : 65536),
+                )) *
                 100,
             ),
           ),

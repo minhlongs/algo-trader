@@ -183,9 +183,11 @@ test('resolveBackendEndpoint locks ALL qwen-code slots to Colab :20129 and never
 
     assert.equal(ep1.mode, 'colab-omniroute-20129');
     assert.equal(ep1.model, 'qwen4-code');
+    assert.equal(ep1.maxContextTokens, '131072');
     assert.equal(ep2.mode, 'colab-omniroute-20129');
     assert.equal(ep2.baseUrl, 'http://127.0.0.1:20129/api');
     assert.equal(ep2.model, 'qwen4-code');
+    assert.equal(ep2.maxContextTokens, '65536');
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
