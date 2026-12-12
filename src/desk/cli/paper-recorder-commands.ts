@@ -1703,7 +1703,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             tradesEnteredLastTurn: entered,
             recommendedNextMode: nextMode as PolyRunMode | 'auto',
             watchPositions: (opts.watchPos ?? '')
-              .split(';')
+              .split(/[;,]/)
               .map((s) => s.trim())
               .filter(Boolean),
             skipMarketIds: (opts.skipMarkets ?? '')

@@ -50,6 +50,11 @@ export const DEFAULT_STRATEGY_ARMS: Array<{ name: string; ruleDirective: string 
     ruleDirective:
       'Non-candle L2 microprice transfer & structural parity from Kalshi/Deribit/CEX into Polymarket with fail-closed resolution equivalence, basis buffer, and 0%-fee Maker-first toxicity control.',
   },
+  {
+    name: 'calibration-hold',
+    ruleDirective:
+      'Hold-to-resolution calibration sleeve (<=$15 stake, <=72h expiry, LOW UMA, --prob required): skips early TP/SL/rotation to accumulate genuine 0/1 binary resolutions for ALPHA-07 Brier calibration.',
+  },
 ];
 
 export interface ExitAlert {

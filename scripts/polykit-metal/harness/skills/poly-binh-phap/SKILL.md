@@ -30,4 +30,4 @@ poly-ledger ambushes --sweep
 poly-ledger add-basket --theme <slug> --strategy <arm> --confidence <n> --thesis "<text>" --legs '[{"marketId":"...","side":"YES","sizeUsd":9,"entryPrice":0.42,"estProbYes":0.52,"role":"CHINH"},{"marketId":"...","side":"NO","sizeUsd":6,"entryPrice":0.88,"estProbYes":0.04,"role":"KY"}]'
 poly-ledger add --mode <active|shadow> --market <id> --side <YES|NO> --size <usd> --price <effPrice> --prob <pYes> --confidence <n> --strategy <arm> --theme <slug> --fee <r> --slippage-bps <bps> --source qwen --thesis "<text>"
 ```
-Active `add`/`ambush`/`add-basket`: run `poly-ledger devil --market <id> --side <YES|NO> --prob <pYes> --size <usd>` & honor `KILL`. `AN_BINH`: `SHADOW_PROBE` allows 1 `add --mode shadow --size 25`. `Intel:` Kalshi gap `>=300bps` adds `SANH_GIAN`.
+Active entries: run `poly-ledger devil` & honor `KILL`. `AN_BINH`: 1 `SHADOW_PROBE` (`--mode shadow --size 25`). `Intel:` Kalshi `>=300bps`=`SANH_GIAN`. `Brier: n/a`: 1 `<=72h` LOW-UMA `--strategy calibration-hold --size 12 --prob <pYes>` (0/1 hold).

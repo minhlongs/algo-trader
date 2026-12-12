@@ -357,6 +357,22 @@ function main() {
     return;
   }
 
+  // Fast-exit on active C6_WAVE_ABORT (<10m) so Stop hook never loops demanding --handoff-write
+  const abortPath = path.join(paths.stateDir, 'wave-abort.json');
+  const abortInfo = readJsonSafe(abortPath);
+  if (abortInfo && Number(abortInfo.abortedAtMs || 0) > 0 && now - Number(abortInfo.abortedAtMs) < 10 * 60 * 1000) {
+    writeJson(paths.trackerPath, {
+      sessionId: String(payload.session_id || 'unknown'),
+      lastStopAtMs: now,
+      pausedReason: 'c6-wave-abort',
+      abortLoopTrips: Number(abortInfo.loopTrips || 3),
+    });
+    resetChain(paths.chainPath, 'aborted');
+    scheduleInteractiveClaudeExit();
+    process.stdout.write('{"continue":true}\n');
+    return;
+  }
+
   const sessionId = String(payload.session_id || 'unknown');
   const sessionStartEnv = Number(process.env.QWEN_CODE_SESSION_STARTED_AT_MS || 0);
   const prevTracker = readJsonSafe(paths.trackerPath) || {};

@@ -39,12 +39,21 @@ test('P2-1: supervisor preflight sleeps on hw-brake and bypasses quiet watch tur
     });
     assert.equal(wakeAfterCap.action, 'wake-llm');
 
-    const wakeWithOpenPos = evaluateSupervisorPreflight({
+    const bypassWithCalmOpen = evaluateSupervisorPreflight({
       handoff: { recommendedNextMode: 'watch', consecutiveZeroTradeTurns: 5, watchPositions: ['paper-1'] },
       hw: { cpuCount: 10, load1: 3.0, vmPressure: 1, thermalThrottled: false },
       consecutiveBypasses: 0,
+      urgentAlertCount: 0,
     });
-    assert.equal(wakeWithOpenPos.action, 'wake-llm');
+    assert.equal(bypassWithCalmOpen.action, 'bypass-zero-candidate');
+
+    const wakeWithUrgentAlert = evaluateSupervisorPreflight({
+      handoff: { recommendedNextMode: 'watch', consecutiveZeroTradeTurns: 5, watchPositions: ['paper-1'] },
+      hw: { cpuCount: 10, load1: 3.0, vmPressure: 1, thermalThrottled: false },
+      consecutiveBypasses: 0,
+      urgentAlertCount: 1,
+    });
+    assert.equal(wakeWithUrgentAlert.action, 'wake-llm');
 
     const handoffPath = path.join(tmpDir, 'poly-next-input.json');
     fs.writeFileSync(handoffPath, JSON.stringify({ sessionSeq: 1, updatedAtMs: 1000 }));
@@ -141,14 +150,44 @@ test('P2-4: core-safety-guard escalates to C6_WAVE_ABORT after 3 loop trips & de
     assert.match(t3.stderr, /C6_WAVE_ABORT/);
     assert.ok(fs.existsSync(path.join(tmpDir, 'wave-abort.json')));
 
-    // An Edit call must NOT bypass an active wave-abort.json
+    // An Edit call must be DENIED while wave-abort.json is active (no stray unverified edits or guard bypass)
     const editRes = spawnSync(process.execPath, [guardPath], {
       input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: 'src/desk/paper-recorder/foo.ts' } }),
       encoding: 'utf8',
       env: { ...process.env, QWEN_CODE_STATE_DIR: tmpDir },
     });
-    assert.equal(editRes.status, 0);
+    assert.equal(editRes.status, 2);
+    assert.match(editRes.stderr, /C6_WAVE_ABORT/);
     assert.equal(runBash('echo after-edit-bypass').status, 2);
+
+    // core-auto-relay.cjs Stop hook fast-exits in 0 retries when wave-abort.json is active
+    const relayPath = path.join(REPO_ROOT, 'scripts', 'core-auto', 'hooks', 'core-auto-relay.cjs');
+    const stopRes = spawnSync(process.execPath, [relayPath], {
+      input: JSON.stringify({ hook_event_name: 'Stop', session_id: 'abort-sess' }),
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        QWEN_CODE_STATE_DIR: tmpDir,
+        QWEN_CODE_DISABLE_ROTATION_KILL: '1',
+      },
+    });
+    assert.equal(stopRes.status, 0);
+    assert.deepEqual(JSON.parse(stopRes.stdout.trim()), { continue: true });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(tmpDir, 'relay-core.json'), 'utf8')).pausedReason, 'c6-wave-abort');
+
+    // poly-risk-guard.cjs blocks --skip-clob-check in live desk turns
+    const riskGuardPath = path.join(REPO_ROOT, 'scripts', 'polykit-metal', 'hooks', 'poly-risk-guard.cjs');
+    const skipRes = spawnSync(process.execPath, [riskGuardPath], {
+      input: JSON.stringify({
+        tool_name: 'Bash',
+        tool_input: {
+          command: 'poly-ledger add --market 0x1234567890abcdef --side YES --size 15 --price 0.45 --prob 0.60 --confidence 0.75 --theme macro --thesis "Testing skip clob flag" --skip-clob-check',
+        },
+      }),
+      encoding: 'utf8',
+    });
+    assert.equal(skipRes.status, 2);
+    assert.match(skipRes.stderr, /P3_SKIP_CLOB_FORBIDDEN/);
 
     // Expired guard + expired wave-abort (>10m old) resets so a future wave is never permanently locked out
     const guardJson = path.join(tmpDir, 'bash-loop-guard.json');
