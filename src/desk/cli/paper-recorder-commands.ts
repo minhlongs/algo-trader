@@ -40,6 +40,11 @@ import { registerPolyIntelCommands } from './poly-intel-commands';
 import { registerPolyProofCommands } from './poly-proof-commands';
 import { registerPolyWeatherCommands } from './poly-weather-commands';
 import { startDeskCockpitServer } from '../paper-recorder/poly-desk-cockpit-server';
+import { computeWarPosture } from '../paper-recorder/poly-binh-phap-engine';
+import {
+  formatCompactMultiAssetPacket,
+  runMultiAssetSleeveScan,
+} from '../multi-asset/multi-asset-sleeve-router';
 import {
   closeTradeEarlyLive,
   evaluateStrategyTournament,
@@ -949,6 +954,55 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         process.once('SIGINT', stop);
         process.once('SIGTERM', stop);
       });
+    });
+
+  // ── paper-ledger multi-asset-scan (4-Sleeve QuantLib Bridge — 100% Paper) ───
+
+  ledgerCmd
+    .command('multi-asset-scan')
+    .description('Run 4-sleeve Multi-Asset QuantLib scan (Polymarket + Perp Funding + Stat-Arb + Vol-DCA, 100% Paper)')
+    .option('--json', 'Output structured JSON instead of compact qwen-poly packet')
+    .option('--equity <usd>', 'Paper equity base in USD (default: 1000)', '1000')
+    .action(async (opts: { json?: boolean; equity?: string }) => {
+      const dbPath = getPaperDbPath();
+      let dailyRealizedPnlUsd = 0;
+      let postureMode = 'CHINH_CHIEN';
+      if (fs.existsSync(dbPath)) {
+        const store = new SqlitePaperStore(dbPath, { readOnly: true });
+        try {
+          const card = store.scorecard(Date.now(), 2);
+          dailyRealizedPnlUsd = Number.isFinite(card.dailyRealizedPnl) ? card.dailyRealizedPnl : 0;
+          const openMtmPnl = store.list({ status: 'open' }).reduce((acc, r) => {
+            const v = Number(r.mtm_pnl);
+            return acc + (Number.isFinite(v) ? v : 0);
+          }, 0);
+          postureMode = computeWarPosture({
+            dailyRealizedPnl: dailyRealizedPnlUsd,
+            openMtmPnl,
+            brierScore: card.brierScore != null && Number.isFinite(card.brierScore) ? card.brierScore : null,
+          }).mode;
+        } finally {
+          store.close();
+        }
+      }
+      const res = await runMultiAssetSleeveScan({
+        totalPaperEquityUsd: Math.max(100, Number(opts.equity) || 1000),
+        dailyRealizedPnlUsd,
+        postureMode,
+        recentMarketReturns: [0.004, -0.003, 0.006, 0.002, -0.001, 0.005],
+        fundingQuotes: [
+          { venueId: 'hyperliquid', symbol: 'BTC-PERP', fundingRate: 0.00018, fundingIntervalHours: 1, markPrice: 92000, takerFeeRate: 0.00035 },
+          { venueId: 'binance', symbol: 'BTC-PERP', fundingRate: 0.0001, fundingIntervalHours: 8, markPrice: 92005, takerFeeRate: 0.0004 },
+        ],
+        pairLabel: 'ETH/BTC',
+        pairSeries: [
+          { priceY: 3200, priceX: 92000 }, { priceY: 3210, priceX: 92100 }, { priceY: 3195, priceX: 92050 },
+          { priceY: 3205, priceX: 92200 }, { priceY: 3215, priceX: 92150 }, { priceY: 3260, priceX: 92100 },
+        ],
+        polymarketMidPrice: 0.54,
+        polymarketInventory: 0,
+      });
+      process.stdout.write(`${opts.json ? JSON.stringify(res, null, 2) : formatCompactMultiAssetPacket(res)}\n`);
     });
 
   // ── paper-ledger tournament-tick (MTM/CLV + Bandit fast pruning) ────────────
