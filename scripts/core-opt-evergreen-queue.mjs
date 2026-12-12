@@ -119,7 +119,7 @@ export function evaluateExtendedAlphaMissions(cwd, opts = {}) {
  * Tier 1 Perpetual Evergreen Dynamic Mission Scanner.
  * Activates automatically whenever Tier 0A + Tier 0B reach 0 so `qwen-code` never idles.
  */
-export function discoverEvergreenMissions(cwd) {
+export function discoverEvergreenMissions(cwd, { maxFindings = 6 } = {}) {
   const dirAbs = path.join(cwd, PAPER_RECORDER_REL);
   if (!fs.existsSync(dirAbs)) return [];
 
@@ -133,8 +133,12 @@ export function discoverEvergreenMissions(cwd) {
     ? fs.readdirSync(testsDir).filter((f) => f.endsWith('.test.ts')).map((f) => readTextSafe(path.join(testsDir, f))).join('\n')
     : '';
 
+  const results = [];
+  const cap = Math.max(1, Number(maxFindings) || 6);
+
   // Priority 1: Untested runtime module in src/desk/paper-recorder/
   for (const file of tsFiles) {
+    if (results.length >= cap) break;
     if (/-types\.ts$/i.test(file)) continue;
     const src = readTextSafe(path.join(dirAbs, file));
     if (!hasRuntimeExport(src)) continue;
@@ -144,7 +148,7 @@ export function discoverEvergreenMissions(cwd) {
     if (!importedRe.test(allTestCorpus)) {
       const targetRel = `${PAPER_RECORDER_REL}/${file}`;
       const testRel = `${PAPER_RECORDER_REL}/__tests__/${stem}.test.ts`;
-      return [{
+      results.push({
         id: `EVERGREEN-TEST-${toMissionSlug(file)}`,
         weight: 15,
         title: `Add deterministic unit test coverage for ${file}`,
@@ -152,18 +156,19 @@ export function discoverEvergreenMissions(cwd) {
         diagnosisHint: `Write focused unit tests in \`${testRel}\` covering happy paths and edge cases of \`${targetRel}\` without mutating live paper DB or frozen OOS fixtures.`,
         targetFiles: [targetRel, testRel],
         testFile: testRel,
-      }];
+      });
     }
   }
 
   // Priority 2: Oversized module (> 320 LOC) with proportional excess-LOC weight
   for (const file of tsFiles) {
+    if (results.length >= cap) break;
     const targetRel = `${PAPER_RECORDER_REL}/${file}`;
     const lineCount = readTextSafe(path.join(dirAbs, file)).split('\n').length;
     if (lineCount > OVERSIZED_LOC_THRESHOLD) {
       const stem = file.replace(/\.ts$/i, '');
       const weight = 12 + Math.min(20, Math.floor((lineCount - OVERSIZED_LOC_THRESHOLD) / 100));
-      return [{
+      results.push({
         id: `EVERGREEN-MOD-${toMissionSlug(file)}`,
         weight,
         title: `Modularize oversized ${file} (${lineCount} LOC > ${OVERSIZED_LOC_THRESHOLD})`,
@@ -171,17 +176,18 @@ export function discoverEvergreenMissions(cwd) {
         diagnosisHint: `Extract cohesive helpers from \`${targetRel}\` into a companion kebab-case module (<200 LOC), keeping 100% public exports, Vitest, typecheck, and Frozen OOS PASS.`,
         targetFiles: [targetRel],
         testFile: `${PAPER_RECORDER_REL}/__tests__/${stem}.test.ts`,
-      }];
+      });
     }
   }
 
   // Priority 3: Type-safety `: any` / `as any` elimination (ignoring comments & string literals)
   for (const file of tsFiles) {
+    if (results.length >= cap) break;
     const targetRel = `${PAPER_RECORDER_REL}/${file}`;
     const codeOnly = stripCommentsAndStrings(readTextSafe(path.join(dirAbs, file)));
     if (/(?::\s*any\b|\bas\s+any\b)/.test(codeOnly)) {
       const stem = file.replace(/\.ts$/i, '');
-      return [{
+      results.push({
         id: `EVERGREEN-TYPE-${toMissionSlug(file)}`,
         weight: 10,
         title: `Eliminate unsafe any types in ${file}`,
@@ -189,9 +195,9 @@ export function discoverEvergreenMissions(cwd) {
         diagnosisHint: `Replace unsafe \`any\` casts in \`${targetRel}\` with explicit interfaces or \`unknown\` guards; verify typecheck, Vitest, and Frozen OOS.`,
         targetFiles: [targetRel],
         testFile: `${PAPER_RECORDER_REL}/__tests__/${stem}.test.ts`,
-      }];
+      });
     }
   }
 
-  return [];
+  return results;
 }

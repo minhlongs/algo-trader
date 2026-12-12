@@ -25,6 +25,7 @@ import {
   discoverEvergreenMissions,
 } from './core-opt-evergreen-queue.mjs';
 import { evaluateLivePolyLogTriggers } from './core-opt-live-triggers.mjs';
+import { claimMissionForSlot, releaseSlotLease } from './core-auto/mission-lease.mjs';
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
@@ -908,7 +909,37 @@ export async function evaluateWakeDecision(cwd, opts = {}) {
     }
   }
 
-  const topMission = postmortem.findings[0] || alpha.findings[0] || null;
+  const allCandidates = [...postmortem.findings, ...alpha.findings];
+  const slotNum = Number(opts.slot ?? process.env.QWEN_CODE_SLOT ?? 0);
+  let topMission = allCandidates[0] || null;
+  let peerConflict = false;
+  if (allCandidates.length > 0 && slotNum >= 1 && opts.useLease !== false) {
+    try {
+      const leaseRes = claimMissionForSlot({
+        slot: slotNum,
+        candidates: allCandidates,
+        persist: Boolean(opts.claimLease),
+      });
+      topMission = leaseRes.mission;
+      peerConflict = leaseRes.conflictWithPeer;
+    } catch {
+      // Non-fatal fallback to default candidate
+    }
+  }
+  if (peerConflict && eslintErrors === 0) {
+    return {
+      shouldWake: false,
+      reason: 'peer-slot-file-conflict-wait',
+      postmortemScore: postmortem.postmortemScore,
+      alphaScore: alpha.alphaScore,
+      eslintErrors,
+      totalWorkScore: 0,
+      nextMissionId: null,
+      nextMissionTitle: null,
+      nextTargetFiles: [],
+      idleSleepSec: 45,
+    };
+  }
   const totalWorkScore = postmortem.postmortemScore + alpha.alphaScore + eslintErrors * 1000;
   const shouldWake = totalWorkScore > 0;
 
@@ -1065,7 +1096,17 @@ function writeCoreHandoff(args) {
     avoidPatterns: rawAvoid,
     firstSafeStep: String(args.get('first-step') || '').trim(),
   };
-  fs.writeFileSync(handoffPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  const tmpPath = `${handoffPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmpPath, handoffPath);
+  const slotNum = Number(args.get('slot') || process.env.QWEN_CODE_SLOT || 0);
+  if (slotNum >= 1) {
+    try {
+      releaseSlotLease({ slot: slotNum });
+    } catch {
+      // Non-fatal lease release
+    }
+  }
   return { handoffPath, payload };
 }
 
@@ -1304,9 +1345,12 @@ async function runCli() {
   const cwd = path.resolve(args.get('cwd') || process.cwd());
 
   if (args.has('should-wake')) {
+    const slotNum = Number(args.get('slot') || process.env.QWEN_CODE_SLOT || 1);
     const wake = await evaluateWakeDecision(cwd, {
       dbPath: args.get('db'),
       polyHandoffPath: args.get('poly-handoff'),
+      slot: slotNum,
+      claimLease: args.has('slot') || Boolean(process.env.QWEN_CODE_SLOT),
     });
     if (args.has('json')) {
       process.stdout.write(`${JSON.stringify(wake, null, 2)}\n`);

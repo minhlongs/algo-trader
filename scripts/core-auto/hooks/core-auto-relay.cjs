@@ -18,8 +18,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 
-const MAX_RELAYS_PER_SESSION = Number(process.env.QWEN_CODE_MAX_RELAYS) || 4;
-const MAX_TRANSCRIPT_BYTES = Number(process.env.QWEN_CODE_MAX_TRANSCRIPT_BYTES) || 520_000;
+const MAX_RELAYS_PER_SESSION = Number(process.env.QWEN_CODE_MAX_RELAYS) || 3;
+const MAX_TRANSCRIPT_BYTES = Number(process.env.QWEN_CODE_MAX_TRANSCRIPT_BYTES) || 360_000;
 const MAX_GATE_RETRIES = 2;
 
 const ACCEPTED_AK_SKILLS = new Set([

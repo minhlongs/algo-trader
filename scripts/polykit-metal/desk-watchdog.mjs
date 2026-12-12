@@ -172,7 +172,26 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
   const backendAlive = await probeBackendHealth();
   const backendFailures = backendAlive ? 0 : Number(history.backendFailures || 0) + 1;
   const polyPids = findPids('polykit-metal\\.mjs ui');
-  const codePids = findPids('qwen-code\\.mjs ui');
+  const readSlotPid = (pidFile) => {
+    try {
+      if (!fs.existsSync(pidFile)) return null;
+      const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      if (!Number.isInteger(pid) || pid <= 1) return null;
+      const cmd = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).trim();
+      return /qwen-code\.mjs/.test(cmd) ? pid : null;
+    } catch {
+      return null;
+    }
+  };
+  const slot1Pid = readSlotPid(paths.coreUiPidPath);
+  const codePids = slot1Pid ? [slot1Pid] : findPids('qwen-code\\.mjs ui$');
+  const slot2Dir = path.join(path.dirname(paths.coreUiPidPath), 'slot-2');
+  const slot2PidFile = path.join(slot2Dir, 'qwen-code-ui.pid');
+  const slot2Pid = readSlotPid(slot2PidFile);
+  const slot2Enabled =
+    process.env.POLYKIT_CODE_SLOTS?.includes('2') ||
+    Boolean(slot2Pid) ||
+    fs.existsSync(path.join(paths.repoRoot, '.worktrees', 'qwen4-core-auto-2'));
   const polyUpdatedAtMs = Number(handoff.updatedAtMs || 0);
   const polyStaleSec = polyUpdatedAtMs > 0 ? Math.max(0, Math.round((nowMs - polyUpdatedAtMs) / 1000)) : null;
   const codeIntentionallyIdle = codeTracker.pausedReason === 'idle-no-alpha-hypotheses';
@@ -228,7 +247,20 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
           recover('poly', polyPids, paths.polyScript, uiArgs);
         }
       }
-      if (tick.services.code.action === 'restart') recover('code', codePids, paths.codeScript, ['ui', '--open-terminal']);
+      if (tick.services.code.action === 'restart') recover('code', codePids, paths.codeScript, ['ui', '--slot', '1', '--open-terminal']);
+      // Independent Slot 2 recovery: never touches Slot 1 PID or restart budget
+      if (slot2Enabled && !slot2Pid && !pauseAll && !fs.existsSync(path.join(slot2Dir, 'pause-core'))) {
+        const s2Recent = pruneRestartWindow(history.code_2 || [], nowMs);
+        if (s2Recent.length < DEFAULT_WATCHDOG_CONFIG.maxRestartsPerHour) {
+          history.code_2 = [...s2Recent, nowMs];
+          logLine(paths, '[RECOVER] code_2: process-dead (slot-2 isolated)');
+          spawnSync(process.execPath, ['--no-warnings', paths.codeScript, 'ui', '--slot', '2', '--open-terminal'], {
+            cwd: paths.repoRoot,
+            stdio: 'ignore',
+            timeout: 45_000,
+          });
+        }
+      }
     }
 
     if (tick.failClosedTriggered && nowMs - Number(history.lastAlertMs || 0) >= 900_000) {

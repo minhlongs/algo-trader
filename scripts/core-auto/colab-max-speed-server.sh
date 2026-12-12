@@ -31,19 +31,29 @@ GPU_NAME="${GPU_NAME:-Unknown GPU}"
 if (( VRAM_MB >= 75000 )); then
   CTX_SIZE="${CTX_SIZE:-262144}"
   PARALLEL="${PARALLEL:-4}"
-  KV_TYPE="${KV_TYPE:-q8_0}"
+  KV_TYPE_K="${KV_TYPE_K:-q8_0}"
+  KV_TYPE_V="${KV_TYPE_V:-q8_0}"
+  BATCH_SIZE="${BATCH_SIZE:-4096}"
+  UBATCH_SIZE="${UBATCH_SIZE:-1024}"
 elif (( VRAM_MB >= 38000 )); then
   CTX_SIZE="${CTX_SIZE:-163840}"
-  PARALLEL="${PARALLEL:-2}"
-  KV_TYPE="${KV_TYPE:-q8_0}"
+  PARALLEL="${PARALLEL:-3}"
+  KV_TYPE_K="${KV_TYPE_K:-q8_0}"
+  KV_TYPE_V="${KV_TYPE_V:-q8_0}"
+  BATCH_SIZE="${BATCH_SIZE:-2048}"
+  UBATCH_SIZE="${UBATCH_SIZE:-512}"
 else
-  # L4 24GB: keep 100% weights + 131k unified q8_0 KV inside VRAM (zero CPU offload!)
+  # L4 24GB (2 parallel qwen-code tabs + 1 subagent slot):
+  # K=q8_0 preserves attention accuracy; V=q4_0 saves ~25% KV VRAM for 3 warm slots inside 131k unified pool.
   CTX_SIZE="${CTX_SIZE:-131072}"
-  PARALLEL="${PARALLEL:-2}"
-  KV_TYPE="${KV_TYPE:-q8_0}"
+  PARALLEL="${PARALLEL:-3}"
+  KV_TYPE_K="${KV_TYPE_K:-q8_0}"
+  KV_TYPE_V="${KV_TYPE_V:-q4_0}"
+  BATCH_SIZE="${BATCH_SIZE:-2048}"
+  UBATCH_SIZE="${UBATCH_SIZE:-512}"
 fi
 
-echo "[colab-max-speed] GPU=${GPU_NAME} (${VRAM_MB} MB VRAM) | ctx=${CTX_SIZE} | parallel=${PARALLEL} | kv=${KV_TYPE}"
+echo "[colab-max-speed] GPU=${GPU_NAME} (${VRAM_MB} MB VRAM) | ctx=${CTX_SIZE} | parallel=${PARALLEL} | kv=${KV_TYPE_K}/${KV_TYPE_V} | batch=${BATCH_SIZE}/${UBATCH_SIZE}"
 
 ARGS=(
   --model "${MODEL_PATH}"
@@ -53,20 +63,21 @@ ARGS=(
   --ctx-size "${CTX_SIZE}"
   --parallel "${PARALLEL}"
   --kv-unified
-  --no-cache-idle-slots
+  --cont-batching
+  --slot-prompt-similarity 0.5
   --cache-reuse 256
   --cache-ram 0
   --n-gpu-layers 99
   --flash-attn on
-  --cache-type-k "${KV_TYPE}"
-  --cache-type-v "${KV_TYPE}"
-  --batch-size 4096
-  --ubatch-size 1024
+  --cache-type-k "${KV_TYPE_K}"
+  --cache-type-v "${KV_TYPE_V}"
+  --batch-size "${BATCH_SIZE}"
+  --ubatch-size "${UBATCH_SIZE}"
   --spec-type draft-mtp
   --spec-draft-n-max 3
   --spec-draft-p-min 0.50
-  --cache-type-k-draft "${KV_TYPE}"
-  --cache-type-v-draft "${KV_TYPE}"
+  --cache-type-k-draft "${KV_TYPE_K}"
+  --cache-type-v-draft "${KV_TYPE_V}"
   --no-reasoning-preserve
   --temp 0.6
   --top-p 0.95
