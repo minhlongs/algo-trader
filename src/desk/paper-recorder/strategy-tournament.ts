@@ -29,5 +29,5 @@ export type {
 
 export { ensureTournamentStrategies } from './strategy-tournament-seeding';
 export { evaluateStrategyTournament } from './strategy-tournament-bandit';
-export { runTournamentTick } from './strategy-tournament-tick';
+export { CALIBRATION_HOLD_MAX_USD, CALIBRATION_HOLD_STRATEGY, isCalibrationHoldPosition, runTournamentTick } from './strategy-tournament-tick';
 export { closeTradeEarlyLive, evolveStrategyArm } from './strategy-tournament-exit';

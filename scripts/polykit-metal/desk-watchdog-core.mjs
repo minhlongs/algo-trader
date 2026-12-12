@@ -15,6 +15,7 @@ export const DEFAULT_WATCHDOG_CONFIG = Object.freeze({
   codeStaleSec: 2700, // 45 min without chain-core/core-next-input progress => hung wave
   backendFailureThreshold: 3, // 3 consecutive failed ticks (90s) before restarting backend
   maxRestartsPerHour: 5,
+  degradedCooldownMs: 30 * 60 * 1000, // 30m automatic budget decay so overnight lockouts self-heal
   backoffSec: [5, 15, 45, 90, 180],
   multiAssetScanIntervalMs: 30 * 60 * 1000, // 30 min non-blocking paper shadow scan
 });
@@ -131,11 +132,24 @@ export function evaluateServiceHealth({
     };
   }
   if (restartsLastHour >= config.maxRestartsPerHour) {
+    const cooldownMs = Math.max(0, Number(config.degradedCooldownMs ?? DEFAULT_WATCHDOG_CONFIG.degradedCooldownMs));
+    const elapsedSinceLast = lastRestartMs > 0 ? nowMs - lastRestartMs : 0;
+    if (cooldownMs > 0 && lastRestartMs > 0 && elapsedSinceLast >= cooldownMs) {
+      return {
+        name,
+        status: 'RECOVERING',
+        action: 'restart',
+        reason: `degraded-cooldown-probe(${Math.round(elapsedSinceLast / 60_000)}m):${failureReason}`,
+        restartsLastHour,
+        staleSec: effectiveStaleSec,
+      };
+    }
+    const remainingSec = cooldownMs > 0 ? Math.max(0, Math.ceil((cooldownMs - elapsedSinceLast) / 1000)) : null;
     return {
       name,
       status: 'DEGRADED_HALT',
       action: 'halt',
-      reason: `restart-budget-exceeded(${restartsLastHour}/${config.maxRestartsPerHour}):${failureReason}`,
+      reason: `restart-budget-exceeded(${restartsLastHour}/${config.maxRestartsPerHour}${remainingSec != null ? `,retryIn=${remainingSec}s` : ''}):${failureReason}`,
       restartsLastHour,
       staleSec: effectiveStaleSec,
     };

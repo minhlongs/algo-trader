@@ -594,6 +594,10 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
       openTrades: openRows.length,
       closedTrades: closedRows.length,
       realizedPnl,
+      modernClosedPnlUsd:
+        modernArmStats.length > 0
+          ? Number(modernArmStats.reduce((s, a) => s + Number(a.realizedPnl || 0), 0).toFixed(2))
+          : realizedPnl,
       openMtmPnl,
       zeroTradeStreak,
       modernArmStats,
@@ -864,13 +868,16 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
   findings.push(...extended.findings);
   mitigatedIds.push(...extended.mitigatedIds);
 
-  // Tier 1 Perpetual Evergreen Queue: activates automatically when Tier 0A + Tier 0B reach 0
+  // Tier 1 Perpetual Evergreen Queue: activates automatically when Tier 0A + Tier 0B reach 0.
+  // Alpha-first policy: when live modern closed PnL < 0, freeze MOD-*/TEST-* chores so qwen-code
+  // prioritizes Alpha / Calibration / Invariant verification over refactors.
   if (
     findings.length === 0 &&
     (postmortem?.postmortemScore ?? 0) === 0 &&
     opts.includeEvergreen !== false
   ) {
-    findings.push(...discoverEvergreenMissions(cwd));
+    const livePnlUsd = Number(postmortem?.summary?.modernClosedPnlUsd ?? 0);
+    findings.push(...discoverEvergreenMissions(cwd, { freezeChores: livePnlUsd < 0 }));
   }
 
   const alphaScore = findings.reduce((acc, f) => acc + f.weight, 0);

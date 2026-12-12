@@ -942,6 +942,11 @@ async function cmdUi(cfg, openTerminal = false) {
       }
     }
 
+    // Clear per-wave loop/abort guards so a prior wave's C6_WAVE_ABORT never bricks a fresh wave
+    for (const f of ['bash-loop-guard.json', 'wave-abort.json']) {
+      try { fs.rmSync(path.join(cfg.stateDir, f), { force: true }); } catch { /* ignore */ }
+    }
+
     // Auto-sync clean worktree onto main at wave start so qwen-code never runs against stale harness/tests
     try {
       const wtDirty = execFileSync('git', ['-C', cfg.worktreePath, 'status', '--porcelain', '--untracked-files=no'], {

@@ -216,7 +216,7 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
     process.env.POLYKIT_CODE_SLOTS?.includes('2') ||
     Boolean(slot2Pid) ||
     fs.existsSync(path.join(paths.repoRoot, '.worktrees', 'qwen4-core-auto-2'));
-  const polyUpdatedAtMs = Number(handoff.updatedAtMs || 0);
+  const polyUpdatedAtMs = Math.max(Number(handoff.updatedAtMs || 0), Number(handoff.heartbeatAtMs || 0));
   const polyStaleSec = polyUpdatedAtMs > 0 ? Math.max(0, Math.round((nowMs - polyUpdatedAtMs) / 1000)) : null;
   const codeIntentionallyIdle = codeTracker.pausedReason === 'idle-no-alpha-hypotheses';
   const codeProgressMs = Math.max(
@@ -246,9 +246,16 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
   });
 
   if (executeRecovery) {
+    // Prune expired hourly restart timestamps on every tick so restart budgets decay automatically
+    for (const k of ['backend', 'poly', 'code', 'code_2']) {
+      if (Array.isArray(history[k])) history[k] = pruneRestartWindow(history[k], nowMs);
+    }
     history.backendFailures = backendFailures;
     const recover = (key, pids, scriptPath, args, timeoutMs = 45_000) => {
-      history[key] = [...pruneRestartWindow(history[key] || [], nowMs), nowMs];
+      const pruned = pruneRestartWindow(history[key] || [], nowMs);
+      // After 30m degraded-cooldown probe, drop oldest timestamp so the probe fits inside the hourly window
+      const base = pruned.length >= DEFAULT_WATCHDOG_CONFIG.maxRestartsPerHour ? pruned.slice(1) : pruned;
+      history[key] = [...base, nowMs];
       terminateTree(pids);
       logLine(paths, `[RECOVER] ${key}: ${tick.services[key].reason}`);
       spawnSync(process.execPath, ['--no-warnings', scriptPath, ...args], { cwd: paths.repoRoot, stdio: 'ignore', timeout: timeoutMs });
@@ -262,7 +269,9 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
       const uiArgs = process.env.POLYKIT_HEADLESS === '1' ? ['ui', '--headless'] : ['ui', '--open-terminal'];
       if (tick.services.poly.action === 'restart') {
         if (process.env.POLYKIT_HEADLESS === '1') {
-          history.poly = [...pruneRestartWindow(history.poly || [], nowMs), nowMs];
+          const prunedPoly = pruneRestartWindow(history.poly || [], nowMs);
+          const basePoly = prunedPoly.length >= DEFAULT_WATCHDOG_CONFIG.maxRestartsPerHour ? prunedPoly.slice(1) : prunedPoly;
+          history.poly = [...basePoly, nowMs];
           terminateTree(polyPids);
           logLine(paths, `[RECOVER-HEADLESS] poly: ${tick.services.poly.reason}`);
           const c = spawn(process.execPath, ['--no-warnings', paths.polyScript, ...uiArgs], { cwd: paths.repoRoot, detached: true, stdio: 'ignore' });

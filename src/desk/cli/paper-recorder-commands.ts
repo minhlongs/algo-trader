@@ -304,6 +304,15 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         }
       }
 
+      if (opts.strategy.trim().toLowerCase() === 'calibration-hold') {
+        if (sizeUsd > 15) {
+          fail(`add rejected: calibration-hold sleeve caps size at $15.00 (got $${sizeUsd})`);
+        }
+        if (estProb === null) {
+          fail('add rejected: calibration-hold sleeve requires --prob <pYes> for Brier calibration');
+        }
+      }
+
       if (side === 'NO' && estProb !== null && estProb > 0.8 && entryPrice > 0.6) {
         fail(
           `add rejected: side=NO with --prob ${estProb} and --price ${entryPrice} looks like YES prob/price inversion (pass --price <noAsk> and --prob <pYes>)`,
