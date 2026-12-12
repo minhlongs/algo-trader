@@ -218,9 +218,20 @@ export function evaluateLivePolyLogTriggers({
           const ts = Date.parse(String(row?.recordedAtIso || row?.timestampIso || ''));
           if (Number.isFinite(ts) && nowMs - ts > 7 * 24 * 60 * 60 * 1000) continue;
           const acc = bySleeve.get(sleeve) || { sleeve, count: 0, negativeEdge: 0 };
+          let edge = Number.NaN;
+          if (row?.netEdgeBps !== undefined && row?.netEdgeBps !== null) {
+            edge = Number(row.netEdgeBps);
+          } else if (row?.expectedEdgeBps !== undefined && row?.expectedEdgeBps !== null) {
+            edge = Number(row.expectedEdgeBps);
+          } else if (typeof row?.entryNetAnnualYield === 'number' && Number.isFinite(row.entryNetAnnualYield)) {
+            edge = row.entryNetAnnualYield * 10_000;
+          } else {
+            const m = /netAPR=(-?\d+(?:\.\d+)?)%/.exec(String(row?.metricSummary || ''));
+            if (m) edge = Number(m[1]) * 100;
+          }
+          if (!Number.isFinite(edge)) continue;
           acc.count += 1;
-          const edge = Number(row?.netEdgeBps ?? row?.expectedEdgeBps ?? 0);
-          if (Number.isFinite(edge) && edge <= 0) acc.negativeEdge += 1;
+          if (edge <= 0) acc.negativeEdge += 1;
           bySleeve.set(sleeve, acc);
         }
         const weak = [...bySleeve.values()]

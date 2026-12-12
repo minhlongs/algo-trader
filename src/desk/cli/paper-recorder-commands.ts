@@ -2372,8 +2372,11 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           let snap: Awaited<ReturnType<typeof inspectMarketLive>> | null = null;
           try {
             snap = await inspectMarketLive(cid, { sizeUsd: Number(leg.sizeUsd) || 15, includeTape: false });
-          } catch {
-            // Non-fatal if offline / CLOB unreachable
+          } catch (err) {
+            if (process.env.LIVE_TRADING_ENABLED === 'true') {
+              fail(`add-basket live CLOB parity fetch failed for ${cid}: ${(err as Error).message}`);
+            }
+            process.stderr.write(`[add-basket] CLOB parity fetch unavailable for ${cid} (paper-mode offline fallback)\n`);
           }
           if (snap) {
             const sideBook = legSide === 'YES' ? snap.yes : snap.no;
