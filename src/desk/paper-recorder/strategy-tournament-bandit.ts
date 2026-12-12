@@ -125,7 +125,25 @@ export function evaluateStrategyTournament(
     let transition: StrategyLeaderboardEntry['transition'] = null;
     let updatedTimestamp: number | undefined;
 
-    if (status === 'active' && evaluatedActive.length >= pruneMinTrades) {
+    // Zombie-Resurrection Guard: repeat-offender pruned arms (gen >= 3) get a live-circuit breaker:
+    // if the arm is already actively bleeding (combinedPnL <= -pruneMaxLossUsd OR avgCLV <= pruneMinClvBps)
+    // it is pruned immediately, no waiting for pruneMinTrades fresh evaluated trades.
+    if (status === 'active' && repeatOffender && evaluatedActive.length > 0) {
+      const bleedReasons: string[] = [];
+      if (combinedPnl <= -Math.abs(pruneMaxLossUsd)) {
+        bleedReasons.push(`combinedPnL $${combinedPnl.toFixed(2)} <= -$${pruneMaxLossUsd} (repeat-offender circuit)`);
+      }
+      if (avgClvBps !== null && avgClvBps <= pruneMinClvBps) {
+        bleedReasons.push(`avgCLV ${avgClvBps}bps <= ${pruneMinClvBps}bps (repeat-offender circuit)`);
+      }
+      if (bleedReasons.length > 0) {
+        status = 'pruned';
+        kellyMultiplier = 0;
+        pruneReason = bleedReasons.join('; ');
+        transition = 'PRUNED_NOW';
+        updatedTimestamp = now;
+      }
+    } else if (status === 'active' && evaluatedActive.length >= pruneMinTrades) {
       const reasons: string[] = [];
       if (combinedPnl <= -Math.abs(pruneMaxLossUsd)) {
         reasons.push(`combinedPnL $${combinedPnl.toFixed(2)} <= -$${pruneMaxLossUsd}`);
