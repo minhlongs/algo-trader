@@ -1390,7 +1390,7 @@ async function cmdStatus(cfg) {
           reqPath: '/gateway/metrics',
           timeoutMs: 2000,
         });
-        if (gwM.ok && gwM.json) {
+        if (gwM.status === 200 && gwM.json) {
           const m = gwM.json;
           const kvStr = m.kvCacheHitPct !== null && m.kvCacheHitPct !== undefined ? `${m.kvCacheHitPct}%` : 'n/a';
           console.log(
@@ -1406,7 +1406,7 @@ async function cmdStatus(cfg) {
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 2000);
         const mHeaders = apiToken ? { Authorization: `Bearer ${apiToken}` } : {};
-        const mResp = await fetch(`${cfg.directBackendUrl}/metrics`, { headers: mHeaders, signal: ctrl.signal });
+        const mResp = await fetch(`http://127.0.0.1:${cfg.port}/metrics`, { headers: mHeaders, signal: ctrl.signal });
         clearTimeout(t);
         if (mResp.ok) {
           const txt = await mResp.text();
@@ -1416,12 +1416,17 @@ async function cmdStatus(cfg) {
           };
           const promptTps = metricVal(/^llamacpp:prompt_tokens_seconds\s+([0-9.eE+-]+)/m);
           const predTps = metricVal(/^llamacpp:predicted_tokens_seconds\s+([0-9.eE+-]+)/m);
-          const draftTotal = metricVal(/^llamacpp:n_draft_tokens_total\s+([0-9.eE+-]+)/m);
-          const draftAcc = metricVal(/^llamacpp:n_draft_tokens_accepted_total\s+([0-9.eE+-]+)/m);
+          const cachedTok = metricVal(/^llamacpp:prompt_tokens_cached_total\s+([0-9.eE+-]+)/m);
+          const draftTotal =
+            metricVal(/^llamacpp:spec_decode_num_draft_tokens_total\s+([0-9.eE+-]+)/m) ??
+            metricVal(/^llamacpp:n_draft_tokens_total\s+([0-9.eE+-]+)/m);
+          const draftAcc =
+            metricVal(/^llamacpp:spec_decode_num_accepted_tokens_total\s+([0-9.eE+-]+)/m) ??
+            metricVal(/^llamacpp:n_draft_tokens_accepted_total\s+([0-9.eE+-]+)/m);
           const mtpStr = draftTotal && draftTotal > 0 && draftAcc !== null ? `${((draftAcc / draftTotal) * 100).toFixed(1)}%` : 'n/a';
           if (promptTps !== null || predTps !== null) {
             console.log(
-              `Metal Telemetry   : prompt=${promptTps !== null ? promptTps.toFixed(1) : 'n/a'} tok/s | gen=${predTps !== null ? predTps.toFixed(1) : 'n/a'} tok/s | MTP-5 accept=${mtpStr}`,
+              `Metal Telemetry   : prompt=${promptTps !== null ? promptTps.toFixed(1) : 'n/a'} tok/s | gen=${predTps !== null ? predTps.toFixed(1) : 'n/a'} tok/s | cached=${cachedTok ?? 0} tok | MTP-5 accept=${mtpStr}`,
             );
           }
         }
