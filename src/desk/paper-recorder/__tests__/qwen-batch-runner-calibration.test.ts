@@ -96,11 +96,11 @@ describe('parseCalibrationJson', () => {
     });
 
     it('returns null for non-string input', () => {
-      // @ts-expect-error — testing runtime guard
+      // @ts-expect-error — testing runtime guard against null input
       expect(parseCalibrationJson(null)).toBeNull();
-      // @ts-expect-error
+      // @ts-expect-error — testing runtime guard against undefined input
       expect(parseCalibrationJson(undefined)).toBeNull();
-      // @ts-expect-error
+      // @ts-expect-error — testing runtime guard against numeric input
       expect(parseCalibrationJson(42)).toBeNull();
     });
 
