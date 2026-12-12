@@ -28,9 +28,29 @@ function replaceOrAppendHook(arr, matchSubstr, newEntry) {
   else arr.push(newEntry);
 }
 
+function resolveStableNodeBin(rawExecPath = process.execPath) {
+  if (process.env.POTETO_NODE_BIN) return process.env.POTETO_NODE_BIN;
+  if (String(rawExecPath).includes('/Cellar/node/')) {
+    for (const candidate of ['/opt/homebrew/bin/node', '/usr/local/bin/node']) {
+      try {
+        if (fs.existsSync(candidate) && fs.realpathSync(candidate) === rawExecPath) return candidate;
+      } catch {
+        // Ignore broken symlink
+      }
+    }
+  }
+  return rawExecPath;
+}
+
+function writeAtomicJson(filePath, obj) {
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
 export function installPotetoCore({
   homeDir = os.homedir(),
-  nodeBin = process.execPath,
+  nodeBin = resolveStableNodeBin(process.execPath),
   wireClaude = true,
   wireGemini = true,
 } = {}) {
@@ -87,7 +107,7 @@ export function installPotetoCore({
       matcher: '*',
       hooks: [{ type: 'command', command: shaCmd }],
     });
-    fs.writeFileSync(claudeSettings, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+    writeAtomicJson(claudeSettings, cfg);
   }
 
   const geminiSettings = path.join(homeDir, '.gemini', 'settings.json');
@@ -102,7 +122,7 @@ export function installPotetoCore({
     replaceOrAppendHook((ghooks.AfterTool = ghooks.AfterTool || []), 'poteto-gemini-adapter.cjs', {
       hooks: [{ type: 'command', command: `"${nodeBin}" "${adapter}" after`, timeout: 5000 }],
     });
-    fs.writeFileSync(geminiSettings, `${JSON.stringify(gcfg, null, 2)}\n`, 'utf8');
+    writeAtomicJson(geminiSettings, gcfg);
   }
 
   return { ok: true, targetCoreDir, targetBinDir, filesInstalled: Object.keys(manifest.files).length };

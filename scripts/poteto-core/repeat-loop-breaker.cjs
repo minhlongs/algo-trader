@@ -52,10 +52,10 @@ function pruneOldStateFiles(stateDir, now) {
 
 function isForcePushCommand(cmd) {
   if (!/\bgit\b[\s\S]*\bpush\b/i.test(cmd)) return false;
-  if (/(?:--force\b(?!-with-lease)|(?:\s|^)-f\b)/i.test(cmd)) return true;
-  // Detect `git push <remote> +<refspec>` force-refspec syntax
+  if (/(?:--force\b(?!-with-lease)|(?:\s|^)-[a-zA-Z]*f[a-zA-Z]*\b)/i.test(cmd)) return true;
+  // Detect `git push <remote> +<refspec>` (including quoted `+refspec`)
   const afterPush = cmd.split(/\bpush\b/i).slice(1).join(' ');
-  return /(?:^|\s)\+[A-Za-z0-9_./:-]+/.test(afterPush);
+  return /(?:^|\s)['"]?\+[A-Za-z0-9_./:-]+/.test(afterPush);
 }
 
 function resetLoopState(cwd, sessionId) {

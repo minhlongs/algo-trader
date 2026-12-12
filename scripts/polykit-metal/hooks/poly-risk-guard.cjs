@@ -268,7 +268,7 @@ function unquoteShellToken(rawTarget) {
 function isAllowedPolyTmpTarget(rawTarget) {
   const cleaned = unquoteShellToken(rawTarget);
   if (!cleaned) return false;
-  const resolved = path.resolve(cleaned);
+  const resolved = resolveRealPathSafe(cleaned);
   return resolved.startsWith('/tmp/poly-') || resolved.startsWith('/private/tmp/poly-');
 }
 
