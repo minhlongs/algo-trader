@@ -14,9 +14,10 @@ import {
 import { classifyCoreWaveExit } from '../../scripts/core-auto/qwen-code.mjs';
 import { buildTrustedClaudeJson } from '../../scripts/polykit-metal/polykit-metal.mjs';
 import { readModuleTreeSafe } from '../../scripts/core-opt-metrics.mjs';
+import { computeMetalServerPlan } from '../../scripts/polykit-metal/hardware-profile.mjs';
 
 const require = createRequire(import.meta.url);
-const { formatCompactPoly } = require('../../scripts/polykit-metal/hooks/poly-metal-relay.cjs');
+const { formatCompactPoly, computeAdaptiveQuietCooldownMs } = require('../../scripts/polykit-metal/hooks/poly-metal-relay.cjs');
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const SAFETY_GUARD_PATH = path.join(REPO_ROOT, 'scripts/core-auto/hooks/core-safety-guard.cjs');
@@ -220,4 +221,25 @@ test('readModuleTreeSafe scans barrel + companion modules and poly-metal-relay f
   });
   assert.match(starved, /RecommendedNextMode=deep-tournament/);
   assert.match(starved, /scout-packet --limit 12/);
+});
+
+test('cool-fast profile trims M1 Max peak wattage/RAM and adaptive quiet cooldown preserves 0ms active response', () => {
+  const m1Max = { isAppleSilicon: true, totalRamGb: 64, pCores: 8, eCores: 2, wiredLimitMb: 50000 };
+  const cool = computeMetalServerPlan(m1Max, { modelPath: '/tmp/m.gguf', thermalProfile: 'cool-fast' });
+  assert.equal(cool.args[cool.args.indexOf('--ctx-size') + 1], '32768');
+  assert.equal(cool.args[cool.args.indexOf('--ubatch-size') + 1], '512');
+  assert.equal(cool.args[cool.args.indexOf('--threads') + 1], '4');
+  assert.equal(cool.args[cool.args.indexOf('--threads-batch') + 1], '6');
+  assert.equal(cool.args[cool.args.indexOf('--parallel') + 1], '2');
+
+  const maxP = computeMetalServerPlan(m1Max, { modelPath: '/tmp/m.gguf', thermalProfile: 'max' });
+  assert.equal(maxP.args[maxP.args.indexOf('--ctx-size') + 1], '65536');
+  assert.equal(maxP.args[maxP.args.indexOf('--ubatch-size') + 1], '2048');
+
+  // 0ms when trade entered or active stop-loss/harvest alert
+  assert.equal(computeAdaptiveQuietCooldownMs({ handoff: { tradesEnteredLastTurn: 1, lastMode: 'watch', consecutiveZeroTradeTurns: 0 } }), 0);
+  assert.equal(computeAdaptiveQuietCooldownMs({ handoff: { tradesEnteredLastTurn: 0, lastMode: 'watch', consecutiveZeroTradeTurns: 10 }, hasActiveAlerts: true }), 0);
+  // 12s on quiet watch, 25s on zeroStreak >= 5
+  assert.equal(computeAdaptiveQuietCooldownMs({ handoff: { tradesEnteredLastTurn: 0, lastMode: 'watch', consecutiveZeroTradeTurns: 2 } }), 12_000);
+  assert.equal(computeAdaptiveQuietCooldownMs({ handoff: { tradesEnteredLastTurn: 0, lastMode: 'watch', consecutiveZeroTradeTurns: 6 } }), 25_000);
 });

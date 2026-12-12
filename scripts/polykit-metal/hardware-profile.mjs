@@ -76,11 +76,13 @@ export function computeMetalServerPlan(hw, opts = {}) {
     throw new Error(`Invalid port "${opts.port}": expected integer in [1024, 65535].`);
   }
 
+  const thermalProfile = String(opts.thermalProfile || process.env.POLYKIT_THERMAL_PROFILE || 'cool-fast').toLowerCase();
+  const isMaxThermal = thermalProfile === 'max';
   const pCores = Math.max(4, Number(hw?.pCores) || 8);
   const ramGb = Number(hw?.totalRamGb) || 0;
   const wiredLimitMb = Number(hw?.wiredLimitMb) || 0;
-  const threads = Math.max(4, Math.min(12, pCores - 2));
-  const threadsBatch = Math.max(6, Math.min(16, pCores));
+  const threads = isMaxThermal ? Math.max(4, Math.min(12, pCores - 2)) : Math.max(4, Math.min(4, pCores - 2));
+  const threadsBatch = isMaxThermal ? Math.max(6, Math.min(16, pCores)) : Math.max(4, Math.min(6, pCores));
 
   if (!hw?.isAppleSilicon) {
     return {
@@ -109,11 +111,11 @@ export function computeMetalServerPlan(hw, opts = {}) {
   const isFullResident = ramGb >= 60 || (ramGb >= 48 && wiredLimitMb >= 43008);
   const tier = isFullResident ? 'max-resident-64gb+' : 'pro-max-mmap-36-48gb';
   const loadMode = isFullResident ? 'none' : 'mmap';
-  const ctxSize = isFullResident ? 65536 : 32768;
+  const ctxSize = isFullResident && isMaxThermal ? 65536 : 32768;
   // 2 unified slots prevent Claude Code's small background title/topic call from evicting Slot 0's sticky KV cache
   const parallel = 2;
   const batchSize = isFullResident ? 2048 : 1024;
-  const ubatchSize = isFullResident ? 2048 : 1024;
+  const ubatchSize = isMaxThermal ? (isFullResident ? 2048 : 1024) : 512;
   const kvType = isFullResident ? 'q8_0' : 'q4_0';
 
   const args = [
