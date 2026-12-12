@@ -48,6 +48,11 @@ import {
 import { fetchLiveMultiAssetFeed } from '../multi-asset/multi-asset-live-feed';
 import { recordMultiAssetShadowSignals } from '../multi-asset/multi-asset-shadow-ledger';
 import {
+  evaluateShadowLedgerOos,
+  formatMultiAssetOosScorecard,
+  readShadowLedgerEntries,
+} from '../multi-asset/multi-asset-shadow-evaluator';
+import {
   closeTradeEarlyLive,
   evaluateStrategyTournament,
   evolveStrategyArm,
@@ -1091,6 +1096,27 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           : '';
         process.stdout.write(`${formatCompactMultiAssetPacket(res)}${shadowNote}\n`);
       }
+    });
+
+  ledgerCmd
+    .command('multi-asset-scorecard')
+    .description('Evaluate isolated Multi-Asset Shadow Ledger OOS PnL, 1.5x stress, and >=30-sample pre-live gates (100% Paper)')
+    .option('--live', 'Fetch live public ETH/BTC ratio for Sleeve C mark-to-market settlement')
+    .option('--json', 'Output structured JSON scorecard')
+    .action(async (opts: { live?: boolean; json?: boolean }) => {
+      const dbPath = getPaperDbPath();
+      const ledgerPath = path.join(path.dirname(dbPath), 'multi-asset-shadow-ledger.jsonl');
+      const entries = readShadowLedgerEntries(ledgerPath);
+      let currentPairRatio: number | null = null;
+      if (opts.live) {
+        const feed = await fetchLiveMultiAssetFeed();
+        const lastBar = feed.pairSeries[feed.pairSeries.length - 1];
+        if (lastBar && Number.isFinite(lastBar.priceY) && Number.isFinite(lastBar.priceX) && lastBar.priceX > 0) {
+          currentPairRatio = Number((lastBar.priceY / lastBar.priceX).toFixed(8));
+        }
+      }
+      const report = evaluateShadowLedgerOos(entries, { currentPairRatio });
+      process.stdout.write(`${opts.json ? JSON.stringify(report, null, 2) : formatMultiAssetOosScorecard(report)}\n`);
     });
 
   // ── paper-ledger tournament-tick (MTM/CLV + Bandit fast pruning) ────────────

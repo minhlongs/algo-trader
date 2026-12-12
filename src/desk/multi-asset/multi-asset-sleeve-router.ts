@@ -44,6 +44,7 @@ export interface MultiAssetScanResult {
   readonly allocation: MultiAssetAllocationPlan;
   readonly fundingBasis: FundingBasisVerdict | null;
   readonly statArbPair: KalmanPairVerdict;
+  readonly latestPairRatio?: number;
   readonly makerQuote: AvellanedaQuoteVerdict | null;
   readonly actionableCount: number;
 }
@@ -72,6 +73,12 @@ export async function runMultiAssetSleeveScan(input: MultiAssetScanInput): Promi
   if (fundingBasis?.status === 'EXECUTE' && fundingBudget?.mode === 'ACTIVE') actionableCount += 1;
   if (statArbPair.signal !== 'NEUTRAL' && pairBudget?.mode === 'ACTIVE') actionableCount += 1;
 
+  const lastBar = input.pairSeries[input.pairSeries.length - 1];
+  const latestPairRatio =
+    lastBar && Number.isFinite(lastBar.priceY) && Number.isFinite(lastBar.priceX) && lastBar.priceX > 0
+      ? Number((lastBar.priceY / lastBar.priceX).toFixed(8))
+      : undefined;
+
   return {
     timestampIso: new Date().toISOString(),
     liveTradingEnabled: false,
@@ -80,6 +87,7 @@ export async function runMultiAssetSleeveScan(input: MultiAssetScanInput): Promi
     allocation,
     fundingBasis,
     statArbPair,
+    latestPairRatio,
     makerQuote,
     actionableCount,
   };
