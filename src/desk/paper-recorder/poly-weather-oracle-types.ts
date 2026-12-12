@@ -81,6 +81,8 @@ export interface WeatherOracleSignal {
   readonly modelCount: number;
   readonly liquidityUsd: number;
   readonly volume24hr: number;
+  readonly yesTokenId?: string;
+  readonly noTokenId?: string;
 }
 
 export interface WeatherOracleScanReport {

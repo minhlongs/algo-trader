@@ -27,6 +27,8 @@ import {
   validateThesisSideConsistency,
 } from './poly-realtime-streamer-risk-guards';
 import { armMinEdgeFloor, computeActiveSizingUsd } from './poly-realtime-streamer-sizing';
+import { computeWarPosture } from './poly-binh-phap-engine';
+import type { WarPostureState } from './poly-binh-phap-types';
 import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
 import type {
   EntryCandidate,
@@ -76,6 +78,7 @@ export async function attemptLiveOrderbookEntry(
 
   const theme = inferMarketTheme(candidate.question, candidate.description);
 
+  let warPosture: WarPostureState | null = null;
   if (mode === 'active') {
     if (store.hasOpenTradeForMarket(candidate.conditionId)) {
       return { entered: false, reason: 'duplicate open active market' };
@@ -98,8 +101,21 @@ export async function attemptLiveOrderbookEntry(
     if (store.countOpenForTheme(theme) >= maxPerTheme) {
       return { entered: false, reason: `theme cap ${maxPerTheme}/2 reached (${theme})` };
     }
-    if (store.getDailyRealizedPnl(now) <= -Math.abs(maxDailyLoss)) {
+    const dailyRealizedPnl = store.getDailyRealizedPnl(now);
+    if (dailyRealizedPnl <= -Math.abs(maxDailyLoss)) {
       return { entered: false, reason: 'daily drawdown halt active' };
+    }
+    const openActiveRows = store.list({ status: 'open', mode: 'active', limit: 100 });
+    const openMtmPnl = openActiveRows.reduce((acc, r) => acc + (r.mtm_pnl ?? 0), 0);
+    const brierScore = store.scorecard(now).brierScore;
+    warPosture = computeWarPosture({
+      dailyRealizedPnl,
+      openMtmPnl,
+      maxDailyDrawdownUsd: maxDailyLoss,
+      brierScore,
+    });
+    if (warPosture.mode === 'AN_BINH' || warPosture.maxStakeUsd <= 0) {
+      return { entered: false, reason: `WarPosture ${warPosture.mode} halt active` };
     }
   } else {
     if (store.hasOpenTradeForStrategy(candidate.conditionId, armName, 'shadow')) {
@@ -157,6 +173,12 @@ export async function attemptLiveOrderbookEntry(
   const requiredEdge = Math.max(
     armMinEdgeFloor(armName, baseMinEdge),
     hasSubjective ? 0.09 : baseMinEdge,
+    warPosture ? warPosture.minNetEdge : baseMinEdge,
+  );
+  const effectiveMaxTradeUsd = Math.min(
+    maxTradeUsd,
+    warPosture ? warPosture.maxStakeUsd : maxTradeUsd,
+    armName === 'calibration-hold' ? 15 : maxTradeUsd,
   );
 
   // PM-03 guard: short-horizon (<24h) barrier entries carry fat-tail jump risk that the
@@ -183,7 +205,7 @@ export async function attemptLiveOrderbookEntry(
       bankrollUsd: bankroll,
       banditMult,
       minTradeUsd,
-      maxTradeUsd,
+      maxTradeUsd: effectiveMaxTradeUsd,
       shGuard,
     });
     if (sized === null) return { entered: false, reason: 'non-positive Kelly' };
@@ -216,6 +238,13 @@ export async function attemptLiveOrderbookEntry(
   }
   if (finalVwap.effectiveCostWithFee <= 0.01 || finalVwap.effectiveCostWithFee >= 0.96) {
     return { entered: false, reason: `effPrice ${finalVwap.effectiveCostWithFee} out of range` };
+  }
+  // Gen-5 deterministic directive: barrier-vol-quant YES entries require entryPrice >= 0.30
+  if (armName === 'barrier-vol-quant' && side === 'YES' && finalVwap.effectiveCostWithFee < 0.3) {
+    return {
+      entered: false,
+      reason: `barrier-vol-quant YES effPrice ${finalVwap.effectiveCostWithFee.toFixed(3)} < 0.30 floor`,
+    };
   }
 
   const netEdge = pWin - finalVwap.effectiveCostWithFee;

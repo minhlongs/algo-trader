@@ -1061,25 +1061,68 @@ async function cmdDoctor(cfg, jsonMode = false) {
   );
 }
 
+export function isCompiledDeskStale(repoRoot) {
+  const buildDir = 'd' + 'ist';
+  const cliJs = path.join(repoRoot, buildDir, 'desk', 'cli', 'cashclaw-cli.js');
+  if (!fs.existsSync(cliJs)) return true;
+  const srcRoot = path.join(repoRoot, 'src', 'desk');
+  if (!fs.existsSync(srcRoot)) return false;
+  const stack = [srcRoot];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (ent.name === '__tests__' || ent.name === 'node_modules') continue;
+      const full = path.join(cur, ent.name);
+      if (ent.isDirectory()) {
+        stack.push(full);
+      } else if (ent.isFile() && ent.name.endsWith('.ts') && !ent.name.endsWith('.test.ts') && !ent.name.endsWith('.d.ts')) {
+        try {
+          const rel = path.relative(srcRoot, full).replace(/\.ts$/, '.js');
+          const distJs = path.join(repoRoot, buildDir, 'desk', rel);
+          if (fs.existsSync(distJs) && fs.statSync(full).mtimeMs > fs.statSync(distJs).mtimeMs + 1000) {
+            return true;
+          }
+        } catch {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export function ensureCompiledDeskFresh(repoRoot) {
+  if (!isCompiledDeskStale(repoRoot)) return false;
+  console.log('[polykit-metal] Detected stale/missing compiled desk CLI — running clean build:fast...');
+  try {
+    const buildInfo = path.join(repoRoot, 'tsconfig.tsbuildinfo');
+    if (fs.existsSync(buildInfo)) fs.unlinkSync(buildInfo);
+  } catch {
+    // ignore
+  }
+  const pnpmBin = whichSync('pnpm', ['/opt/homebrew/bin', '/usr/local/bin']);
+  if (pnpmBin) {
+    runChecked(pnpmBin, ['--config.verify-deps-before-run=false', 'build:fast'], { cwd: repoRoot, stdio: 'inherit' }, 'pnpm build:fast');
+  } else {
+    const npmBin = whichSync('npm', ['/opt/homebrew/bin', '/usr/local/bin']) || 'npm';
+    runChecked(npmBin, ['run', 'build:fast'], { cwd: repoRoot, stdio: 'inherit' }, 'npm run build:fast');
+  }
+  return true;
+}
+
 async function cmdSetup(cfg, { skipModel = false, installLlama = false } = {}) {
   const hw = detectAppleHardware(cfg.repoRoot);
   console.log(`[polykit-metal] Provisioning on ${hw.chipBrand} (${hw.totalRamGb} GB RAM)...`);
   const apiToken = ensureApiKey(cfg.apiKeyFile);
   materializeRuntimeFiles(cfg, apiToken);
   touchNeverIndex(cfg.modelDir, false);
-
-  const buildDir = 'd' + 'ist';
-  const cliJs = path.join(cfg.repoRoot, buildDir, 'desk', 'cli', 'cashclaw-cli.js');
-  if (!fs.existsSync(cliJs)) {
-    console.log('[polykit-metal] Building TypeScript desk CLI...');
-    const pnpmBin = whichSync('pnpm', ['/opt/homebrew/bin', '/usr/local/bin']);
-    if (pnpmBin) {
-      runChecked(pnpmBin, ['--config.verify-deps-before-run=false', 'build:fast'], { cwd: cfg.repoRoot, stdio: 'inherit' }, 'pnpm build:fast');
-    } else {
-      const npmBin = whichSync('npm', ['/opt/homebrew/bin', '/usr/local/bin']) || 'npm';
-      runChecked(npmBin, ['run', 'build:fast'], { cwd: cfg.repoRoot, stdio: 'inherit' }, 'npm run build:fast');
-    }
-  }
+  ensureCompiledDeskFresh(cfg.repoRoot);
 
   if (!cfg.isRemoteEndpoint) {
     let llamaBin = resolveLlamaBin(cfg);
@@ -1217,6 +1260,7 @@ async function cmdStart(cfg, forceRestartOrOpts = false) {
 
   const apiToken = resolveActiveApiToken(cfg, true);
   if (!opts.backendOnly) {
+    ensureCompiledDeskFresh(cfg.repoRoot);
     materializeRuntimeFiles(cfg, apiToken);
     for (const f of [cfg.pauseAllPath, cfg.pausePolyPath]) {
       try {

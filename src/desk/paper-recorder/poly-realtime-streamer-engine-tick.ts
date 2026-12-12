@@ -42,7 +42,8 @@ export class StreamerTick extends StreamerExecution {
 
       const maxProfit = shares - trade.size_usd;
       const capturedRatio = maxProfit > 0 ? mtmPnl / maxProfit : 0;
-      if (liqPrice >= 0.95 || (capturedRatio >= 0.78 && mtmPnl >= 7.5)) {
+      const isCalibrationHold = String(trade.strategy || '').trim().toLowerCase() === 'calibration-hold';
+      if (!isCalibrationHold && (liqPrice >= 0.95 || (capturedRatio >= 0.78 && mtmPnl >= 7.5))) {
         this.trackAsync(
           this.executeVerifiedEarlyExit(trade, tm, liqPrice >= 0.95 ? 'auto-tp-95c' : 'ws-take-profit', now),
         );
@@ -115,7 +116,7 @@ export class StreamerTick extends StreamerExecution {
     }
 
     // 2. Bot 1: Qwen Fair-Value WS Sniper (<500ms react when WS ask crosses fair prob)
-    const fv = this.fairValues.get(tm.conditionId);
+    const fv = this.fairValues.get(tm.conditionId.trim().toLowerCase());
     if (fv && fv.expires_at > now && fv.confidence >= this.minConfidence) {
       const yGap = tm.yesBestAsk !== null ? fv.fair_prob_yes - tm.yesBestAsk : -1;
       const nGap = tm.noBestAsk !== null ? 1 - fv.fair_prob_yes - tm.noBestAsk : -1;

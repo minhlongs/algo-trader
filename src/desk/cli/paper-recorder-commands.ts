@@ -2019,11 +2019,17 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           crossVenueRows.filter((r) => r.signal !== null).map((r) => r.conditionId.trim().toLowerCase()),
         );
         if (weather) {
+          const weatherNowMs = Date.now();
           for (const sig of weather.signals) {
+            const entryPrice = sig.recommendedSide === 'YES' ? sig.marketYesPrice : 1 - sig.marketYesPrice;
+            const netEdge = Math.max(0, sig.edgeBps / 10_000);
+            const targetEndMs = Date.parse(`${sig.targetDateIso}T23:59:59Z`);
+            const rawHours = Number.isFinite(targetEndMs) ? (targetEndMs - weatherNowMs) / 3_600_000 : 24;
+            const hoursToExpiry = Math.max(2, Math.min(72, Math.round(rawHours)));
             shadowCandidates.push({
               conditionId: sig.conditionId,
               side: sig.recommendedSide,
-              entryPrice: sig.recommendedSide === 'YES' ? sig.marketYesPrice : 1 - sig.marketYesPrice,
+              entryPrice,
               probYes: sig.modelProbYes,
               edgeBps: sig.edgeBps,
               strategyArm: 'catalyst-news-lag',
@@ -2031,6 +2037,31 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               thesis: `METAR ${sig.city}/${sig.icao} ${sig.targetDateIso} ${sig.bucketLabel} [${sig.edgeKind}] edge=${sig.edgeBps}bps`,
               isWeatherOracle: true,
             });
+            calibrationCandidates.push({
+              conditionId: sig.conditionId,
+              question: sig.question,
+              theme: 'weather',
+              side: sig.recommendedSide,
+              entryPrice,
+              estProbYes: sig.modelProbYes,
+              netEdge,
+              hoursToExpiry,
+              umaRiskLevel: 'LOW',
+            });
+            if (sig.yesTokenId && sig.noTokenId) {
+              autoSeedCandidates.push({
+                conditionId: sig.conditionId,
+                question: sig.question,
+                theme: 'weather',
+                yesTokenId: sig.yesTokenId,
+                noTokenId: sig.noTokenId,
+                polyYesMid: sig.marketYesPrice,
+                umaRiskLevel: 'LOW',
+                hoursToExpiry,
+                weatherModelProbYes: sig.modelProbYes,
+                weatherLabel: `${sig.city}/${sig.icao} ${sig.bucketLabel}`,
+              });
+            }
           }
         }
         if (inspected.length === 0) {
@@ -2119,17 +2150,22 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
                   }
                 : null,
             });
-            calibrationCandidates.push({
-              conditionId: inspect.conditionId,
-              question: inspect.question,
-              theme: item.theme || inspect.theme || 'general',
-              side: prefSide,
-              entryPrice: effCost,
-              estProbYes: prefSide === 'YES' ? estPWin : 1 - estPWin,
-              netEdge: Math.max(0, estPWin - effCost),
-              hoursToExpiry: inspect.hoursToExpiry,
-              umaRiskLevel: inspect.uma.riskLevel,
-            });
+            // P0 guard: ONLY feed calibrationCandidates when a real quantitative model edge exists
+            // (never feed synthetic fallbackEdge +6% into calibration-hold or WS Sniper auto-seeding).
+            if (item.estimatedEdge !== undefined && Number.isFinite(item.estimatedEdge) && item.estimatedEdge > 0) {
+              const realEstPWin = Math.min(0.97, effCost + item.estimatedEdge);
+              calibrationCandidates.push({
+                conditionId: inspect.conditionId,
+                question: inspect.question,
+                theme: item.theme || inspect.theme || 'general',
+                side: prefSide,
+                entryPrice: effCost,
+                estProbYes: prefSide === 'YES' ? realEstPWin : 1 - realEstPWin,
+                netEdge: Math.max(0, realEstPWin - effCost),
+                hoursToExpiry: inspect.hoursToExpiry,
+                umaRiskLevel: inspect.uma.riskLevel,
+              });
+            }
             autoSeedCandidates.push({
               conditionId: inspect.conditionId,
               question: inspect.question,

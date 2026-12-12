@@ -129,7 +129,7 @@ export class StreamerBrain extends StreamerWs {
       expires_at: now + this.fairTtlMs,
     };
     this.store.upsertFairValue(fvRow);
-    this.fairValues.set(tm.conditionId, fvRow);
+    this.fairValues.set(tm.conditionId.trim().toLowerCase(), fvRow);
 
     logger.info(
       `[QWEN:CAL] pYes=${verdict.probability.toFixed(3)} conf=${verdict.confidence.toFixed(2)} arm=${verdict.strategyArm} mktMid=${midNow.toFixed(3)} (${task.reason}) | ${tm.question.slice(0, 58)}`,

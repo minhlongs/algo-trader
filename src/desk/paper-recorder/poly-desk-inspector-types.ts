@@ -155,9 +155,11 @@ export function scanUmaResolutionTraps(
       detail: 'Explicit timezone cutoff present — verify ET vs UTC boundary before deadline.',
     });
   }
+  let hoursUntilEnd: number | null = null;
   if (endDateIso) {
     const endMs = Date.parse(endDateIso);
     if (Number.isFinite(endMs) && endMs - nowMs > 0 && endMs - nowMs <= 24 * 3_600_000) {
+      hoursUntilEnd = (endMs - nowMs) / 3_600_000;
       flags.push({
         code: 'IMMINENT_EXPIRY_24H',
         detail: 'Expires within <24h — verify exact event schedule and oracle reporting lag.',
@@ -183,10 +185,19 @@ export function scanUmaResolutionTraps(
     });
   }
 
-  const highCodes = new Set(['SUBJECTIVE_WORDING', 'SPARSE_RULES', 'IMMINENT_EXPIRY_24H']);
-  const hasHigh = flags.some((f) => highCodes.has(f.code));
+  // Objective oracle rules:
+  // - SUBJECTIVE_WORDING / SPARSE_RULES / ultra-imminent (<2h) expiry remain HIGH.
+  // - IMMINENT_EXPIRY_24H with >=2h left on an objective oracle is MEDIUM (not TUYET_DIA).
+  // - TIMEZONE_CUTOFF alone (standard ET/UTC phrasing) stays LOW while preserved in flags.
+  const hasSubjectiveOrSparse = flags.some((f) => f.code === 'SUBJECTIVE_WORDING' || f.code === 'SPARSE_RULES');
+  const hasUltraImminent = hoursUntilEnd !== null && hoursUntilEnd < 2;
+  const nonBenignFlags = flags.filter((f) => f.code !== 'TIMEZONE_CUTOFF');
   const riskLevel: UmaResolutionScan['riskLevel'] =
-    hasHigh || flags.length >= 3 ? 'HIGH' : flags.length >= 1 ? 'MEDIUM' : 'LOW';
+    hasSubjectiveOrSparse || hasUltraImminent || nonBenignFlags.length >= 3
+      ? 'HIGH'
+      : nonBenignFlags.length >= 1
+        ? 'MEDIUM'
+        : 'LOW';
 
   return {
     riskLevel,

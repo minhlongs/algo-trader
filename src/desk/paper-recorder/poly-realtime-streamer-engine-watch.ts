@@ -243,7 +243,7 @@ export class StreamerWatch extends StreamerMaintenance {
           inspectMarket(tm.conditionId, { sizeUsd: 35, now: finishNow }),
           enableNews ? fetchNews(gm, finishNow) : Promise.resolve([] as NewsHeadline[]),
         ]);
-        const fv = this.fairValues.get(tm.conditionId);
+        const fv = this.fairValues.get(tm.conditionId.trim().toLowerCase());
         const reasonTag = shockedConditions.has(tm.conditionId)
           ? 'ws-shock'
           : !fv

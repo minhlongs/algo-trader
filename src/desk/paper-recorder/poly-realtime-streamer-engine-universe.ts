@@ -47,7 +47,7 @@ export class StreamerUniverse extends StreamerCore {
   protected loadCachesFromStore(now = Date.now()): void {
     this.fairValues.clear();
     for (const fv of this.store.listFairValues({ activeOnly: true, nowMs: now, limit: 250 })) {
-      this.fairValues.set(fv.condition_id, fv);
+      this.fairValues.set(fv.condition_id.trim().toLowerCase(), fv);
     }
     this.syncOpenTradesCache();
   }
@@ -179,7 +179,7 @@ export class StreamerUniverse extends StreamerCore {
     // Enqueue uncalibrated or expired liquid markets at P3 so Qwen 4 constantly refreshes watchbook
     for (const tm of this.marketsByCondition.values()) {
       if (tm.barrierSpec || tm.volume24hr < 10_000) continue;
-      const fv = this.fairValues.get(tm.conditionId);
+      const fv = this.fairValues.get(tm.conditionId.trim().toLowerCase());
       if (!fv || fv.expires_at <= now + 3 * 60_000) {
         this.enqueueBrainTask({ conditionId: tm.conditionId, priority: 3, reason: 'initial-or-ttl-refresh', queuedAt: now });
       }

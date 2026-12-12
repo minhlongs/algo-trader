@@ -144,6 +144,26 @@ export async function runWeatherMetarAlphaScan(
         continue;
       }
 
+      let yesTokenId: string | undefined;
+      let noTokenId: string | undefined;
+      const rawTokens = (m as { clobTokenIds?: unknown }).clobTokenIds;
+      let parsedTokens: unknown = rawTokens;
+      if (typeof rawTokens === 'string') {
+        try {
+          parsedTokens = JSON.parse(rawTokens);
+        } catch {
+          parsedTokens = null;
+        }
+      }
+      if (Array.isArray(parsedTokens) && parsedTokens.length === 2) {
+        const yTok = String(parsedTokens[0] ?? '').trim();
+        const nTok = String(parsedTokens[1] ?? '').trim();
+        if (yTok && nTok) {
+          yesTokenId = yTok;
+          noTokenId = nTok;
+        }
+      }
+
       signals.push({
         conditionId: m.conditionId,
         eventSlug: meta.slug,
@@ -164,6 +184,8 @@ export async function runWeatherMetarAlphaScan(
         modelCount: forecast.modelValues.length,
         liquidityUsd: Math.round(liquidityUsd),
         volume24hr: Math.round(parseStrictFiniteNumber(m.volume24hr) ?? 0),
+        yesTokenId,
+        noTokenId,
       });
     }
   }

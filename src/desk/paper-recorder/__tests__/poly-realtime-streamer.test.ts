@@ -758,8 +758,28 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(candidateHoursLeft('not-a-date', t0)).toBeNull();
     expect(candidateHoursLeft(endDateIso, t0)).toBeCloseTo(hoursLeft, 1);
 
-    // Mock CLOB: deep YES book at 0.24 (the 2l96a entry price) so full Kelly would
-    // normally size ~$41 — the guard must cap it at $20.
+    // Gen-5 deterministic guard: cheap-tail 0.24 YES ask is blocked by < 0.30 floor
+    const cheapYesBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<string, { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }>();
+      for (const id of ids) {
+        m.set(id, id === 'tok-eth-y'
+          ? { bids: [{ price: '0.23', size: '20000' }], asks: [{ price: '0.24', size: '20000' }] }
+          : { bids: [{ price: '0.75', size: '20000' }], asks: [{ price: '0.76', size: '20000' }] });
+      }
+      return m;
+    };
+    const cheapBlocked = await attemptLiveOrderbookEntry(
+      store,
+      { ...barrierCandidate, pYes: 0.40 },
+      { now: t0, batchBooksFetcher: cheapYesBooks, minConfidence: 0.6 },
+    );
+    expect(cheapBlocked.entered).toBe(false);
+    if (!cheapBlocked.entered) {
+      expect(cheapBlocked.reason).toMatch(/< 0\.30 floor/);
+    }
+
+    // Mock CLOB: deep YES book at 0.34 (>= 0.30 floor) so full Kelly would
+    // normally size >$20 — the PM-03 short-horizon guard must cap it at $20.
     const mockBooks: BatchBooksFetcher = async (ids) => {
       const m = new Map<
         string,
@@ -768,24 +788,23 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       for (const id of ids) {
         if (id === 'tok-eth-y') {
           m.set(id, {
-            bids: [{ price: '0.23', size: '20000' }],
-            asks: [{ price: '0.24', size: '20000' }],
+            bids: [{ price: '0.33', size: '20000' }],
+            asks: [{ price: '0.34', size: '20000' }],
           });
         } else {
           m.set(id, {
-            bids: [{ price: '0.75', size: '20000' }],
-            asks: [{ price: '0.76', size: '20000' }],
+            bids: [{ price: '0.65', size: '20000' }],
+            asks: [{ price: '0.66', size: '20000' }],
           });
         }
       }
       return m;
     };
 
-    // Base ledger candidate (pYes=0.30 vs effPrice~0.2426): raw netEdge ~5.7% already
-    // misses the 6% barrier floor, so it is rejected even before the haircut gate.
+    // Base candidate (pYes=0.39 vs effPrice~0.344): raw netEdge ~4.6% misses the 6% barrier floor
     const baseOutcome = await attemptLiveOrderbookEntry(
       store,
-      barrierCandidate,
+      { ...barrierCandidate, pYes: 0.39 },
       { now: t0, batchBooksFetcher: mockBooks, minConfidence: 0.6 },
     );
     expect(baseOutcome.entered).toBe(false);
@@ -793,9 +812,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       expect(baseOutcome.reason).toMatch(/netEdge/);
     }
 
-    // pYes=0.34 vs effPrice~0.2426 -> raw netEdge ~9.7% clears the 6% barrier floor, but
-    // the 50% haircut drops residual edge to ~4.9% < 6% -> entry REJECTED as jump-risk.
-    const hairCutCandidate = { ...barrierCandidate, pYes: 0.34 };
+    // pYes=0.44 vs effPrice~0.344 -> raw netEdge ~9.6% clears 6% floor, but 50% haircut drops to ~4.8% < 6%
+    const hairCutCandidate = { ...barrierCandidate, pYes: 0.44 };
     const hairCutOutcome = await attemptLiveOrderbookEntry(
       store,
       hairCutCandidate,
@@ -807,9 +825,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     }
     expect(store.list({ status: 'open' })).toHaveLength(0);
 
-    // When residual edge still clears the floor (pYes=0.40 -> raw netEdge ~15.7%, haircut
-    // ~7.9% >= 6%), the entry proceeds but the stake is hard-capped at $20, never $41.
-    const cappedCandidate = { ...barrierCandidate, pYes: 0.4 };
+    // pYes=0.52 -> raw netEdge ~17.6%, haircut ~8.8% >= 6% -> proceeds, hard-capped at $20
+    const cappedCandidate = { ...barrierCandidate, pYes: 0.52 };
     const cappedOutcome = await attemptLiveOrderbookEntry(
       store,
       cappedCandidate,
@@ -820,7 +837,7 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       // Unguarded Kelly would size ~$52 (clamped $50); haircut target ~$26 clamps to
       // exactly the $20 short-horizon cap, and the replayed entry price is ~0.2426.
       expect(cappedOutcome.sizeUsd).toBe(SHORT_HORIZON_BARRIER_MAX_USD);
-      expect(cappedOutcome.effPrice).toBeCloseTo(0.2426, 2);
+      expect(cappedOutcome.effPrice).toBeCloseTo(0.3428, 2);
     }
   });
 

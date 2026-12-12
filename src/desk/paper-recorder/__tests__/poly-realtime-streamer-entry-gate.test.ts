@@ -224,14 +224,50 @@ describe('poly-realtime-streamer-entry-gate (integration regression)', () => {
     expect(res.entered).toBe(true);
     if (!res.entered) return;
     // fullKelly = (0.62 - ~0.50*(1+fee)) / (1 - ~0.50*(1+fee)) ~ 0.22
-    // rawTarget = 1000 * 0.25 * 1.0 * 0.22 ~ 55 -> clamped to maxTradeUsd 50
-    expect(res.sizeUsd).toBe(50);
+    // rawTarget = 1000 * 0.25 * 1.0 * 0.22 ~ 55 -> clamped to WarPosture CHINH_CHIEN cap ($40)
+    expect(res.sizeUsd).toBe(40);
     expect(res.mode).toBe('active');
     expect(res.side).toBe('YES');
     const rows = store.list({ status: 'open', mode: 'active' });
     expect(rows).toHaveLength(1);
-    expect(rows[0].size_usd).toBe(50);
+    expect(rows[0].size_usd).toBe(40);
     expect(rows[0].strategy).toBe('overreaction-fade');
+  });
+
+  it('enforces WarPosture PHONG_NGU ($15 cap), calibration-hold ($15 cap), and barrier-vol-quant YES >= 0.30 floor', async () => {
+    // 1. barrier-vol-quant YES < 0.30 is deterministically rejected
+    const cheapYesBook: BatchBooksFetcher = async () =>
+      new Map([
+        ['tok-y', { bids: [{ price: '0.21', size: '5000' }], asks: [{ price: '0.22', size: '5000' }] }],
+        ['tok-n', { bids: [{ price: '0.77', size: '5000' }], asks: [{ price: '0.78', size: '5000' }] }],
+      ]);
+    const cheapYes = await attemptLiveOrderbookEntry(
+      store,
+      candidate({ pYes: 0.38, strategyArm: 'barrier-vol-quant', yesTokenId: 'tok-y', noTokenId: 'tok-n' }),
+      { now: t0, batchBooksFetcher: cheapYesBook, minConfidence: 0.6 },
+    );
+    expect(cheapYes.entered).toBe(false);
+    if (!cheapYes.entered) expect(cheapYes.reason).toContain('< 0.30 floor');
+
+    // 2. calibration-hold active entry is capped at $15
+    const calibRes = await attemptLiveOrderbookEntry(
+      store,
+      candidate({ conditionId: '0xcalib-cap', pYes: 0.64, strategyArm: 'calibration-hold', question: 'NYC temp > 45F?' }),
+      { now: t0, batchBooksFetcher: deepBooks(), minConfidence: 0.6 },
+    );
+    expect(calibRes.entered).toBe(true);
+    if (calibRes.entered) expect(calibRes.sizeUsd).toBeLessThanOrEqual(15);
+
+    // 3. PHONG_NGU posture (dailyRealizedPnl <= -25) caps stake at $15
+    store.record({ id: 'loss-day', marketId: '0xloss', side: 'YES', sizeUsd: 30, entryPrice: 0.5, strategy: 'overreaction-fade', source: 't', confidence: 0.7, estProb: 0.6, thesis: 'Daily loss test', theme: 'other', mode: 'active', createdAt: t0 - 1000 });
+    store.closeEarly('loss-day', { exitPrice: 0.05, pnl: -28, reason: 'SL', closedAt: t0 - 500 });
+    const phongNgu = await attemptLiveOrderbookEntry(
+      store,
+      candidate({ conditionId: '0xphong', pYes: 0.65, strategyArm: 'overreaction-fade', question: 'Fed rate cut?' }),
+      { now: t0, batchBooksFetcher: deepBooks(), minConfidence: 0.6 },
+    );
+    expect(phongNgu.entered).toBe(true);
+    if (phongNgu.entered) expect(phongNgu.sizeUsd).toBeLessThanOrEqual(15);
   });
 
   it('short-horizon barrier entry hard-caps stake at SHORT_HORIZON_BARRIER_MAX_USD', async () => {

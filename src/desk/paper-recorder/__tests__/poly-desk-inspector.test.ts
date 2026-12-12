@@ -63,8 +63,27 @@ describe('poly-desk-inspector', () => {
     expect(codes).toContain('INTRADAY_CANDLE_TOUCH');
     expect(codes).toContain('TIMEZONE_CUTOFF');
     expect(codes).toContain('IMMINENT_EXPIRY_24H');
-    expect(scan.riskLevel).toBe('HIGH');
+    // Objective oracle with >=2h left (17h) is MEDIUM (not TUYET_DIA HIGH)
+    expect(scan.riskLevel).toBe('MEDIUM');
     expect(scan.theme).toBe('btc');
+
+    // Ultra-imminent (<2h) remains HIGH; TIMEZONE_CUTOFF alone on objective oracle stays LOW
+    const ultraImminent = scanUmaResolutionTraps(
+      'Will Bitcoin dip to $40,000?',
+      'Resolves Yes based on official Binance close price before 11:59 PM ET cutoff.',
+      '2026-12-11T04:00:00Z',
+      now,
+    );
+    expect(ultraImminent.riskLevel).toBe('HIGH');
+
+    const tzOnly = scanUmaResolutionTraps(
+      'NYC highest temperature above 45F?',
+      'Resolves Yes if official KLGA METAR daily max exceeds 45F before 11:59 PM ET.',
+      '2026-12-13T20:00:00Z',
+      now,
+    );
+    expect(tzOnly.flags.map((f) => f.code)).toContain('TIMEZONE_CUTOFF');
+    expect(tzOnly.riskLevel).toBe('LOW');
   });
 
   it('inspects market end-to-end with injected CLOB/Gamma fetchers and strips RSS XML cleanly', async () => {

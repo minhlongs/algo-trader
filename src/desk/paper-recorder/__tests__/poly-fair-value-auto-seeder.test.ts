@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createRequire } from 'node:module';
 import { SqlitePaperStore } from '../sqlite-paper-store';
 import { computeWarPosture } from '../poly-binh-phap-engine';
 import { autoSeedFairValues, formatAutoSeedLine } from '../poly-fair-value-auto-seeder';
@@ -80,6 +81,8 @@ describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
           { conditionId: '0xuma', question: 'Medium UMA?', theme: 'politics', yesTokenId: 'ty-u', noTokenId: 'tn-u', polyYesMid: 0.48, umaRiskLevel: 'MEDIUM', hoursToExpiry: 48, kalshiYesMid: 0.56, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXUMA', kalshiEquivalencePassed: true },
           // SkippedFresh: lowercase lookup against mixed-case 20m-old unexpired manual Qwen FV
           { conditionId: '0xmanualmixed', question: 'Manual Qwen market?', theme: 'fed-cuts', yesTokenId: 'ty-man', noTokenId: 'tn-man', polyYesMid: 0.50, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.58, kalshiObservedAtMs: now - 60_000, kalshiTicker: 'KXMAN', kalshiEquivalencePassed: true },
+          // Tier 1.5: Objective METAR weather oracle
+          { conditionId: '0xmetar', question: 'KLGA max > 55F?', theme: 'weather', yesTokenId: 'ty-m', noTokenId: 'tn-m', polyYesMid: 0.45, umaRiskLevel: 'LOW', hoursToExpiry: 18, weatherModelProbYes: 0.56, weatherLabel: 'NYC/KLGA >55F' },
           // Tier 2: Calibration-Hold
           { conditionId: '0xcalib', question: 'NYC temp > 40F?', theme: 'weather', yesTokenId: 'ty-c', noTokenId: 'tn-c', polyYesMid: 0.50, umaRiskLevel: 'LOW', hoursToExpiry: 24 },
           // Tier 3: NegRisk Pair
@@ -88,23 +91,25 @@ describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
         ],
       });
 
-      expect(summary.armedCount).toBe(4);
+      expect(summary.armedCount).toBe(5);
       expect(summary.skippedFreshCount).toBe(1);
       expect(summary.skippedGuardCount).toBe(2);
       expect(summary.ttlMin).toBe(40);
       expect(store.getFairValue('0xkalshi')?.strategy_arm).toBe('cross-venue-price-transfer');
+      expect(store.getFairValue('0xmetar')?.strategy_arm).toBe('calibration-hold');
+      expect(store.getFairValue('0xmetar')?.confidence).toBe(0.7);
       expect(store.getFairValue('0xcalib')?.strategy_arm).toBe('calibration-hold');
       expect(store.getFairValue('0xneg-a')?.strategy_arm).toBe('negrisk-structural-arb');
       expect(store.getFairValue('0xneg-b')?.strategy_arm).toBe('negrisk-structural-arb');
       // Unexpired 20m-old manual Qwen FV must remain untouched (case-insensitive match)
       expect(store.getFairValue('0xmanualmixed')?.fair_prob_yes).toBe(0.62);
-      expect(store.listFairValues({ activeOnly: true, nowMs: now }).length).toBe(5);
+      expect(store.listFairValues({ activeOnly: true, nowMs: now }).length).toBe(6);
       for (const blocked of ['0xnoeq', '0xstale', '0xnan', '0xfuture', '0xtiny', '0xwild', '0xopen', '0xuma']) {
         expect(store.getFairValue(blocked)).toBeNull();
       }
 
       const line = formatAutoSeedLine(summary);
-      expect(line).toContain('FAIR_VALUE_AUTO_SEED: armed=4 skippedFresh=1 (TTL 40m)');
+      expect(line).toContain('FAIR_VALUE_AUTO_SEED: armed=5 skippedFresh=1 (TTL 40m)');
 
       // maxAutoArms cap respected
       const capped = autoSeedFairValues(store, {
@@ -184,5 +189,30 @@ describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
       store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('poly-risk-guard.cjs TONG_CONG requires proven Brier 0 <= brierScore <= 0.18 (parity with poly-binh-phap-engine)', () => {
+    const req = createRequire(import.meta.url);
+    const guard = req('../../../../scripts/polykit-metal/hooks/poly-risk-guard.cjs') as {
+      computeDynamicPostureLimits: (
+        dailyPnl: number,
+        openMtmPnl: number,
+        maxDailyLoss: number,
+        baseMinEdge: number,
+        baseMaxStake: number,
+        brierScore?: number | null,
+      ) => { mode: string; maxStake: number };
+    };
+    const coldStart = guard.computeDynamicPostureLimits(20, 0, 50, 0.05, 50, null);
+    expect(coldStart.mode).toBe('CHINH_CHIEN');
+    expect(coldStart.maxStake).toBe(40);
+
+    const proven = guard.computeDynamicPostureLimits(20, 0, 50, 0.05, 50, 0.14);
+    expect(proven.mode).toBe('TONG_CONG');
+    expect(proven.maxStake).toBe(50);
+
+    const poorBrier = guard.computeDynamicPostureLimits(20, 0, 50, 0.05, 50, 0.25);
+    expect(poorBrier.mode).toBe('CHINH_CHIEN');
+    expect(poorBrier.maxStake).toBe(40);
   });
 });

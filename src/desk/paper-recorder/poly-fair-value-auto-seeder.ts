@@ -25,6 +25,8 @@ export interface AutoSeedCandidate {
   readonly kalshiObservedAtMs?: number | null;
   readonly kalshiTicker?: string | null;
   readonly kalshiEquivalencePassed?: boolean;
+  readonly weatherModelProbYes?: number | null;
+  readonly weatherLabel?: string | null;
 }
 
 export interface AutoSeedSummary {
@@ -73,7 +75,10 @@ export function autoSeedFairValues(
     typeof input.maxAutoArms === 'number' && Number.isFinite(input.maxAutoArms) && input.maxAutoArms >= 0
       ? Math.floor(input.maxAutoArms)
       : 6;
-  const kalshiMaxAgeMs = input.kalshiMaxAgeMs ?? 10 * 60_000;
+  const kalshiMaxAgeMs =
+    typeof input.kalshiMaxAgeMs === 'number' && Number.isFinite(input.kalshiMaxAgeMs) && input.kalshiMaxAgeMs > 0
+      ? input.kalshiMaxAgeMs
+      : 10 * 60_000;
   const openIds = new Set(input.openPositions.map((p) => p.id.trim().toLowerCase()).filter(Boolean));
   let skippedGuardCount = 0;
 
@@ -115,22 +120,21 @@ export function autoSeedFairValues(
     });
   }
 
-  // Tier 2: Short-dated Calibration-Hold Pick (<=72h, LOW-UMA)
-  if (input.calibPick) {
-    const cid = input.calibPick.conditionId.trim().toLowerCase();
-    const c = candidateById.get(cid);
-    if (c && isValidProb(input.calibPick.estProbYes) && Math.abs(input.calibPick.estProbYes - c.polyYesMid!) <= MAX_PLAUSIBLE_EDGE) {
-      pushOnce({
-        cid,
-        fairProbYes: r4(input.calibPick.estProbYes),
-        confidence: 0.65,
-        strategyArm: 'calibration-hold',
-        thesis: `Auto-seed calibration-hold (${input.calibPick.hoursToExpiry.toFixed(0)}h, LOW-UMA, Brier velocity)`,
-      });
-    }
+  // Tier 1.5: Objective METAR/Ensemble Weather Oracle (daily ICAO settlement)
+  for (const [cid, c] of candidateById.entries()) {
+    if (!isValidProb(c.weatherModelProbYes)) continue;
+    const diff = Math.abs(c.weatherModelProbYes - c.polyYesMid!);
+    if (diff < 0.05 || diff > MAX_PLAUSIBLE_EDGE) continue;
+    pushOnce({
+      cid,
+      fairProbYes: r4(c.weatherModelProbYes),
+      confidence: 0.7,
+      strategyArm: 'calibration-hold',
+      thesis: `Auto-seed METAR weather oracle (${c.weatherLabel || c.theme}, model=${c.weatherModelProbYes.toFixed(3)} vs poly=${c.polyYesMid!.toFixed(3)})`,
+    });
   }
 
-  // Tier 3: NegRisk Structural Pair Legs
+  // Tier 2: NegRisk Structural Pair Legs (conf 0.68 > calibration-hold 0.65)
   for (const prop of input.kyChinhProposals) {
     if (prop.kind !== 'NEGRISK_PAIR') continue;
     for (const leg of prop.legs) {
@@ -143,6 +147,21 @@ export function autoSeedFairValues(
         confidence: 0.68,
         strategyArm: 'negrisk-structural-arb',
         thesis: `Auto-seed NegRisk structural pair (${leg.role}, edge=${(leg.netEdge * 100).toFixed(1)}%)`,
+      });
+    }
+  }
+
+  // Tier 3: Short-dated Calibration-Hold Pick (<=72h, LOW-UMA, model-backed only)
+  if (input.calibPick) {
+    const cid = input.calibPick.conditionId.trim().toLowerCase();
+    const c = candidateById.get(cid);
+    if (c && isValidProb(input.calibPick.estProbYes) && Math.abs(input.calibPick.estProbYes - c.polyYesMid!) <= MAX_PLAUSIBLE_EDGE) {
+      pushOnce({
+        cid,
+        fairProbYes: r4(input.calibPick.estProbYes),
+        confidence: 0.65,
+        strategyArm: 'calibration-hold',
+        thesis: `Auto-seed calibration-hold (${input.calibPick.hoursToExpiry.toFixed(0)}h, LOW-UMA, Brier velocity)`,
       });
     }
   }
