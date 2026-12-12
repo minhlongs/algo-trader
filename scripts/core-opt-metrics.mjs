@@ -96,7 +96,7 @@ export function readModuleTreeSafe(cwd, relPath) {
   const parts = base ? [base] : [];
   try {
     for (const f of fs.readdirSync(dir).sort()) {
-      if (f.startsWith(`${stem}-`) && f.endsWith('.ts') && !f.endsWith('.test.ts')) {
+      if (f.startsWith(`${stem}-`) && f.endsWith('.ts') && !/\.(?:test|spec|d)\.ts$/.test(f)) {
         parts.push(readTextSafe(path.join(dir, f)));
       }
     }
