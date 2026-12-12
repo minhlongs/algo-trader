@@ -44,8 +44,9 @@ import type {
 } from './sqlite-paper-store-types';
 
 import { SCHEMA_SQL, migrateColumns } from './sqlite-paper-store-schema';
-import { validateTradeRecord } from './sqlite-paper-store-validation';
-import { computeBrierScorecard, computeStats } from './sqlite-paper-store-analytics';
+import { insertTrade } from './sqlite-paper-store-record';
+import { buildScorecard } from './sqlite-paper-store-scorecard';
+import { computeStats } from './sqlite-paper-store-analytics';
 import { listTrades, getTrade, hasOpenTradeForMarket, hasOpenTradeForStrategy, countOpen, countOpenForTheme, getOpenByTheme, getDailyRealizedPnl } from './sqlite-paper-store-queries';
 import { markResolved, updateTradeMtm, closeEarly } from './sqlite-paper-store-mutations';
 import { seedStrategies, listStrategies, getStrategy, updateStrategyBandit, evolveStrategyRule } from './sqlite-paper-store-strategy-arms';
@@ -85,59 +86,11 @@ export class SqlitePaperStore {
 
   /** Insert a trade as open. Idempotent on id (INSERT OR IGNORE).
    *
-   * Source-side fail-fast guard: rejects non-finite or non-positive entryPrice/
-   * sizeUsd BEFORE the INSERT, so corrupted economics never enter the ledger.
-   * Counterpart to the close-time guard in closeTradeEarlyLive (wave 27) —
-   * without this, a bad row silently poisons exposure math, P&L and
-   * shares = size_usd / entry_price downstream.
+   * Normalization + fail-fast validation live in sqlite-paper-store-record.ts;
+   * this method is the thin store boundary that binds `this.db`.
    */
   record(trade: PaperTradeRecordInput): void {
-    validateTradeRecord(trade);
-    const normTheme =
-      typeof trade.theme === 'string' && trade.theme.trim()
-        ? trade.theme.trim().toLowerCase()
-        : null;
-    const normThesis =
-      typeof trade.thesis === 'string' && trade.thesis.trim() ? trade.thesis.trim() : null;
-    // Range already validated above; normalize absent/null to SQL NULL.
-    const estProb = trade.estProb ?? null;
-    const takerFee =
-      typeof trade.takerFee === 'number' && Number.isFinite(trade.takerFee) ? trade.takerFee : null;
-    const slippageBps =
-      typeof trade.slippageBps === 'number' && Number.isFinite(trade.slippageBps)
-        ? trade.slippageBps
-        : null;
-    const venue =
-      typeof trade.venue === 'string' && trade.venue.trim()
-        ? trade.venue.trim().toLowerCase()
-        : 'polymarket';
-    const mode = trade.mode === 'shadow' ? 'shadow' : 'active';
-
-    this.db
-      .prepare(
-        `INSERT OR IGNORE INTO paper_trades_v3
-         (id, market_id, side, size_usd, entry_price, strategy, source, confidence, status, created_at,
-          est_prob, thesis, theme, taker_fee, slippage_bps, venue, mode)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        trade.id,
-        trade.marketId,
-        trade.side,
-        trade.sizeUsd,
-        trade.entryPrice,
-        trade.strategy,
-        trade.source,
-        trade.confidence,
-        trade.createdAt ?? Date.now(),
-        estProb,
-        normThesis,
-        normTheme,
-        takerFee,
-        slippageBps,
-        venue,
-        mode,
-      );
+    insertTrade(this.db, trade);
   }
 
   /** List trades, newest first. Defaults to mode='active' unless 'shadow' or 'all' is requested. */
@@ -182,43 +135,13 @@ export class SqlitePaperStore {
 
   /** Compute Brier calibration scorecard, theme exposure, and daily/total P&L. */
   scorecard(nowMs = Date.now(), themeCap = 2): PaperScorecard {
-    const base = this.stats();
-    const openByTheme = this.getOpenByTheme();
-    const saturatedThemes = Object.entries(openByTheme)
-      .filter(([k, v]) => k !== 'untagged' && v.count >= themeCap)
-      .map(([k]) => k)
-      .sort();
-    const totalOpenExposureUsd = Number(
-      Object.values(openByTheme)
-        .reduce((acc, v) => acc + v.exposureUsd, 0)
-        .toFixed(2),
+    return buildScorecard(
+      this.db,
+      this.stats(),
+      this.getOpenByTheme(),
+      this.getDailyRealizedPnl(nowMs),
+      themeCap,
     );
-    const dailyRealizedPnl = this.getDailyRealizedPnl(nowMs);
-
-    const closedRows = this.db
-      .prepare(
-        "SELECT est_prob, resolved_outcome FROM paper_trades_v3 WHERE status = 'closed' AND COALESCE(mode, 'active') = 'active' AND resolved_outcome IN ('YES', 'NO')",
-      )
-      .all() as unknown as Array<{ est_prob: number | null; resolved_outcome: 'YES' | 'NO' }>;
-
-    const { scoredCount, brierScore, buckets } = computeBrierScorecard(closedRows);
-
-    return {
-      total: base.total,
-      open: base.open,
-      closed: base.closed,
-      wins: base.wins,
-      losses: base.losses,
-      winRate: base.winRate,
-      scoredCount,
-      brierScore,
-      buckets,
-      openByTheme,
-      saturatedThemes,
-      totalOpenExposureUsd,
-      dailyRealizedPnl: Number(dailyRealizedPnl.toFixed(2)),
-      totalRealizedPnl: Number(base.totalPnl.toFixed(2)),
-    };
   }
 
   /**

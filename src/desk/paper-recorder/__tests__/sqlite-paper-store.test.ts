@@ -29,6 +29,8 @@ import { validateTradeRecord, validateResolution, validateEarlyExit } from '../s
 import { computeBrierScorecard, aggregateThemeExposure, computeStats } from '../sqlite-paper-store-analytics';
 import { seedStrategies, listStrategies, getStrategy, updateStrategyBandit, evolveStrategyRule } from '../sqlite-paper-store-strategy-arms';
 import { upsertFairValue, listFairValues, getFairValue } from '../sqlite-paper-store-fair-values';
+import { insertTrade, normalizeTradeRecordInput } from '../sqlite-paper-store-record';
+import { buildScorecard, selectScoredClosedRows } from '../sqlite-paper-store-scorecard';
 
 describe('SQLite Paper Store Modularization', () => {
   let tmpDir: string;
@@ -783,6 +785,315 @@ describe('SQLite Paper Store Modularization', () => {
       const activeOnly = listFairValues(db, { activeOnly: true, nowMs, limit: 10 });
       expect(activeOnly.length).toBe(1);
       expect(activeOnly[0].condition_id).toBe('active-2');
+    });
+  });
+
+  describe('Record Module (sqlite-paper-store-record.ts)', () => {
+    it('normalizeTradeRecordInput lowercases theme and trims thesis', () => {
+      const n = normalizeTradeRecordInput({
+        id: 'r-1',
+        marketId: 'm-1',
+        side: 'YES',
+        sizeUsd: 100,
+        entryPrice: 0.5,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+        theme: '  BTC  ',
+        thesis: '  Bull run  ',
+      });
+      expect(n.normTheme).toBe('btc');
+      expect(n.normThesis).toBe('Bull run');
+    });
+
+    it('normalizeTradeRecordInput collapses blank theme/thesis to null', () => {
+      const n = normalizeTradeRecordInput({
+        id: 'r-2',
+        marketId: 'm-2',
+        side: 'NO',
+        sizeUsd: 50,
+        entryPrice: 0.4,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+        theme: '   ',
+        thesis: '',
+      });
+      expect(n.normTheme).toBeNull();
+      expect(n.normThesis).toBeNull();
+    });
+
+    it('normalizeTradeRecordInput defaults venue to polymarket and mode to active', () => {
+      const n = normalizeTradeRecordInput({
+        id: 'r-3',
+        marketId: 'm-3',
+        side: 'YES',
+        sizeUsd: 50,
+        entryPrice: 0.4,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+      });
+      expect(n.venue).toBe('polymarket');
+      expect(n.mode).toBe('active');
+      expect(n.createdAt).toBeGreaterThan(0);
+    });
+
+    it('normalizeTradeRecordInput preserves shadow mode and explicit venue', () => {
+      const n = normalizeTradeRecordInput({
+        id: 'r-4',
+        marketId: 'm-4',
+        side: 'YES',
+        sizeUsd: 50,
+        entryPrice: 0.4,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+        venue: '  CLOB  ',
+        mode: 'shadow',
+        createdAt: 1700000000000,
+      });
+      expect(n.venue).toBe('clob');
+      expect(n.mode).toBe('shadow');
+      expect(n.createdAt).toBe(1700000000000);
+    });
+
+    it('normalizeTradeRecordInput nulls non-finite optional economics', () => {
+      const n = normalizeTradeRecordInput({
+        id: 'r-5',
+        marketId: 'm-5',
+        side: 'YES',
+        sizeUsd: 50,
+        entryPrice: 0.4,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+        takerFee: NaN,
+        slippageBps: Infinity,
+        estProb: null,
+      });
+      expect(n.takerFee).toBeNull();
+      expect(n.slippageBps).toBeNull();
+      expect(n.estProb).toBeNull();
+    });
+
+    it('insertTrade writes an open row with normalized fields', () => {
+      const db = new DatabaseSync(dbPath);
+      db.exec(SCHEMA_SQL);
+      migrateColumns(db);
+      insertTrade(db, {
+        id: 'ins-1',
+        marketId: 'm-ins',
+        side: 'YES',
+        sizeUsd: 100,
+        entryPrice: 0.55,
+        strategy: 'momentum',
+        source: 'qwen',
+        confidence: 0.7,
+        theme: 'BTC',
+        mode: 'active',
+        createdAt: 1700000000000,
+      });
+      const row = db
+        .prepare('SELECT * FROM paper_trades_v3 WHERE id = ?')
+        .get('ins-1') as { status: string; theme: string; venue: string; mode: string };
+      expect(row.status).toBe('open');
+      expect(row.theme).toBe('btc');
+      expect(row.venue).toBe('polymarket');
+      expect(row.mode).toBe('active');
+      db.close();
+    });
+
+    it('insertTrade is idempotent on duplicate id (INSERT OR IGNORE)', () => {
+      const db = new DatabaseSync(dbPath);
+      db.exec(SCHEMA_SQL);
+      migrateColumns(db);
+      const trade: PaperTradeRecordInput = {
+        id: 'ins-2',
+        marketId: 'm-ins2',
+        side: 'NO',
+        sizeUsd: 50,
+        entryPrice: 0.4,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+      };
+      insertTrade(db, trade);
+      insertTrade(db, { ...trade, sizeUsd: 999 });
+      const rows = db.prepare('SELECT * FROM paper_trades_v3').all() as Array<{ size_usd: number }>;
+      expect(rows.length).toBe(1);
+      expect(rows[0].size_usd).toBe(50); // first write wins
+      db.close();
+    });
+
+    it('insertTrade throws before writing on invalid economics', () => {
+      const db = new DatabaseSync(dbPath);
+      db.exec(SCHEMA_SQL);
+      migrateColumns(db);
+      expect(() =>
+        insertTrade(db, {
+          id: 'ins-3',
+          marketId: 'm-ins3',
+          side: 'YES',
+          sizeUsd: 100,
+          entryPrice: 1.5,
+          strategy: 'test',
+          source: 'qwen',
+          confidence: 0.5,
+        }),
+      ).toThrow(/Invalid entry_price/);
+      const rows = db.prepare('SELECT * FROM paper_trades_v3').all();
+      expect(rows.length).toBe(0);
+      db.close();
+    });
+  });
+
+  describe('Scorecard Module (sqlite-paper-store-scorecard.ts)', () => {
+    it('selectScoredClosedRows excludes unresolved and shadow rows', () => {
+      const db = new DatabaseSync(dbPath);
+      db.exec(SCHEMA_SQL);
+      migrateColumns(db);
+      const store = new SqlitePaperStore(dbPath);
+      store.record({
+        id: 'sc-1',
+        marketId: 'm-sc1',
+        side: 'YES',
+        sizeUsd: 100,
+        entryPrice: 0.5,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+        estProb: 0.7,
+      });
+      store.markResolved('sc-1', {
+        exitPrice: 1,
+        pnl: 100,
+        outcome: 'YES',
+        resolutionSource: 'clob-api',
+        resolvedAt: 1700000000000,
+      });
+      // Shadow-mode resolved row must NOT enter the Brier set.
+      store.record({
+        id: 'sc-2',
+        marketId: 'm-sc2',
+        side: 'NO',
+        sizeUsd: 50,
+        entryPrice: 0.4,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+        estProb: 0.3,
+        mode: 'shadow',
+      });
+      store.markResolved('sc-2', {
+        exitPrice: 1,
+        pnl: 50,
+        outcome: 'YES',
+        resolutionSource: 'clob-api',
+        resolvedAt: 1700000000000,
+      });
+      const rows = selectScoredClosedRows(db);
+      expect(rows.length).toBe(1);
+      expect(rows[0].resolved_outcome).toBe('YES');
+      store.close();
+      db.close();
+    });
+
+    it('buildScorecard flags saturated themes and never saturates untagged', () => {
+      const store = new SqlitePaperStore(dbPath);
+      // Two open positions in 'btc' -> saturated at themeCap=2.
+      store.record({
+        id: 'sat-1',
+        marketId: 'm-sat1',
+        side: 'YES',
+        sizeUsd: 100,
+        entryPrice: 0.5,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+        theme: 'btc',
+      });
+      store.record({
+        id: 'sat-2',
+        marketId: 'm-sat2',
+        side: 'YES',
+        sizeUsd: 100,
+        entryPrice: 0.5,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+        theme: 'btc',
+      });
+      const card = store.scorecard(1700000000000, 2);
+      expect(card.saturatedThemes).toEqual(['btc']);
+      expect(card.totalOpenExposureUsd).toBe(200);
+      expect(card.openByTheme.btc.count).toBe(2);
+      store.close();
+    });
+
+    it('buildScorecard respects a raised themeCap', () => {
+      const store = new SqlitePaperStore(dbPath);
+      store.record({
+        id: 'cap-1',
+        marketId: 'm-cap1',
+        side: 'YES',
+        sizeUsd: 100,
+        entryPrice: 0.5,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+        theme: 'eth',
+      });
+      store.record({
+        id: 'cap-2',
+        marketId: 'm-cap2',
+        side: 'YES',
+        sizeUsd: 100,
+        entryPrice: 0.5,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+        theme: 'eth',
+      });
+      expect(store.scorecard(1700000000000, 2).saturatedThemes).toEqual(['eth']);
+      // Same ledger, cap of 3 -> nothing saturated.
+      expect(store.scorecard(1700000000000, 3).saturatedThemes).toEqual([]);
+      store.close();
+    });
+
+    it('buildScorecard rounds daily and total realized P&L to 2 decimals', () => {
+      const store = new SqlitePaperStore(dbPath);
+      store.record({
+        id: 'pnl-1',
+        marketId: 'm-pnl1',
+        side: 'YES',
+        sizeUsd: 100,
+        entryPrice: 0.5,
+        strategy: 'test',
+        source: 'qwen',
+        confidence: 0.5,
+      });
+      store.markResolved('pnl-1', {
+        exitPrice: 1,
+        pnl: 12.3456,
+        outcome: 'YES',
+        resolutionSource: 'clob-api',
+        resolvedAt: 1700000000000,
+      });
+      const card = store.scorecard(1700000000000, 2);
+      expect(card.totalRealizedPnl).toBe(12.35);
+      expect(card.dailyRealizedPnl).toBe(12.35);
+      store.close();
+    });
+
+    it('buildScorecard returns null brierScore on an empty ledger', () => {
+      const store = new SqlitePaperStore(dbPath);
+      const card = store.scorecard(1700000000000, 2);
+      expect(card.scoredCount).toBe(0);
+      expect(card.brierScore).toBeNull();
+      expect(card.buckets).toEqual([]);
+      expect(card.totalOpenExposureUsd).toBe(0);
+      store.close();
     });
   });
 
