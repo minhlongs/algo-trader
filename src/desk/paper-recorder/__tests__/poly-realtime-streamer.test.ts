@@ -1416,6 +1416,121 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(preScreen.allowTaker).toBe(false);
     expect(barrelFormatLongshotCalibrationLine(preScreen)).toContain('BLOCK_TAKER_LONGSHOT');
   });
+
+  // ── PM-LIVE-WVEOD replay: exact-48h boundary escape from the long-horizon guard ──
+  // Trade paper-1797051698231-wveod: barrier-vol-quant NO @ 0.6218, exit 0.5571,
+  // pnl -$3.25, clv -518bps, reason stop-loss (manual Thu Quân close). Thesis:
+  // "ETH spot=$1460.05 sigma1m=0.047% barrier=1500 ABOVE (48.0h left); edge=8.1%".
+  // Root cause: the long-horizon guard used a strict `hoursLeft > 48` comparison while
+  // the trade sat at exactly 48.0h — the PM-LIVE-EEAM1 50% edge haircut never engaged,
+  // so the full 8.1% raw Brownian edge cleared the 6.5% gate uncut. Fix: inclusive
+  // `>= 48` boundary in resolveShortHorizonBarrierGuard, and evaluateBarrierBot now
+  // reuses that shared resolver so tick gating and entry-gate sizing cannot diverge.
+  it('PM-LIVE-WVEOD replay: exact-48h barrier gets long-horizon haircut and blocks 8.1% raw edge', async () => {
+    const tradeTime = 1797051698231; // from trade ID paper-1797051698231-wveod
+    // Thesis reports 48.0h left at entry — reproduce the exact boundary condition.
+    const endDate = new Date(tradeTime + 48 * 3_600_000).toISOString();
+    const spotPrice = 1460.05;
+    const sigma1m = 0.00047; // 0.047%
+
+    const spec = parseCryptoBarrierSpec(
+      'Will Ethereum reach $1,500 above by expiry?',
+      'Resolves YES if ETH price reaches or exceeds $1,500 at any point',
+      endDate,
+      tradeTime,
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.asset).toBe('ETH');
+    expect(spec!.direction).toBe('ABOVE');
+    expect(spec!.hoursLeft).toBeCloseTo(48, 1);
+
+    // Model pYes at entry: 0.2974 (OTM touch barrier, spot 2.7% below strike).
+    const pYes = computeCryptoBarrierProbYes(spec!, spotPrice, sigma1m);
+    expect(pYes).not.toBeNull();
+    expect(pYes!).toBeCloseTo(0.2974, 3);
+
+    // WVEOD entry evidence: NO bought at 0.6218 with 8.1% raw edge
+    // => noBestAsk ~= 1 - 0.2974 - 0.0808 = 0.6218 (matches recorded entry).
+    const noBestAsk = 0.6218;
+    const nEdge = 1 - pYes! - noBestAsk;
+    expect(nEdge).toBeCloseTo(0.0808, 3);
+    expect(nEdge).toBeGreaterThanOrEqual(0.065); // raw edge cleared the old gate
+
+    // THE FIX: at exactly 48.0h the guard must now flag long-horizon (inclusive >=).
+    const guard = resolveShortHorizonBarrierGuard(
+      {
+        strategyArm: 'barrier-vol-quant',
+        triggerSource: 'ws-barrier-quant',
+        endDateIso: endDate,
+      },
+      tradeTime,
+    );
+    expect(guard.isLongHorizon).toBe(true);
+    expect(guard.isShortHorizon).toBe(false);
+    expect(guard.hoursLeft).toBeCloseTo(48, 1);
+    expect(guard.edgeMultiplier).toBe(1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT);
+
+    // After the 50% haircut the 8.1% raw edge drops to ~4.0% < 6.5% -> entry blocked.
+    const hairCutEdge = nEdge * guard.edgeMultiplier;
+    expect(hairCutEdge).toBeLessThan(0.065);
+
+    // Boundary monotonicity: 47.9h stays unguarded, 48.0h and 48.1h are guarded.
+    const mkGuard = (hours: number) =>
+      resolveShortHorizonBarrierGuard(
+        {
+          strategyArm: 'barrier-vol-quant',
+          triggerSource: 'ws-barrier-quant',
+          endDateIso: new Date(tradeTime + hours * 3_600_000).toISOString(),
+        },
+        tradeTime,
+      );
+    expect(mkGuard(47.9).isLongHorizon).toBe(false);
+    expect(mkGuard(47.9).edgeMultiplier).toBe(1);
+    expect(mkGuard(48.0).isLongHorizon).toBe(true);
+    expect(mkGuard(48.1).isLongHorizon).toBe(true);
+
+    // End-to-end gate replay: the WVEOD candidate must now be REJECTED by
+    // attemptLiveOrderbookEntry with the long-horizon hairCutEdge reason.
+    const wveodBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<
+        string,
+        { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }
+      >();
+      for (const id of ids) {
+        m.set(
+          id,
+          id === 'tok-wveod-y'
+            ? { bids: [{ price: '0.37', size: '20000' }], asks: [{ price: '0.38', size: '20000' }] }
+            : { bids: [{ price: '0.61', size: '20000' }], asks: [{ price: '0.6218', size: '20000' }] },
+        );
+      }
+      return m;
+    };
+    const wveodOutcome = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xwveod',
+        question: 'Will Ethereum reach $1,500 above by expiry?',
+        description: 'Resolves YES if ETH price reaches or exceeds $1,500 at any point',
+        endDateIso: endDate,
+        yesTokenId: 'tok-wveod-y',
+        noTokenId: 'tok-wveod-n',
+        pYes: pYes!,
+        confidence: 0.74,
+        strategyArm: 'barrier-vol-quant',
+        thesis:
+          'ETH spot=$1460.05 sigma1m=0.047% barrier=1500 ABOVE (48.0h left); risk: volatility regime jump',
+        triggerSource: 'ws-barrier-quant',
+      },
+      { now: tradeTime, batchBooksFetcher: wveodBooks, minConfidence: 0.6 },
+    );
+    expect(wveodOutcome.entered).toBe(false);
+    if (!wveodOutcome.entered) {
+      expect(wveodOutcome.reason).toMatch(/long-horizon barrier hairCutEdge/);
+    }
+    // Nothing recorded: the losing WVEOD pattern can no longer re-enter.
+    expect(store.list({ status: 'open' })).toHaveLength(0);
+  });
 });
 
 describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () => {

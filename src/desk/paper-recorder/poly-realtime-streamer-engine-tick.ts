@@ -7,10 +7,8 @@
  */
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
 import {
-  candidateHoursLeft,
   computeCryptoBarrierProbYes,
-  LONG_HORIZON_BARRIER_EDGE_HAIRCUT,
-  LONG_HORIZON_BARRIER_HOURS,
+  resolveShortHorizonBarrierGuard,
   round2,
   round4,
 } from './poly-realtime-streamer-quant';
@@ -205,13 +203,31 @@ export class StreamerTick extends StreamerExecution {
     const yEdge = tm.yesBestAsk !== null ? pYes - tm.yesBestAsk : -1;
     const nEdge = tm.noBestAsk !== null ? 1 - pYes - tm.noBestAsk : -1;
 
-    // PM-LIVE-EEAM1 guard: long-horizon (>48h) barriers get a 50% edge haircut because
+    // PM-LIVE-EEAM1 guard: long-horizon (>=48h) barriers get a 50% edge haircut because
     // zero-drift Brownian motion model probabilities become unreliable over longer timeframes
     // where sigma1m underestimates true jump risk accumulation. The `paper-1797033637125-eeam1`
     // trade had 12.4% raw edge; after 50% haircut = 6.2%, below the 6.5% standard threshold.
-    const hoursLeft = candidateHoursLeft(tm.endDateIso, now);
-    const isLongHorizon = hoursLeft !== null && hoursLeft > LONG_HORIZON_BARRIER_HOURS;
-    const edgeMultiplier = isLongHorizon ? 1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT : 1;
+    // PM-LIVE-WVEOD: inclusive `>=` boundary — `paper-1797051698231-wveod` sat at exactly
+    // 48.0h left and escaped the strict `>` check, passing 8.1% raw edge uncut before a
+    // -518bps CLV stop-loss. Use the shared guard resolver so tick gating and entry-gate
+    // sizing can never disagree on the horizon boundary again.
+    const shGuard = resolveShortHorizonBarrierGuard(
+      {
+        conditionId: tm.conditionId,
+        question: tm.question,
+        description: tm.description,
+        endDateIso: tm.endDateIso,
+        yesTokenId: tm.yesTokenId,
+        noTokenId: tm.noTokenId,
+        pYes: 0.5,
+        confidence: 0,
+        strategyArm: 'barrier-vol-quant',
+        thesis: '',
+        triggerSource: 'ws-barrier-quant',
+      },
+      now,
+    );
+    const edgeMultiplier = shGuard.edgeMultiplier;
 
     if (Math.max(yEdge, nEdge) * edgeMultiplier < 0.065) return;
 

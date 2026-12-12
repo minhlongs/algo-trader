@@ -93,7 +93,7 @@ export type EntryOutcome =
  */
 export interface ShortHorizonBarrierGuard {
   isShortHorizon: boolean;
-  /** PM-LIVE-EEAM1: true when hoursLeft > 48h (long-horizon with unreliable Brownian model). */
+  /** PM-LIVE-EEAM1/WVEOD: true when hoursLeft >= 48h (long-horizon, inclusive boundary). */
   isLongHorizon: boolean;
   hoursLeft: number | null;
   /** Post-haircut edge used for sizing/gating (raw edge * (1 - haircut)). */

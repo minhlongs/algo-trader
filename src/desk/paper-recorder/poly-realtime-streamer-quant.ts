@@ -33,19 +33,25 @@ export const SHORT_HORIZON_BARRIER_HOURS = 24;
 export const SHORT_HORIZON_BARRIER_EDGE_HAIRCUT = 0.5;
 
 /**
- * PM-LIVE-EEAM1 guard: horizon (hours) above which a barrier entry is treated as
+ * PM-LIVE-EEAM1 guard: horizon (hours) at or above which a barrier entry is treated as
  * long-horizon with unreliable Brownian motion model probabilities.
- * Zero-drift assumption breaks down over >48h horizons where:
+ * Zero-drift assumption breaks down over >=48h horizons where:
  *   - Low sigma1m (0.051%) underestimates true jump risk accumulation
  *   - Model uncertainty compounds over longer time windows
  *   - The `paper-1797033637125-eeam1` NO entry at 0.6433 (53h left) stopped at -1133bps CLV
  * Long-horizon barriers get a 50% edge haircut (symmetric to PM-03 short-horizon guard)
  * to account for model unreliability over extended timeframes.
+ *
+ * PM-LIVE-WVEOD fix: the threshold is inclusive (`>= 48`, not `> 48`). The
+ * `paper-1797051698231-wveod` NO entry at 0.6218 landed at exactly 48.0h left —
+ * one minute below the old strict `> 48` boundary — so the long-horizon haircut
+ * never engaged, the full 8.1% raw model edge passed the 6.5% gate uncut, and the
+ * position was stopped at -518bps CLV (-$3.25) when ETH chop moved the barrier.
  */
 export const LONG_HORIZON_BARRIER_HOURS = 48;
 
 /**
- * PM-LIVE-EEAM1 guard: edge haircut applied to long-horizon (>48h) barrier candidates.
+ * PM-LIVE-EEAM1 guard: edge haircut applied to long-horizon (>=48h) barrier candidates.
  * Symmetric to SHORT_HORIZON_BARRIER_EDGE_HAIRCUT (0.5) — shrinks modelled edge by 50%
  * before sizing/gating so the Kelly stake reflects residual (post-model-error) edge.
  * The `paper-1797033637125-eeam1` trade had 12.4% raw edge; after 50% haircut = 6.2%,
@@ -69,9 +75,12 @@ export function candidateHoursLeft(endDateIso: string | null, now: number): numb
  * A candidate is short-horizon when its strategy arm is `barrier-vol-quant`
  * (or trigger source `ws-barrier-quant`) AND `hoursLeft < 24`.
  *
- * PM-LIVE-EEAM1 extension: also exposes `isLongHorizon` flag for barriers >48h
+ * PM-LIVE-EEAM1 extension: also exposes `isLongHorizon` flag for barriers >=48h
  * where Brownian motion model probabilities become unreliable. Long-horizon barriers
  * get a 50% edge haircut (symmetric to short-horizon guard) to account for model error.
+ * PM-LIVE-WVEOD: the long-horizon comparison is inclusive (`>=`) so a candidate at
+ * exactly 48.0h left is guarded identically to 48.1h — the strict `>` boundary let
+ * `paper-1797051698231-wveod` slip through uncut at 48.0h and stop at -518bps CLV.
  */
 export function resolveShortHorizonBarrierGuard(
   candidate: EntryCandidate,
@@ -82,7 +91,7 @@ export function resolveShortHorizonBarrierGuard(
     candidate.triggerSource === 'ws-barrier-quant';
   const hoursLeft = candidateHoursLeft(candidate.endDateIso, now);
   const isShortHorizon = isBarrier && hoursLeft !== null && hoursLeft < SHORT_HORIZON_BARRIER_HOURS;
-  const isLongHorizon = isBarrier && hoursLeft !== null && hoursLeft > LONG_HORIZON_BARRIER_HOURS;
+  const isLongHorizon = isBarrier && hoursLeft !== null && hoursLeft >= LONG_HORIZON_BARRIER_HOURS;
 
   // PM-03: short-horizon gets 50% haircut + $20 stake cap
   // PM-LIVE-EEAM1: long-horizon gets 50% haircut (no stake cap, but reduced edge)
