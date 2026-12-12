@@ -53,6 +53,10 @@ import {
   readShadowLedgerEntries,
 } from '../multi-asset/multi-asset-shadow-evaluator';
 import {
+  aggregateFleetTelemetry,
+  exportAnonymizedNodeTelemetry,
+} from '../multi-asset/fleet-telemetry-bridge';
+import {
   closeTradeEarlyLive,
   evaluateStrategyTournament,
   evolveStrategyArm,
@@ -1128,6 +1132,66 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
       }
       const report = evaluateShadowLedgerOos(entries, { currentPairRatios });
       process.stdout.write(`${opts.json ? JSON.stringify(report, null, 2) : formatMultiAssetOosScorecard(report)}\n`);
+    });
+
+  ledgerCmd
+    .command('fleet-telemetry')
+    .description('Export anonymized node telemetry or aggregate multi-node inbox for qwen-code (100% Paper, 0 PII/secrets)')
+    .option('--export', 'Export anonymized local node telemetry JSON')
+    .option('--aggregate', 'Aggregate fleet-node-*.json from inbox into data/fleet-telemetry-summary.json')
+    .option('--out <dir>', 'Directory to write fleet-node-<hash>.json when using --export')
+    .option('--inbox <dir>', 'Directory containing fleet-node-*.json packets (default: data/fleet-inbox)')
+    .option('--endpoint <url>', 'Optional HTTPS endpoint to POST anonymized telemetry when using --export')
+    .action(async (opts: { export?: boolean; aggregate?: boolean; out?: string; inbox?: string; endpoint?: string }) => {
+      if (Number(Boolean(opts.export)) + Number(Boolean(opts.aggregate)) !== 1) {
+        process.stderr.write('Error: provide exactly one of --export or --aggregate.\n');
+        process.exitCode = 2;
+        return;
+      }
+      const dbPath = getPaperDbPath();
+      const dataDir = path.dirname(dbPath);
+      if (opts.export) {
+        const packet = exportAnonymizedNodeTelemetry({ dbPath });
+        if (opts.out) {
+          const outDir = path.resolve(opts.out);
+          fs.mkdirSync(outDir, { recursive: true });
+          const target = path.join(outDir, `fleet-node-${packet.nodeHash}.json`);
+          const tmp = `${target}.${process.pid}.tmp`;
+          try {
+            fs.writeFileSync(tmp, `${JSON.stringify(packet, null, 2)}\n`, 'utf8');
+            fs.renameSync(tmp, target);
+          } catch (err) {
+            try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+            throw err;
+          }
+        }
+        if (opts.endpoint) {
+          if (!/^https:\/\//i.test(opts.endpoint)) {
+            process.stderr.write('Error: --endpoint must use https://\n');
+            process.exitCode = 2;
+            return;
+          }
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (process.env.FLEET_TELEMETRY_TOKEN) headers.Authorization = `Bearer ${process.env.FLEET_TELEMETRY_TOKEN}`;
+          const res = await fetch(opts.endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(packet),
+            signal: AbortSignal.timeout(6000),
+          });
+          if (!res.ok) {
+            process.stderr.write(`Error: telemetry endpoint HTTP ${res.status}\n`);
+            process.exitCode = 1;
+            return;
+          }
+        }
+        process.stdout.write(`${JSON.stringify(packet, null, 2)}\n`);
+        return;
+      }
+      const inboxDir = opts.inbox ? path.resolve(opts.inbox) : path.join(dataDir, 'fleet-inbox');
+      const outPath = path.join(dataDir, 'fleet-telemetry-summary.json');
+      const summary = aggregateFleetTelemetry(inboxDir, { outPath });
+      process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
     });
 
   // ── paper-ledger tournament-tick (MTM/CLV + Bandit fast pruning) ────────────
