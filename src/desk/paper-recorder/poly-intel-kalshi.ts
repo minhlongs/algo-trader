@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { VenueL2Quote } from './poly-cross-venue-types';
 
 const inflightLoads = new Map<string, Promise<KalshiMarketLite[]>>();
 
@@ -195,4 +196,40 @@ export function matchKalshiMarket(
     }
   }
   return best;
+}
+
+/** Convert a matched Kalshi L2 quote (zero candles) into a VenueL2Quote for evaluateCrossVenueTransfer. */
+export function toKalshiVenueL2Quote(
+  m: Pick<KalshiMarketLite, 'ticker' | 'title' | 'yesMid' | 'closeTime'> & {
+    yesBid?: number | null;
+    yesAsk?: number | null;
+  },
+  observedAtMs = Date.now(),
+): VenueL2Quote | null {
+  const mid = typeof m.yesMid === 'number' && Number.isFinite(m.yesMid) ? m.yesMid : null;
+  const bid =
+    typeof m.yesBid === 'number' && Number.isFinite(m.yesBid) && m.yesBid > 0
+      ? m.yesBid
+      : mid !== null
+        ? Math.max(0.01, Math.round((mid - 0.005) * 10_000) / 10_000)
+        : null;
+  const ask =
+    typeof m.yesAsk === 'number' && Number.isFinite(m.yesAsk) && m.yesAsk < 1
+      ? m.yesAsk
+      : mid !== null
+        ? Math.min(0.99, Math.round((mid + 0.005) * 10_000) / 10_000)
+        : null;
+  if (bid === null || ask === null || bid <= 0 || ask >= 1 || ask < bid) return null;
+  const closeMs = m.closeTime ? Date.parse(m.closeTime) : NaN;
+  return {
+    venue: 'kalshi',
+    contractId: m.ticker,
+    title: m.title,
+    yesBid: bid,
+    yesAsk: ask,
+    observedAtMs,
+    closeTimeMs: Number.isFinite(closeMs) ? closeMs : null,
+    oracleClass: 'CFTC_REGULATED',
+    reliability: 0.95,
+  };
 }

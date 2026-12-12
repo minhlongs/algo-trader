@@ -30,6 +30,8 @@ import {
   type WeatherOracleScanReport,
 } from '../paper-recorder/poly-weather-oracle';
 import { alignedGapBps, fetchCrossVenueIntel, formatIntelLine } from '../paper-recorder/poly-intel';
+import { toKalshiVenueL2Quote } from '../paper-recorder/poly-intel-kalshi';
+import { evaluateCrossVenueTransfer } from '../paper-recorder/poly-cross-venue-transfer-engine';
 import { registerPolyDevilCommands } from './poly-devil-commands';
 import { registerPolyIntelCommands } from './poly-intel-commands';
 import { registerPolyProofCommands } from './poly-proof-commands';
@@ -2046,6 +2048,32 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             packetLines.push(
               `   BinhPhap: [${terrain.terrain} | NgũGián=${spies.score}/5 (${spies.spiesAligned.join(',') || 'none'})] -> ${order.summary}`,
             );
+            if (intel?.kalshi && inspect.yes.bestBid !== null && inspect.yes.bestAsk !== null) {
+              const kalshiRef = toKalshiVenueL2Quote(intel.kalshi, Date.now());
+              if (kalshiRef) {
+                const closeMs = inspect.endDateIso ? Date.parse(inspect.endDateIso) : NaN;
+                const xv = evaluateCrossVenueTransfer(
+                  {
+                    conditionId: inspect.conditionId,
+                    title: inspect.question,
+                    yesBid: inspect.yes.bestBid,
+                    yesAsk: inspect.yes.bestAsk,
+                    yesBidSizeUsd: inspect.yes.bidDepthWithin4cUsd ?? 100,
+                    yesAskSizeUsd: inspect.yes.depthWithin4cUsd ?? 100,
+                    closeTimeMs: Number.isFinite(closeMs) ? closeMs : null,
+                    oracleClass: inspect.uma.riskLevel === 'HIGH' ? 'UMA_SUBJECTIVE' : 'UMA_OBJECTIVE',
+                    yesObi4c: inspect.yes.obi4c ?? 0,
+                    tapeImbalance: inspect.tape?.tapeImbalance ?? null,
+                    tapeDominantSide: inspect.tape?.dominantSide ?? null,
+                    observedAtMs: Date.now(),
+                  },
+                  [kalshiRef],
+                );
+                packetLines.push(
+                  `   CrossVenue: [${xv.mode}${xv.side ? ` ${xv.side}` : ''}] edge=${xv.transferEdgeBps}bps${xv.makerLimitPrice !== null ? ` makerLimit=${xv.makerLimitPrice}` : ''}${xv.vetoReason ? ` veto=${xv.vetoReason}` : ''}`,
+                );
+              }
+            }
             if (item.alphaSummary) packetLines.push(`   Alpha: ${item.alphaSummary}`);
             if (inspect.yes.effectiveCostWithFee !== null) {
               packetLines.push(`   YES effPrice=${inspect.yes.effectiveCostWithFee.toFixed(4)} (VWAP=${inspect.yes.vwapPrice?.toFixed(4)}, ${inspect.yes.slippageBps}bps, fee=${(inspect.yes.takerFeeRate * 100).toFixed(2)}%, need>=${inspect.yes.minRequiredWinProb?.toFixed(4)}) OBI4c=${inspect.yes.obi4c.toFixed(2)} micro=${inspect.yes.microPrice?.toFixed(4) ?? '-'}(${inspect.yes.microLeadBps}bps) [${inspect.yes.executionRegime}]`);
@@ -2307,12 +2335,38 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
     .requiredOption('--confidence <n>', 'Signal confidence (0.60..1.00)')
     .requiredOption('--thesis <text>', 'Coupled basket thesis + edge math (>=15 chars)')
     .requiredOption('--legs <json>', 'JSON array of 2 legs: [{"marketId","side","sizeUsd","entryPrice","estProbYes","role":"CHINH"|"KY"}]')
-    .action((opts: { theme: string; strategy: string; confidence: string; thesis: string; legs: string }) => {
+    .option('--skip-clob-check', 'Skip live CLOB ask parity check (offline/unit-test only)')
+    .action(async (opts: { theme: string; strategy: string; confidence: string; thesis: string; legs: string; skipClobCheck?: boolean }) => {
       let legs: BasketLegInput[];
       try {
         legs = JSON.parse(opts.legs) as BasketLegInput[];
       } catch {
         fail('Invalid --legs JSON array');
+      }
+      if (!opts.skipClobCheck && Array.isArray(legs)) {
+        for (const leg of legs) {
+          const cid = String(leg?.marketId || '').trim();
+          const legSide = String(leg?.side || '').toUpperCase();
+          if (!/^0x[0-9a-f]{10,}$/i.test(cid) || (legSide !== 'YES' && legSide !== 'NO')) continue;
+          let snap: Awaited<ReturnType<typeof inspectMarketLive>> | null = null;
+          try {
+            snap = await inspectMarketLive(cid, { sizeUsd: Number(leg.sizeUsd) || 15, includeTape: false });
+          } catch {
+            // Non-fatal if offline / CLOB unreachable
+          }
+          if (snap) {
+            const sideBook = legSide === 'YES' ? snap.yes : snap.no;
+            const liveAsk = sideBook.effectiveCostWithFee ?? sideBook.vwapPrice ?? sideBook.bestAsk;
+            if (liveAsk !== null && liveAsk !== undefined && liveAsk > 0 && liveAsk < 1) {
+              const diffBps = Math.round(Math.abs(Number(leg.entryPrice) - liveAsk) * 10_000);
+              if (diffBps > 300) {
+                fail(
+                  `add-basket rejected: leg ${cid} (${legSide}) --price ${leg.entryPrice} diverges ${diffBps}bps (>300bps) from live ask ${liveAsk.toFixed(4)}`,
+                );
+              }
+            }
+          }
+        }
       }
       const store = openStore();
       try {

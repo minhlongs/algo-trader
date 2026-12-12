@@ -4,6 +4,7 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
+import { evaluateMakerQuoteMaintenance } from './poly-cross-venue-transfer-engine';
 import type { PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
 import { computeWarPosture } from './poly-binh-phap-engine';
 import { validateThesisSideConsistency } from './poly-realtime-streamer';
@@ -134,7 +135,14 @@ export async function sweepAndFillMakerAmbushes(
   store: SqlitePaperStore,
   opts: {
     nowMs?: number;
-    quoteProbe?: (ambush: MakerAmbushRow) => Promise<{ bestAsk: number | null; lowestPrintSincePlacement: number | null }>;
+    quoteProbe?: (ambush: MakerAmbushRow) => Promise<{
+      bestAsk: number | null;
+      lowestPrintSincePlacement: number | null;
+      currentFairProbYes?: number | null;
+      refQuoteAgeMs?: number;
+      toxicityScore?: number;
+      basisBufferBps?: number;
+    }>;
   } = {},
 ): Promise<PaperTradeRow[]> {
   const now = opts.nowMs ?? Date.now();
@@ -144,6 +152,28 @@ export async function sweepAndFillMakerAmbushes(
   const filled: PaperTradeRow[] = [];
   for (const amb of resting) {
     const quote = await opts.quoteProbe(amb);
+    // ALPHA-04 Engine C: auto-cancel adverse resting Maker bids when reference fair value erodes or toxicity spikes
+    if (quote.currentFairProbYes !== undefined || quote.toxicityScore !== undefined) {
+      const sideFairEntry = amb.side === 'YES' ? amb.est_prob_yes : 1 - amb.est_prob_yes;
+      const initialEdgeBps = Math.max(80, Math.round((sideFairEntry - amb.limit_price) * 10_000));
+      const maint = evaluateMakerQuoteMaintenance({
+        side: amb.side,
+        restingLimitPrice: amb.limit_price,
+        initialEdgeBps,
+        currentFairProbYes: quote.currentFairProbYes ?? amb.est_prob_yes,
+        basisBufferBps: quote.basisBufferBps ?? 60,
+        refQuoteAgeMs: quote.refQuoteAgeMs ?? 0,
+        toxicityScore: quote.toxicityScore ?? 0,
+      });
+      if (maint.decision === 'CANCEL_ADVERSE') {
+        const db = new DatabaseSync(store.dbPath);
+        try {
+          db.exec('PRAGMA busy_timeout = 3000;');
+          db.prepare("UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE id = ? AND status = 'resting'").run(amb.id);
+        } finally { db.close(); }
+        continue;
+      }
+    }
     const crossedByAsk = quote.bestAsk !== null && quote.bestAsk > 0 && quote.bestAsk <= amb.limit_price + 1e-6;
     const crossedByPrint =
       quote.lowestPrintSincePlacement !== null &&

@@ -145,7 +145,7 @@ test('all 4 anti-overfit and anti-gaming gates fire deterministically', () => {
   assert.ok(safetyFail.gateFailures.includes('SAFETY_INVARIANT_VIOLATION'));
 });
 
-test('main evaluateAlphaRdBacklog marks wired ALPHA-01/ALPHA-02 mitigated and surfaces ALPHA-04/ALPHA-05', () => {
+test('main evaluateAlphaRdBacklog marks wired ALPHA-01/ALPHA-02/ALPHA-04 mitigated and surfaces remaining ALPHA backlog', () => {
   const backlog = evaluateAlphaRdBacklog(REPO_ROOT, {
     available: true,
     summary: { totalTrades: 17, openTrades: 6, closedTrades: 8, realizedPnl: -67.94, zeroTradeStreak: 12 },
@@ -153,11 +153,13 @@ test('main evaluateAlphaRdBacklog marks wired ALPHA-01/ALPHA-02 mitigated and su
   });
   assert.ok(backlog.alphaScore > 0, 'Expected active ALPHA missions in backlog');
   assert.ok(
-    backlog.mitigatedIds.includes('ALPHA-01') && backlog.mitigatedIds.includes('ALPHA-02'),
-    `Expected ALPHA-01 and ALPHA-02 mitigated, got ${backlog.mitigatedIds.join(',')}`,
+    backlog.mitigatedIds.includes('ALPHA-01') &&
+      backlog.mitigatedIds.includes('ALPHA-02') &&
+      backlog.mitigatedIds.includes('ALPHA-04'),
+    `Expected ALPHA-01, ALPHA-02, and ALPHA-04 mitigated, got ${backlog.mitigatedIds.join(',')}`,
   );
   const ids = backlog.findings.map((f) => f.id);
-  assert.ok(ids.includes('ALPHA-04') && ids.includes('ALPHA-05'), `Expected ALPHA-04 and ALPHA-05 cross-venue missions, got ${ids.join(',')}`);
+  assert.ok(ids.includes('ALPHA-05') || ids.includes('ALPHA-06'), `Expected remaining ALPHA backlog missions, got ${ids.join(',')}`);
 });
 
 test('core-safety-guard enforces Hard OOS Benchmark gate on pre-merge qwen4/core-auto -> main', () => {

@@ -192,5 +192,52 @@ describe('PolyKit v4 Honest 0%-Fee Maker Ambush, Kỳ-Chính Baskets, and WarPos
       { dbPath, now },
     );
     expect(okBasket.blocked).toBe(false);
+
+    // P2-1: --skip-clob-check on add-basket is blocked by poly-risk-guard
+    const skipBasket = evaluateToolCall(
+      {
+        tool_name: 'Bash',
+        tool_input: {
+          command: `poly-ledger add-basket --skip-clob-check --theme equities-macro --strategy negrisk-structural-arb --confidence 0.78 --thesis "Bypass attempt" --legs '${JSON.stringify([
+            { marketId: '0xb1', side: 'YES', sizeUsd: 9, entryPrice: 0.4, estProbYes: 0.52, role: 'CHINH' },
+          ])}'`,
+        },
+      },
+      { dbPath, now },
+    );
+    expect(skipBasket.code).toBe('P3_SKIP_CLOB_FORBIDDEN');
+  });
+
+  it('ALPHA-04: sweepAndFillMakerAmbushes auto-cancels adverse resting bids via evaluateMakerQuoteMaintenance (CANCEL_ADVERSE)', async () => {
+    const amb = placeMakerAmbush(store, {
+      conditionId: '0xadverse1',
+      question: 'Will CPI print below 3.0%?',
+      tokenId: 'tok-adverse-yes',
+      side: 'YES',
+      limitPrice: 0.45,
+      sizeUsd: 15,
+      estProbYes: 0.56,
+      confidence: 0.75,
+      strategyArm: 'cross-venue-price-transfer',
+      theme: 'macro',
+      thesis: 'Kalshi cross-venue transfer resting bid',
+      nowMs: now,
+    });
+    expect(amb.status).toBe('resting');
+
+    // Reference fair value collapses from 0.56 -> 0.42 (adverse move) -> CANCEL_ADVERSE before fill
+    const filled = await sweepAndFillMakerAmbushes(store, {
+      nowMs: now + 5_000,
+      quoteProbe: async () => ({
+        bestAsk: 0.44,
+        lowestPrintSincePlacement: 0.44,
+        currentFairProbYes: 0.42,
+        refQuoteAgeMs: 1_000,
+        toxicityScore: 0.82,
+      }),
+    });
+    expect(filled).toHaveLength(0);
+    const updated = listMakerAmbushes(store, { restingOnly: false, nowMs: now + 5_000 }).find((r) => r.id === amb.id);
+    expect(updated?.status).toBe('cancelled');
   });
 });
