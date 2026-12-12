@@ -83,13 +83,15 @@ function tokenizeArgs(cmd) {
   for (let i = 0; i < cmd.length; i += 1) {
     const ch = cmd[i];
     if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < cmd.length) { cur += cmd[++i]; continue; }
+      if (ch === '\\' && quote === '"' && i + 1 < cmd.length && /["\\$`]/.test(cmd[i + 1])) { cur += cmd[++i]; continue; }
       if (ch === quote) { quote = ''; continue; }
       cur += ch;
     } else if (ch === '\'' || ch === '"') {
       quote = ch;
-    } else if (ch === '\\' && i + 1 < cmd.length && /[\s'"\\;|&()]/.test(cmd[i + 1])) {
-      cur += cmd[++i];
+    } else if (ch === '\\' && i + 1 < cmd.length && cmd[i + 1] !== '\n') {
+      // Preserve literal backslash only inside Windows drive paths (e.g. C:\Program Files\...)
+      if (/^[A-Za-z]:/.test(cur)) cur += ch;
+      else cur += cmd[++i];
     } else if (/\s/.test(ch)) {
       if (cur) { tokens.push(cur); cur = ''; }
     } else {
@@ -100,15 +102,46 @@ function tokenizeArgs(cmd) {
   return tokens;
 }
 
+const WRAPPER_BINS = new Set(['env', 'command', 'exec', 'nohup', 'time', 'sudo']);
+
+function unwrapLeadingTokens(tokens) {
+  let i = 0;
+  while (i < tokens.length) {
+    const t = tokens[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) { i += 1; continue; }
+    const base = t.replace(/^.*[/\\]/, '').toLowerCase();
+    if (WRAPPER_BINS.has(base)) {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith('-')) i += 1;
+      continue;
+    }
+    if (base === 'timeout') {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith('-')) i += 1;
+      if (i < tokens.length) i += 1; // duration arg
+      continue;
+    }
+    break;
+  }
+  return tokens.slice(i);
+}
+
 function isForcePushCommand(cmd, depth = 0) {
-  if (depth > 3) return false;
+  if (depth > 3) return true; // Fail-closed on excessive shell nesting
   for (const seg of splitShellSegments(String(cmd || ''))) {
-    const tokens = tokenizeArgs(seg);
+    const tokens = unwrapLeadingTokens(tokenizeArgs(seg));
     if (tokens.length === 0) continue;
     const base0 = tokens[0].replace(/^.*[/\\]/, '').toLowerCase();
     if (/^(?:sh|bash|zsh|dash|ksh)(?:\.exe)?$/.test(base0)) {
-      const cIdx = tokens.findIndex((t, i) => i > 0 && /^-[a-zA-Z]*c$/.test(t));
-      if (cIdx > 0 && tokens[cIdx + 1] && isForcePushCommand(tokens[cIdx + 1], depth + 1)) return true;
+      const cIdx = tokens.findIndex((t, i) => i > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
+      if (cIdx > 0) {
+        let next = cIdx + 1;
+        while (next < tokens.length && (tokens[next] === '--' || tokens[next].startsWith('-'))) next += 1;
+        if (next < tokens.length && isForcePushCommand(tokens[next], depth + 1)) return true;
+      }
+    } else if (/^(?:pwsh|powershell|cmd)(?:\.exe)?$/.test(base0)) {
+      const cIdx = tokens.findIndex((t, i) => i > 0 && /^(?:-c|-command|\/c)$/i.test(t));
+      if (cIdx > 0 && tokens[cIdx + 1] && isForcePushCommand(tokens.slice(cIdx + 1).join(' '), depth + 1)) return true;
     }
     const gitIdx = tokens.findIndex((t) => {
       const b = t.replace(/^.*[/\\]/, '').toLowerCase();
