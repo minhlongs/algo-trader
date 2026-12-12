@@ -20,7 +20,14 @@ import {
   shouldRunMultiAssetShadowScan,
 } from './desk-watchdog-core.mjs';
 
-let multiAssetScanInFlight = false;
+let activeMultiAssetPid = 0;
+
+function killProcessGroup(pid, signal) {
+  if (!Number.isInteger(pid) || pid <= 1) return;
+  try { process.kill(-pid, signal); } catch {
+    try { process.kill(pid, signal); } catch { /* already gone */ }
+  }
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,25 +114,39 @@ function terminateTree(pids) {
   }
 }
 
-function maybeTriggerMultiAssetShadowScan(paths, history, nowMs, pauseAll) {
+function maybeTriggerMultiAssetShadowScan(paths, history, nowMs, pauseAll, halted) {
   const lastRunMs = Number(history.lastMultiAssetScanMs || 0);
-  if (!shouldRunMultiAssetShadowScan({ nowMs, lastRunMs, paused: pauseAll, inFlight: multiAssetScanInFlight })) {
+  if (!shouldRunMultiAssetShadowScan({ nowMs, lastRunMs, paused: pauseAll, halted, inFlight: activeMultiAssetPid > 0 })) {
     return;
   }
-  multiAssetScanInFlight = true;
-  history.lastMultiAssetScanMs = nowMs;
   try {
     const child = spawn(
-      'pnpm',
-      ['exec', 'tsx', 'src/desk/cli/cashclaw-cli.ts', 'paper-ledger', 'multi-asset-scan', '--live', '--record-shadow'],
-      { cwd: paths.repoRoot, stdio: 'ignore' },
+      process.execPath,
+      ['--import', 'tsx', 'src/desk/cli/cashclaw-cli.ts', 'paper-ledger', 'multi-asset-scan', '--live', '--record-shadow'],
+      { cwd: paths.repoRoot, detached: true, stdio: 'ignore' },
     );
-    const killer = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* ignore */ } }, 25_000);
-    const done = (tag) => { clearTimeout(killer); multiAssetScanInFlight = false; logLine(paths, `[MULTI-ASSET] ${tag}`); };
+    const pid = Number(child.pid || 0);
+    if (pid <= 1) return;
+    activeMultiAssetPid = pid;
+    history.lastMultiAssetScanMs = nowMs;
+    let settled = false;
+    let killEscalator = null;
+    const done = (tag) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(termTimer);
+      if (killEscalator) clearTimeout(killEscalator);
+      if (activeMultiAssetPid === pid) activeMultiAssetPid = 0;
+      logLine(paths, `[MULTI-ASSET] ${tag}`);
+    };
+    const termTimer = setTimeout(() => {
+      killProcessGroup(pid, 'SIGTERM');
+      killEscalator = setTimeout(() => { killProcessGroup(pid, 'SIGKILL'); done('timeout-sigkill'); }, 5_000);
+    }, 25_000);
     child.once('close', (code) => done(`exit=${code ?? 'sig'}`));
     child.once('error', (err) => done(`err=${err?.message || err}`));
   } catch (err) {
-    multiAssetScanInFlight = false;
+    activeMultiAssetPid = 0;
     logLine(paths, `[MULTI-ASSET] spawn-err=${err?.message || err}`);
   }
 }
@@ -187,7 +208,7 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
       logLine(paths, `[DEGRADED_HALT] ${msg}`);
       notifyDegradedHalt(msg);
     }
-    maybeTriggerMultiAssetShadowScan(paths, history, nowMs, pauseAll);
+    maybeTriggerMultiAssetShadowScan(paths, history, nowMs, pauseAll, tick.failClosedTriggered);
     writeJsonAtomic(paths.historyPath, history);
   }
 
@@ -226,7 +247,11 @@ async function main() {
     const existing = readPid();
     if (existing !== process.pid && isWatchdogPidAlive(existing)) process.exit(0);
     writeJsonAtomic(paths.pidPath, process.pid);
-    const cleanup = () => { try { if (readPid() === process.pid) fs.unlinkSync(paths.pidPath); } catch { /* ignore */ } process.exit(0); };
+    const cleanup = () => {
+      if (activeMultiAssetPid > 1) killProcessGroup(activeMultiAssetPid, 'SIGTERM');
+      try { if (readPid() === process.pid) fs.unlinkSync(paths.pidPath); } catch { /* ignore */ }
+      process.exit(0);
+    };
     process.on('SIGTERM', cleanup);
     process.on('SIGINT', cleanup);
     logLine(paths, `[START] Watchdog daemon PID ${process.pid}`);

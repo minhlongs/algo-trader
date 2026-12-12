@@ -245,11 +245,15 @@ test('cool-fast profile trims M1 Max peak wattage/RAM and adaptive quiet cooldow
   assert.equal(computeAdaptiveQuietCooldownMs({ handoff: { tradesEnteredLastTurn: 0, lastMode: 'watch', consecutiveZeroTradeTurns: 6 } }), 25_000);
 });
 
-test('shouldRunMultiAssetShadowScan enforces 30m cadence, pause-all respect, and inFlight guard', () => {
+test('shouldRunMultiAssetShadowScan enforces 30m cadence, pause-all/halt respect, skew, and inFlight guard', () => {
   const nowMs = 1_800_000_000_000;
   assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: 0, paused: false, inFlight: false }), true);
   assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: 0, paused: true, inFlight: false }), false);
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: 0, halted: true, inFlight: false }), false);
   assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: 0, paused: false, inFlight: true }), false);
   assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: nowMs - 10 * 60_000 }), false);
   assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: nowMs - 30 * 60_000 }), true);
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: nowMs + 31 * 60_000 }), true);
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs: Number.NaN, lastRunMs: 0 }), false);
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs, lastRunMs: 0, intervalMs: 0 }), false);
 });
