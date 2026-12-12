@@ -99,12 +99,17 @@ test('runSafeMainMerge serializes 2 worktree slots with automatic rebase onto ad
     git(wt2, ['add', 'b.txt']);
     git(wt2, ['commit', '-m', 'feat: slot 2']);
 
-    const m1 = runSafeMainMerge({ mainRoot: mainRepo, worktreePath: wt1, branch: 'slot-1', slot: 1, leaseRootDir, skipBuild: true, skipOos: true });
+    // Fail-closed: missing chain-core.json must refuse merge with MISSING_REVIEWER
+    const denied = runSafeMainMerge({ mainRoot: mainRepo, worktreePath: wt1, branch: 'slot-1', slot: 1, leaseRootDir, skipBuild: true, skipOos: true });
+    assert.equal(denied.ok, false);
+    assert.equal(denied.code, 'MISSING_REVIEWER');
+
+    const m1 = runSafeMainMerge({ mainRoot: mainRepo, worktreePath: wt1, branch: 'slot-1', slot: 1, leaseRootDir, skipBuild: true, skipOos: true, skipReviewerCheck: true });
     assert.equal(m1.ok, true);
     assert.equal(m1.rebased, false);
 
     // Slot 2 branched before Slot 1 merged -> must auto-rebase and merge cleanly
-    const m2 = runSafeMainMerge({ mainRoot: mainRepo, worktreePath: wt2, branch: 'slot-2', slot: 2, leaseRootDir, skipBuild: true, skipOos: true });
+    const m2 = runSafeMainMerge({ mainRoot: mainRepo, worktreePath: wt2, branch: 'slot-2', slot: 2, leaseRootDir, skipBuild: true, skipOos: true, skipReviewerCheck: true });
     assert.equal(m2.ok, true);
     assert.equal(m2.rebased, true);
     assert.equal(fs.existsSync(path.join(mainRepo, 'a.txt')), true);
