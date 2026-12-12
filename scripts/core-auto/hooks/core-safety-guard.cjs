@@ -374,24 +374,31 @@ function checkBashCommand(cmd) {
     const norm = s.trim().replace(/\s+/g, ' ');
     const guardPath = path.join(stateDir, 'bash-loop-guard.json');
     const now = Date.now();
-    let prev = { cmd: '', count: 0, updatedAtMs: 0 };
+    let history = [];
     try {
       if (fs.existsSync(guardPath)) {
-        prev = JSON.parse(fs.readFileSync(guardPath, 'utf8')) || prev;
+        const parsed = JSON.parse(fs.readFileSync(guardPath, 'utf8'));
+        if (Array.isArray(parsed?.history)) {
+          history = parsed.history.filter((e) => e && typeof e.cmd === 'string' && now - Number(e.ts || 0) < 10 * 60 * 1000);
+        } else if (parsed?.cmd && now - Number(parsed.updatedAtMs || 0) < 10 * 60 * 1000) {
+          for (let i = 0; i < Number(parsed.count || 0); i += 1) history.push({ cmd: parsed.cmd, ts: Number(parsed.updatedAtMs) });
+        }
       }
     } catch {
-      prev = { cmd: '', count: 0, updatedAtMs: 0 };
+      history = [];
     }
-    const nextCount = prev.cmd === norm && now - Number(prev.updatedAtMs || 0) < 10 * 60 * 1000 ? Number(prev.count || 0) + 1 : 1;
+    history.push({ cmd: norm, ts: now });
+    if (history.length > 8) history = history.slice(-8);
+    const repeatCount = history.filter((e) => e.cmd === norm).length;
     try {
       fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(guardPath, JSON.stringify({ cmd: norm, count: nextCount, updatedAtMs: now }), { mode: 0o600 });
+      fs.writeFileSync(guardPath, JSON.stringify({ history, updatedAtMs: now }), { mode: 0o600 });
     } catch {
       // Non-fatal state write
     }
-    if (nextCount >= 3) {
+    if (repeatCount >= 3) {
       deny(
-        `C6_REPEAT_TOOL_LOOP: You already ran "${norm.slice(0, 80)}" ${nextCount} times in a row. STOP repeating the same Bash command — write your final wave summary / handoff and end your turn now.`,
+        `C6_REPEAT_TOOL_LOOP: You already ran "${norm.slice(0, 80)}" ${repeatCount} times in the last ${history.length} Bash calls (including alternating A/B loops). STOP repeating — write your final wave summary / handoff and end your turn now.`,
       );
     }
   }

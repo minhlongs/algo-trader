@@ -205,7 +205,9 @@ test('core-safety-guard breaks degenerate consecutive identical Bash loops on 3r
         encoding: 'utf8',
       });
     assert.equal(runBash('git log --oneline -1').status, 0);
+    assert.equal(runBash('git status --short').status, 0);
     assert.equal(runBash('git log --oneline -1').status, 0);
+    assert.equal(runBash('git status --short').status, 0);
     const third = runBash('git log --oneline -1');
     assert.equal(third.status, 2);
     assert.match(third.stderr, /C6_REPEAT_TOOL_LOOP/);
