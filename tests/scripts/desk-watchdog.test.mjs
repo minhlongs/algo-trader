@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import {
   DEFAULT_WATCHDOG_CONFIG,
@@ -10,6 +13,10 @@ import {
 } from '../../scripts/polykit-metal/desk-watchdog-core.mjs';
 import { classifyCoreWaveExit } from '../../scripts/core-auto/qwen-code.mjs';
 import { buildTrustedClaudeJson } from '../../scripts/polykit-metal/polykit-metal.mjs';
+import { readModuleTreeSafe } from '../../scripts/core-opt-metrics.mjs';
+
+const require = createRequire(import.meta.url);
+const { formatCompactPoly } = require('../../scripts/polykit-metal/hooks/poly-metal-relay.cjs');
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const SAFETY_GUARD_PATH = path.join(REPO_ROOT, 'scripts/core-auto/hooks/core-safety-guard.cjs');
@@ -156,4 +163,61 @@ test('polykit-metal buildTrustedClaudeJson preserves existing state and pre-seed
   assert.equal(merged.projects['/other'].hasTrustDialogAccepted, true);
   assert.equal(merged.projects['/Users/macbook/.local/share/polykit-metal/desk-workspace'].hasTrustDialogAccepted, true);
   assert.equal(merged.projects['/Users/macbook'].hasTrustDialogAccepted, true);
+});
+
+test('watchdog 3-tick backend hysteresis prevents false restarts and codeStaleSec catches hung qwen-code waves', () => {
+  const nowMs = 1_800_000_000_000;
+  // Transient 1/3 and 2/3 backend misses -> wait-hysteresis (never burn restart budget!)
+  const miss1 = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: false, consecutiveFailures: 1 },
+    poly: { alive: true, staleSec: 20 },
+    code: { alive: true, staleSec: 300 },
+  });
+  assert.equal(miss1.services.backend.action, 'wait-hysteresis');
+  assert.equal(miss1.alerts.length, 0);
+
+  // 3/3 sustained down -> restart
+  const miss3 = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: false, consecutiveFailures: 3 },
+    poly: { alive: true, staleSec: 20 },
+    code: { alive: true, staleSec: 300 },
+  });
+  assert.equal(miss3.services.backend.action, 'restart');
+
+  // Hung qwen-code wave (> 45 min = 2700s) -> restart
+  const hungCode = evaluateWatchdogTick({
+    nowMs,
+    backend: { alive: true, consecutiveFailures: 0 },
+    poly: { alive: true, staleSec: 20 },
+    code: { alive: true, staleSec: 2800 },
+  });
+  assert.equal(hungCode.services.code.action, 'restart');
+  assert.match(hungCode.services.code.reason, /heartbeat-zombie-stall/);
+});
+
+test('readModuleTreeSafe scans barrel + companion modules and poly-metal-relay forces deep-tournament after >=6 zero-trade watch turns', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mod-tree-test-'));
+  try {
+    const dir = path.join(tmpDir, 'src/desk/paper-recorder');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'poly-realtime-streamer.ts'), "export * from './poly-realtime-streamer-entry-gate';\n");
+    fs.writeFileSync(path.join(dir, 'poly-realtime-streamer-entry-gate.ts'), 'export function evaluateLongshotCalibrationGuard() { return true; }\n');
+    const combined = readModuleTreeSafe(tmpDir, 'src/desk/paper-recorder/poly-realtime-streamer.ts');
+    assert.match(combined, /evaluateLongshotCalibrationGuard/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const starved = formatCompactPoly({
+    sessionSeq: 1054,
+    lastMode: 'watch',
+    tradesEnteredLastTurn: 0,
+    consecutiveZeroTradeTurns: 7,
+    recommendedNextMode: 'watch',
+    firstSafeStep: 'Run watch',
+  });
+  assert.match(starved, /RecommendedNextMode=deep-tournament/);
+  assert.match(starved, /scout-packet --limit 12/);
 });

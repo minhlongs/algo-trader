@@ -10,6 +10,8 @@
 export const DEFAULT_WATCHDOG_CONFIG = Object.freeze({
   pollSec: 30,
   polyStaleSec: 900, // 15 min without poly-next-input.json update => zombie stall
+  codeStaleSec: 2700, // 45 min without chain-core/core-next-input progress => hung wave
+  backendFailureThreshold: 3, // 3 consecutive failed ticks (90s) before restarting backend
   maxRestartsPerHour: 5,
   backoffSec: [5, 15, 45, 90, 180],
 });
@@ -34,6 +36,8 @@ export function evaluateServiceHealth({
   paused = false,
   staleSec = null,
   maxStaleSec = null,
+  consecutiveFailures = 1,
+  failureThreshold = 1,
   hardwareEmergency = false,
   restartTimestamps = [],
   nowMs,
@@ -83,6 +87,16 @@ export function evaluateServiceHealth({
   }
 
   const failureReason = !alive ? 'process-dead' : `heartbeat-zombie-stall(${Math.round(effectiveStaleSec)}s>${maxStaleSec}s)`;
+  if (!alive && failureThreshold > 1 && consecutiveFailures < failureThreshold) {
+    return {
+      name,
+      status: 'RECOVERING',
+      action: 'wait-hysteresis',
+      reason: `transient-probe-miss(${consecutiveFailures}/${failureThreshold}):${failureReason}`,
+      restartsLastHour,
+      staleSec: effectiveStaleSec,
+    };
+  }
   if (restartsLastHour >= config.maxRestartsPerHour) {
     return {
       name,
@@ -129,6 +143,8 @@ export function evaluateWatchdogTick({
       name: 'backend',
       alive: Boolean(backend?.alive),
       paused: Boolean(backend?.paused),
+      consecutiveFailures: Number(backend?.consecutiveFailures ?? (backend?.alive ? 0 : config.backendFailureThreshold)),
+      failureThreshold: config.backendFailureThreshold,
       hardwareEmergency: Boolean(backend?.hardwareEmergency),
       restartTimestamps: restartHistory.backend || [],
       nowMs,
@@ -149,6 +165,8 @@ export function evaluateWatchdogTick({
       name: 'code',
       alive: Boolean(code?.alive),
       paused: Boolean(code?.paused),
+      staleSec: code?.staleSec ?? null,
+      maxStaleSec: config.codeStaleSec,
       hardwareEmergency: Boolean(code?.hardwareEmergency),
       restartTimestamps: restartHistory.code || [],
       nowMs,
