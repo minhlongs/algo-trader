@@ -1141,8 +1141,9 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
     .option('--aggregate', 'Aggregate fleet-node-*.json from inbox into data/fleet-telemetry-summary.json')
     .option('--out <dir>', 'Directory to write fleet-node-<hash>.json when using --export')
     .option('--inbox <dir>', 'Directory containing fleet-node-*.json packets (default: data/fleet-inbox)')
+    .option('--target-git-sha <sha>', 'Exclude nodes not running this git SHA from fleet rollups')
     .option('--endpoint <url>', 'Optional HTTPS endpoint to POST anonymized telemetry when using --export')
-    .action(async (opts: { export?: boolean; aggregate?: boolean; out?: string; inbox?: string; endpoint?: string }) => {
+    .action(async (opts: { export?: boolean; aggregate?: boolean; out?: string; inbox?: string; targetGitSha?: string; endpoint?: string }) => {
       if (Number(Boolean(opts.export)) + Number(Boolean(opts.aggregate)) !== 1) {
         process.stderr.write('Error: provide exactly one of --export or --aggregate.\n');
         process.exitCode = 2;
@@ -1166,21 +1167,44 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           }
         }
         if (opts.endpoint) {
-          if (!/^https:\/\//i.test(opts.endpoint)) {
-            process.stderr.write('Error: --endpoint must use https://\n');
+          let parsedUrl: URL;
+          try {
+            parsedUrl = new URL(opts.endpoint);
+          } catch {
+            process.stderr.write('Error: --endpoint must be a valid https:// URL\n');
+            process.exitCode = 2;
+            return;
+          }
+          const host = parsedUrl.hostname.toLowerCase();
+          const isPrivateHost =
+            host === 'localhost' ||
+            host === '::1' ||
+            host === '[::1]' ||
+            host.endsWith('.local') ||
+            host.endsWith('.internal') ||
+            /^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+          if (parsedUrl.protocol !== 'https:' || isPrivateHost) {
+            process.stderr.write('Error: --endpoint must use public https:// host (private/loopback blocked)\n');
             process.exitCode = 2;
             return;
           }
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
           if (process.env.FLEET_TELEMETRY_TOKEN) headers.Authorization = `Bearer ${process.env.FLEET_TELEMETRY_TOKEN}`;
-          const res = await fetch(opts.endpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(packet),
-            signal: AbortSignal.timeout(6000),
-          });
-          if (!res.ok) {
-            process.stderr.write(`Error: telemetry endpoint HTTP ${res.status}\n`);
+          try {
+            const res = await fetch(parsedUrl.toString(), {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(packet),
+              redirect: 'error',
+              signal: AbortSignal.timeout(6000),
+            });
+            if (!res.ok) {
+              process.stderr.write(`Error: telemetry endpoint HTTP ${res.status}\n`);
+              process.exitCode = 1;
+              return;
+            }
+          } catch (err) {
+            process.stderr.write(`Error: telemetry endpoint request failed (${err instanceof Error ? err.message : 'network error'})\n`);
             process.exitCode = 1;
             return;
           }
@@ -1190,8 +1214,16 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
       }
       const inboxDir = opts.inbox ? path.resolve(opts.inbox) : path.join(dataDir, 'fleet-inbox');
       const outPath = path.join(dataDir, 'fleet-telemetry-summary.json');
-      const summary = aggregateFleetTelemetry(inboxDir, { outPath });
-      process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+      try {
+        const summary = aggregateFleetTelemetry(inboxDir, {
+          outPath,
+          targetGitSha: opts.targetGitSha?.trim() || undefined,
+        });
+        process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+      } catch (err) {
+        process.stderr.write(`Error: failed to aggregate fleet telemetry (${err instanceof Error ? err.message : String(err)})\n`);
+        process.exitCode = 1;
+      }
     });
 
   // ── paper-ledger tournament-tick (MTM/CLV + Bandit fast pruning) ────────────

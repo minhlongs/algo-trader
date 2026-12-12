@@ -5,7 +5,7 @@
  *  - Export allowlist: `nodeHash` (12-char SHA-256), `gitSha`, `postureMode`, aggregate scorecard,
  *    per-arm stats, `zeroTradeStreak`, and `multiAssetShadowCount`. Zero PII, secrets, or paths.
  *  - Aggregator: deduplicates `fleet-node-*.json` by `nodeHash` (latest wins), drops stale (> 24h)
- *    or malformed payloads, and surfaces fleet-wide `bleedingArms` for `qwen-code`.
+ *    or malformed payloads, clamps `wins <= closed`, and deterministically sorts `bleedingArms`.
  */
 
 import * as crypto from 'node:crypto';
@@ -46,6 +46,7 @@ const finiteOr = (v: unknown, fb: number): number => {
   const n = typeof v === 'number' ? v : Number(v);
   return Number.isFinite(n) ? n : fb;
 };
+const round2 = (n: number): number => Math.round(n * 100) / 100 || 0;
 
 export function computeAnonymousNodeHash(seed?: string): string {
   const raw = seed ?? `${os.hostname()}:${os.arch()}:${os.platform()}`;
@@ -77,15 +78,15 @@ export function exportAnonymizedNodeTelemetry(opts: {
       closedTrades = finiteOr(card.closed, 0);
       winRate = finiteOr(card.winRate, 0);
       brierScore = card.brierScore !== null && Number.isFinite(card.brierScore) ? Number(card.brierScore.toFixed(4)) : null;
-      const openMtmPnl = store.list({ status: 'open' }).reduce((a, r) => a + finiteOr(r.mtm_pnl, 0), 0);
+      const openMtmPnl = store.list({ status: 'open', limit: 1000 }).reduce((a, r) => a + finiteOr(r.mtm_pnl, 0), 0);
       postureMode = computeWarPosture({ dailyRealizedPnl: finiteOr(card.dailyRealizedPnl, 0), openMtmPnl, brierScore }).mode;
-      for (const row of store.list({ status: 'closed' })) {
-        const arm = String(row.strategy || 'unknown').slice(0, 48);
+      for (const row of store.list({ status: 'closed', limit: 10_000 })) {
+        const arm = String(row.strategy || 'unknown').trim().slice(0, 48) || 'unknown';
         const pnl = finiteOr(row.pnl, 0);
         const cur = armMap.get(arm) ?? { closed: 0, wins: 0, netPnlUsd: 0 };
         cur.closed += 1;
         if (pnl > 0) cur.wins += 1;
-        cur.netPnlUsd = Math.round((cur.netPnlUsd + pnl) * 100) / 100;
+        cur.netPnlUsd = round2(cur.netPnlUsd + pnl);
         armMap.set(arm, cur);
       }
     } finally { store.close(); }
@@ -115,10 +116,13 @@ export function aggregateFleetTelemetry(
       try {
         const raw = JSON.parse(fs.readFileSync(path.join(inboxDir, name), 'utf8')) as Partial<AnonymizedNodeTelemetry>;
         if (!raw || typeof raw !== 'object' || typeof raw.nodeHash !== 'string' || !/^[a-f0-9]{8,32}$/i.test(raw.nodeHash)) continue;
+        const nodeHash = raw.nodeHash.toLowerCase();
         const tsMs = Date.parse(String(raw.timestampIso ?? ''));
         if (!Number.isFinite(tsMs) || nowMs - tsMs > MAX_AGE_MS || tsMs > nowMs + 60_000) continue;
-        const prev = latestByNode.get(raw.nodeHash);
-        if (!prev || tsMs > prev.tsMs) latestByNode.set(raw.nodeHash, { tsMs, packet: raw as AnonymizedNodeTelemetry });
+        const prev = latestByNode.get(nodeHash);
+        if (!prev || tsMs > prev.tsMs) {
+          latestByNode.set(nodeHash, { tsMs, packet: { ...(raw as AnonymizedNodeTelemetry), nodeHash } });
+        }
       } catch { /* ignore malformed packet */ }
     }
   }
@@ -133,19 +137,22 @@ export function aggregateFleetTelemetry(
     if (finiteOr(packet.zeroTradeStreak, 0) >= 6) starvedNodes += 1;
     if (typeof packet.brierScore === 'number' && Number.isFinite(packet.brierScore)) briers.push(packet.brierScore);
     for (const a of Array.isArray(packet.armStats) ? packet.armStats : []) {
-      if (!a || typeof a.arm !== 'string') continue;
-      const cur = arms.get(a.arm) ?? { nodes: new Set<string>(), closed: 0, wins: 0, netPnlUsd: 0 };
+      const armName = typeof a?.arm === 'string' ? a.arm.trim() : '';
+      const closed = Math.max(0, Math.round(finiteOr(a?.closed, 0)));
+      if (!/^[a-zA-Z0-9._-]{1,48}$/.test(armName) || closed <= 0) continue;
+      const wins = Math.min(closed, Math.max(0, Math.round(finiteOr(a?.wins, 0))));
+      const cur = arms.get(armName) ?? { nodes: new Set<string>(), closed: 0, wins: 0, netPnlUsd: 0 };
       cur.nodes.add(packet.nodeHash);
-      cur.closed += Math.max(0, Math.round(finiteOr(a.closed, 0)));
-      cur.wins += Math.max(0, Math.round(finiteOr(a.wins, 0)));
-      cur.netPnlUsd = Math.round((cur.netPnlUsd + finiteOr(a.netPnlUsd, 0)) * 100) / 100;
-      arms.set(a.arm, cur);
+      cur.closed += closed;
+      cur.wins += wins;
+      cur.netPnlUsd = round2(cur.netPnlUsd + finiteOr(a?.netPnlUsd, 0));
+      arms.set(armName, cur);
     }
   }
 
-  const armRollup: FleetArmRollup[] = [...arms.entries()].map(([arm, v]) => ({
-    arm, reportingNodes: v.nodes.size, closed: v.closed, wins: v.wins, netPnlUsd: v.netPnlUsd,
-  }));
+  const armRollup: FleetArmRollup[] = [...arms.entries()]
+    .map(([arm, v]) => ({ arm, reportingNodes: v.nodes.size, closed: v.closed, wins: v.wins, netPnlUsd: v.netPnlUsd }))
+    .sort((a, b) => a.netPnlUsd - b.netPnlUsd || a.arm.localeCompare(b.arm));
   const bleedingArms = armRollup.filter(
     (a) => a.reportingNodes >= 2 && a.closed >= 6 && a.wins / a.closed < 0.35 && a.netPnlUsd <= -20,
   );
@@ -164,7 +171,10 @@ export function aggregateFleetTelemetry(
       fs.mkdirSync(path.dirname(opts.outPath), { recursive: true });
       fs.writeFileSync(tmp, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
       fs.renameSync(tmp, opts.outPath);
-    } catch { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+      throw err;
+    }
   }
   return summary;
 }
