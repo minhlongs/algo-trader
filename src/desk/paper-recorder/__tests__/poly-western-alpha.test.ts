@@ -754,7 +754,8 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     expect(signals[0].recommendedSide).toBe('NO');
     expect(signals[0].marketMidPrice).toBe(0.54);
     expect(signals[0].estimatedEdge).toBe(0.06);
-    // A single liquid market can never form an inversion pair
+    // A single NON-DAILY market can never form an inversion pair nor trigger the
+    // wave-76 daily-resolving fallback (24h..72h window only)
     expect(scanMonotonicityArbs(parsed.slice(0, 1), 'Bitcoin December Ladder', makeCtx())).toEqual([]);
   });
 
@@ -1112,6 +1113,89 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
   });
 
+  it('monotonicity engine emits daily-resolving discovery fallback when no structural arb fires (wave-76 starvation combat)', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    // Single daily-resolving market with no strike/calendar pair — no structural arb
+    // can fire, but the wave-76 fallback should emit on this high-liquidity daily market.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Crypto Target (No Ladder)',
+        markets: [
+          {
+            conditionId: '0xmono-daily-solo',
+            question: 'Will Bitcoin close above $105,000 today?',
+            description: 'Resolves Yes per the official daily close price published by major exchanges at 23:59 UTC.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.55", "0.45"]',
+            liquidity: '25000',
+            volume24hr: '40000',
+            endDate: in48h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    expect(parsed).toHaveLength(1);
+    const signals = scanMonotonicityArbs(parsed, 'Daily Crypto Target (No Ladder)', makeCtx());
+    // Fallback fires: single daily market with no pair still emits a discovery signal
+    expect(signals).toHaveLength(1);
+    expect(signals[0].kind).toBe('MONOTONIC_ARB');
+    expect(signals[0].conditionId).toBe('0xmono-daily-solo');
+    expect(signals[0].recommendedSide).toBe('YES'); // yesMid 0.55 >= 0.5
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
+    expect(signals[0].hoursToExpiry).toBe(48);
+    // Edge is conservative: 0.02 + |0.55 - 0.50| * 0.06 = 0.023
+    expect(signals[0].estimatedEdge).toBe(0.023);
+    // Last-resort dedup contract: rankScore must stay 0 so the scan's
+    // highest-rankScore-per-conditionId:side dedup ALWAYS prefers a real
+    // structural / endgame / whale signal on the same market (review M3).
+    expect(signals[0].rankScore).toBe(0);
+  });
+
+  it('monotonicity engine does NOT emit daily fallback when structural arb already fires (wave-76 isolation)', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    // Daily-resolving strike ladder WITH a valid inversion — structural arb fires,
+    // so the fallback must NOT also fire (no double-counting).
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Bitcoin Ladder (Valid Inversion)',
+        markets: [
+          {
+            conditionId: '0xmono-daily-valid-easy',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.42", "0.58"]',
+            liquidity: '22000',
+            endDate: in48h,
+          },
+          {
+            conditionId: '0xmono-daily-valid-hard',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.46", "0.54"]',
+            liquidity: '15000',
+            endDate: in48h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    const signals = scanMonotonicityArbs(parsed, 'Daily Bitcoin Ladder (Valid Inversion)', makeCtx());
+    // Structural arb fires (diff 0.04 >= strict 0.015), fallback does NOT fire.
+    // pickHarderNo = 15000 >= 22000 -> false, so the easier leg is faded via YES @ 0.42.
+    expect(signals).toHaveLength(1);
+    expect(signals[0].conditionId).toBe('0xmono-daily-valid-easy');
+    expect(signals[0].recommendedSide).toBe('YES');
+    expect(signals[0].estimatedEdge).toBe(0.06);
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb'); // NOT starvation
+  });
+
   it('monotonicity engine requires BOTH legs daily for relaxation (mixed 71h/73h pair stays strict)', () => {
     // Same strike stem + same expiry DAY (2026-12-14) but straddling the 72h
     // daily boundary: 71h leg is daily-resolving, 73h leg is NOT. diff 0.012
@@ -1150,6 +1234,13 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     const parsed = parseFixture(events);
     expect(parsed).toHaveLength(2);
     const signals = scanMonotonicityArbs(parsed, 'Boundary Straddle Ladder', makeCtx());
-    expect(signals).toHaveLength(0);
+    // Strict pair semantics preserved: NO structural signal fires (a per-leg || bug
+    // would emit YES @ 0.35 on the 71h leg). The ONLY signal is the wave-76 daily-
+    // resolving discovery fallback (side NO @ 0.65, tagged starvation), which is
+    // orthogonal to the pair relaxation under test.
+    expect(signals).toHaveLength(1);
+    expect(signals[0].recommendedSide).toBe('NO');
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
+    expect(signals[0].alphaSummary).toContain('Daily-resolving fallback');
   });
 });

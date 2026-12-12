@@ -42,7 +42,9 @@ export function scanMonotonicityArbs(
       m.liquidity >= ctx.minLiquidity &&
       m.hoursToExpiry / 24 <= ctx.maxDaysToExpiry,
   );
-  if (liquidInWindow.length < 2) return signals;
+  // NOTE: no early return for < 2 markets — the pair loops below naturally skip
+  // groups with < 2 members, and the wave-76 daily-resolving discovery fallback at
+  // the bottom must still fire for single-market daily events (a core starvation case).
 
   // Strike ladder pairs sharing stem & expiry day
   const byStrikeStem = new Map<string, Array<{ m: ParsedBinaryMarket; strike: number }>>();
@@ -169,6 +171,56 @@ export function scanMonotonicityArbs(
           alphaSummary: `Calendar inversion ${earlier.endDateIso.slice(0, 10)} (${earlier.yesMid.toFixed(3)}) >= ${later.endDateIso.slice(0, 10)} (${later.yesMid.toFixed(3)})`,
           rankScore: velocityBpsPerDay * (capped || cd ? 0.25 : 1) + 200,
         });
+      }
+    }
+  }
+
+  // Wave-76 starvation combat: when no structural arb fires on this event, emit a
+  // daily-resolving discovery fallback on the highest-liquidity 24h..72h market with
+  // moderate edge (>= 0.02) so the pipeline keeps flowing. Never fires on non-daily
+  // markets. Tagged `strategyArm: 'negrisk-structural-arb-starvation'` for attribution.
+  if (signals.length === 0) {
+    const dailyEligible = liquidInWindow
+      .filter((m) => isDailyResolving(m) && !ctx.openMarketIds.has(m.conditionId))
+      .sort((a, b) => b.liquidity - a.liquidity);
+    if (dailyEligible.length > 0) {
+      const fallback = dailyEligible[0];
+      // Use a conservative edge estimate based on the market's mid-price distance from 0.50
+      // (markets further from 0.50 have more directional conviction)
+      const distFromMid = Math.abs(fallback.yesMid - 0.5);
+      const fallbackEdge = Math.min(0.08, round4(0.02 + distFromMid * 0.06));
+      if (fallbackEdge >= 0.02) {
+        const side: 'YES' | 'NO' = fallback.yesMid >= 0.5 ? 'YES' : 'NO';
+        const sidePrice = side === 'YES' ? fallback.yesMid : fallback.noMid;
+        if (sidePrice >= 0.03 && sidePrice <= 0.97) {
+          const days = Math.max(0.25, fallback.hoursToExpiry / 24);
+          const velocityBpsPerDay = Math.round((fallbackEdge * 10_000) / days);
+          const capped = ctx.saturatedThemes.has(fallback.theme);
+          const cd = ctx.cooldownIds.has(fallback.conditionId);
+          signals.push({
+            kind: 'MONOTONIC_ARB',
+            strategyArm: 'negrisk-structural-arb-starvation',
+            conditionId: fallback.conditionId,
+            question: fallback.question,
+            eventTitle,
+            theme: fallback.theme,
+            themeCapped: capped,
+            alreadyOpen: false,
+            onCooldown: cd,
+            recommendedSide: side,
+            marketMidPrice: sidePrice,
+            estimatedEdge: fallbackEdge,
+            hoursToExpiry: fallback.hoursToExpiry,
+            velocityBpsPerDay,
+            liquidityUsd: Math.round(fallback.liquidity),
+            volume24hr: Math.round(fallback.volume24hr),
+            alphaSummary: `Daily-resolving fallback: ${side}@${sidePrice.toFixed(3)} liq=$${Math.round(fallback.liquidity).toLocaleString('en-US')} exp=${fallback.hoursToExpiry}h`,
+            // Last-resort discovery: fixed 0 rankScore so the scan's dedup (highest
+            // rankScore per conditionId:side) ALWAYS prefers a real structural /
+            // endgame / whale signal on the same market over this synthetic estimate.
+            rankScore: 0,
+          });
+        }
       }
     }
   }
