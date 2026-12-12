@@ -24,6 +24,7 @@ import {
   evaluateExtendedAlphaMissions,
   discoverEvergreenMissions,
 } from './core-opt-evergreen-queue.mjs';
+import { evaluateLivePolyLogTriggers } from './core-opt-live-triggers.mjs';
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
@@ -138,7 +139,16 @@ export function readQuantLinterStats(opts = {}) {
       process.env.POLYKIT_QUANT_LINTER_PATH ||
       path.join(defaultStateDir, 'quant-linter.jsonl'),
   );
-  const stats = { path: linterPath, available: fs.existsSync(linterPath), lint24h: 0, L1: 0, L2: 0, L3: 0, L4: 0 };
+  const stats = {
+    path: linterPath,
+    available: fs.existsSync(linterPath),
+    lint24h: 0,
+    L1: 0,
+    L2: 0,
+    L3: 0,
+    L4: 0,
+    latestEventMs: 0,
+  };
   if (!stats.available) return stats;
   try {
     const lines = fs.readFileSync(linterPath, 'utf8').trim().split('\n').filter(Boolean).slice(-500);
@@ -152,6 +162,7 @@ export function readQuantLinterStats(opts = {}) {
       const ts = row?.ts ? Date.parse(row.ts) : Number(row?.tsMs ?? NaN);
       if (!Number.isFinite(ts) || ts < cutoffMs) continue;
       stats.lint24h += 1;
+      if (ts > stats.latestEventMs) stats.latestEventMs = ts;
       for (const f of Array.isArray(row.findings) ? row.findings : []) {
         const code = typeof f === 'string' ? f : String(f?.code || '');
         if (code.startsWith('L1')) stats.L1 += 1;
@@ -757,6 +768,18 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
     }
   } catch { /* non-fatal fleet telemetry read */ }
 
+  // Live qwen-poly -> qwen-code closed-loop triggers (PM-LIVE-LINTER, PM-LIVE-DEVIL-AB, PM-LIVE-MULTI-ASSET)
+  if (opts.includeLiveTriggers !== false) {
+    findings.push(
+      ...evaluateLivePolyLogTriggers({
+        cwd,
+        mainRepoRoot: resolveMainRepoRoot(cwd),
+        postmortem,
+        nowMs,
+      }),
+    );
+  }
+
   // ALPHA-04: Wire Non-Candle Cross-Venue Price-Transfer + Maker Auto-Cancel into scout-packet & ambush sweep
   const crossVenueExists = fs.existsSync(
     path.join(cwd, 'src/desk/paper-recorder/poly-cross-venue-transfer-engine.ts'),
@@ -845,7 +868,7 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
  * otherwise sleeps cleanly to reserve 100% CPU/GPU for `qwen-poly`.
  */
 export async function evaluateWakeDecision(cwd, opts = {}) {
-  const idleSleepSec = Math.max(30, Number(opts.idleSleepSec ?? process.env.QWEN_CODE_IDLE_POLL_SEC) || 300);
+  const idleSleepSec = Math.max(30, Number(opts.idleSleepSec ?? process.env.QWEN_CODE_IDLE_POLL_SEC) || 180);
   const postmortem = analyzeTradeLedgerPostMortem(cwd, opts);
   if (postmortem.dbReadError) {
     return {
