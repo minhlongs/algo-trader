@@ -64,7 +64,7 @@ function resolvePaths(overrides = {}) {
   };
 }
 
-const MAX_RELAYS_PER_SESSION = Number(process.env.POLYKIT_MAX_RELAYS_PER_SESSION) || 4;
+const MAX_RELAYS_PER_SESSION = Number(process.env.POLYKIT_MAX_RELAYS_PER_SESSION) || 3;
 const MAX_TRANSCRIPT_BYTES = Number(process.env.POLYKIT_MAX_TRANSCRIPT_BYTES) || 360_000;
 const MAX_GATE_RETRIES = 2;
 
@@ -232,6 +232,21 @@ function classifyAppleHardware(hw) {
   return { level: 'NORMAL', cooldownMs: 0, reasons: [] };
 }
 
+function computeAdaptiveQuietCooldownMs({ handoff, hasActiveAlerts = false } = {}) {
+  if (hasActiveAlerts) return 0;
+  const entered = Number(handoff?.tradesEnteredLastTurn ?? 0);
+  if (Number.isFinite(entered) && entered > 0) return 0;
+  const streak = Number(handoff?.consecutiveZeroTradeTurns ?? 0);
+  const mode = String(handoff?.lastMode || 'watch').toLowerCase();
+  if (Number.isFinite(streak) && streak >= 5) {
+    return Math.max(0, Number(process.env.POLYKIT_QUIET_STREAK_COOLDOWN_MS ?? 25_000) || 0);
+  }
+  if (mode === 'watch') {
+    return Math.max(0, Number(process.env.POLYKIT_QUIET_WATCH_COOLDOWN_MS ?? 12_000) || 0);
+  }
+  return 0;
+}
+
 function sleepSync(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return;
   const sab = new SharedArrayBuffer(4);
@@ -379,6 +394,14 @@ function main() {
     }
     sleepSync(hwVerdict.cooldownMs);
     hwNote = `\n[HARDWARE-BRAKE ${hwVerdict.level}: cooled ${hwVerdict.cooldownMs / 1000}s (${hwVerdict.reasons.join(', ')})]`;
+  } else {
+    const packetTextQuiet = readCyclePacketQuiet();
+    const hasActiveAlerts = /STOP_LOSS_WARNING|HARVEST_READY|THU_QUAN/i.test(packetTextQuiet);
+    const quietMs = computeAdaptiveQuietCooldownMs({ handoff, hasActiveAlerts });
+    if (quietMs > 0) {
+      sleepSync(quietMs);
+      hwNote = `\n[THERMAL-COOL-FAST: quiet cycle cooled ${(quietMs / 1000).toFixed(0)}s to keep M1 Max fan silent]`;
+    }
   }
 
   const prevLintRetries = sameSession ? Number(prevTracker.lintRetries || 0) : 0;
@@ -545,6 +568,7 @@ if (require.main === module) {
     resolvePaths,
     formatCompactPoly,
     classifyAppleHardware,
+    computeAdaptiveQuietCooldownMs,
     verifyInContextWarRoom,
     isClaudeProcessCommand,
   };

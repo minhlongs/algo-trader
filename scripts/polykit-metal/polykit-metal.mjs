@@ -692,7 +692,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
       POLYKIT_DEVIL_AB: '1',
       PAPER_TRADES_DB: dbPath,
       POLY_HANDOFF_PATH: handoffPath,
-      CLAUDE_CODE_MAX_THINKING_TOKENS: '512',
+      CLAUDE_CODE_MAX_THINKING_TOKENS: String(process.env.POLYKIT_MAX_THINKING_TOKENS || '256'),
       CLAUDE_CODE_DISABLE_THINKING: '0',
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '0',
@@ -1564,7 +1564,7 @@ async function cmdUi(cfg, openTerminal = false) {
       POLYKIT_SESSION_STARTED_AT_MS: String(startTs),
       PAPER_TRADES_DB: path.join(cfg.repoRoot, 'data', 'paper-trades.db'),
       POLY_HANDOFF_PATH: path.join(cfg.repoRoot, 'data', 'poly-next-input.json'),
-      CLAUDE_CODE_MAX_THINKING_TOKENS: '512',
+      CLAUDE_CODE_MAX_THINKING_TOKENS: String(process.env.POLYKIT_MAX_THINKING_TOKENS || '256'),
       CLAUDE_CODE_DISABLE_WATCH: '1',
       CLAUDE_CODE_MODEL_CAPABILITIES:
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
