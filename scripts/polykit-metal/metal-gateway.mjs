@@ -121,8 +121,11 @@ export function createMetalGatewayServer(opts = {}) {
   }
 
   const backendPort = Number(opts.backendPort) || 8090;
-  const holdTimeoutMs = Number(opts.holdTimeoutMs) || 45_000;
+  const holdTimeoutMs = Number(opts.holdTimeoutMs) || 95_000;
   const retryIntervalMs = Number(opts.retryIntervalMs) || 450;
+  const upstreamTtfbTimeoutMs = Number(opts.upstreamTtfbTimeoutMs) || 180_000;
+  const sseIdleTimeoutMs = Number(opts.sseIdleTimeoutMs) || 45_000;
+  const maxConcurrentMessages = Math.max(1, Number(opts.maxConcurrentMessages) || 4);
   const apiKeyFile = opts.apiKeyFile || '';
   const explicitToken = opts.expectedToken || '';
   const authRequired = Boolean(apiKeyFile || explicitToken);
@@ -133,10 +136,12 @@ export function createMetalGatewayServer(opts = {}) {
   const agent = new http.Agent({
     keepAlive: true,
     keepAliveMsecs: 30_000,
-    maxSockets: 32,
-    maxFreeSockets: 8,
+    maxSockets: 8,
+    maxFreeSockets: 4,
     scheduling: 'lifo',
   });
+
+  let activeMessageRequests = 0;
 
   let wakeInFlight = false;
   let lastWakeTs = 0;
@@ -255,6 +260,23 @@ export function createMetalGatewayServer(opts = {}) {
       forwardHeaders['x-api-key'] = expectedToken;
     }
 
+    const isMessagesRoute = reqUrl.startsWith('/v1/messages');
+    if (isMessagesRoute && activeMessageRequests >= maxConcurrentMessages) {
+      clientRes.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '2' });
+      clientRes.end(JSON.stringify({ error: { type: 'rate_limit_error', message: 'metal-gateway concurrency limit reached' } }));
+      return;
+    }
+    if (isMessagesRoute) activeMessageRequests += 1;
+    let releasedConcurrency = false;
+    const releaseConcurrency = () => {
+      if (isMessagesRoute && !releasedConcurrency) {
+        releasedConcurrency = true;
+        activeMessageRequests = Math.max(0, activeMessageRequests - 1);
+      }
+    };
+    clientRes.once('close', releaseConcurrency);
+    clientRes.once('finish', releaseConcurrency);
+
     let attempt = 0;
     while (!clientRes.destroyed && !clientRes.writableEnded) {
       attempt += 1;
@@ -262,10 +284,17 @@ export function createMetalGatewayServer(opts = {}) {
         let settled = false;
         let clientAborted = false;
         let activeUpRes = null;
+        let ttfbTimer = null;
+        let idleTimer = null;
 
+        const clearTimers = () => {
+          if (ttfbTimer) { clearTimeout(ttfbTimer); ttfbTimer = null; }
+          if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+        };
         const finish = (result) => {
           if (settled) return;
           settled = true;
+          clearTimers();
           clientRes.removeListener('close', onClientClose);
           resolve(result);
         };
@@ -280,6 +309,7 @@ export function createMetalGatewayServer(opts = {}) {
             agent,
           },
           (upRes) => {
+            if (ttfbTimer) { clearTimeout(ttfbTimer); ttfbTimer = null; }
             activeUpRes = upRes;
             upRes.socket?.setNoDelay?.(true);
             // Retry 502/503 model-loading responses while within hold window (do NOT wake: backend is already booting)
@@ -296,6 +326,17 @@ export function createMetalGatewayServer(opts = {}) {
             delete resHeaders['upgrade'];
             clientRes.writeHead(upRes.statusCode || 200, resHeaders);
             clientRes.flushHeaders?.();
+            const armIdleTimer = () => {
+              if (idleTimer) clearTimeout(idleTimer);
+              idleTimer = setTimeout(() => {
+                upReq.destroy();
+                upRes.destroy();
+                clientRes.destroy();
+                finish({ retry: false, shouldWake: false });
+              }, sseIdleTimeoutMs);
+            };
+            armIdleTimer();
+            upRes.on('data', armIdleTimer);
             upRes.pipe(clientRes);
             upRes.on('end', () => finish({ retry: false, shouldWake: false }));
             upRes.on('close', () => finish({ retry: false, shouldWake: false }));
@@ -305,6 +346,15 @@ export function createMetalGatewayServer(opts = {}) {
             });
           },
         );
+
+        ttfbTimer = setTimeout(() => {
+          upReq.destroy();
+          if (!clientRes.headersSent) {
+            clientRes.writeHead(504, { 'Content-Type': 'application/json' });
+            clientRes.end(JSON.stringify({ error: { type: 'timeout_error', message: 'Local Metal backend TTFB timeout' } }));
+          }
+          finish({ retry: false, shouldWake: false });
+        }, upstreamTtfbTimeoutMs);
 
         function onClientClose() {
           if (!clientRes.writableEnded) {

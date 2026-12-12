@@ -215,7 +215,8 @@ function classifyAppleHardware(hw) {
     return { level: 'EMERGENCY_DISK', cooldownMs: 0, reasons: [`ssd=${ssd}GB<8.0GB`] };
   }
   if (hw.vmPressure >= 4) reasons.push(`vm_pressure=${hw.vmPressure}`);
-  if (swapPct >= 0.88 && hw.swapUsedMb >= 4096) reasons.push(`swap=${hw.swapUsedMb}MB`);
+  // Use absolute swap thresholds (macOS grows vm.swapusage dynamically in 1 GB chunks so % is often 75-95% even when healthy)
+  if (hw.swapUsedMb >= 16384) reasons.push(`swap=${hw.swapUsedMb}MB`);
   if (hw.load1 >= critLoad) reasons.push(`load1=${hw.load1}>=${critLoad}`);
   if (hw.thermalThrottled) reasons.push('thermal_throttle=active');
   if (reasons.length > 0) {
@@ -223,7 +224,7 @@ function classifyAppleHardware(hw) {
   }
 
   if (hw.vmPressure >= 2) reasons.push(`vm_pressure=${hw.vmPressure}`);
-  if (swapPct >= 0.75 && hw.swapUsedMb >= 3072) reasons.push(`swap=${hw.swapUsedMb}MB`);
+  if (hw.swapUsedMb >= 8192) reasons.push(`swap=${hw.swapUsedMb}MB`);
   if (hw.load1 >= warnLoad) reasons.push(`load1=${hw.load1}>=${warnLoad}`);
   if (ssd != null && ssd < 12.0) reasons.push(`ssd=${ssd}GB<12GB`);
   if (reasons.length > 0) {
@@ -234,7 +235,8 @@ function classifyAppleHardware(hw) {
 
 function parseSafeCooldownMs(raw, fallbackMs) {
   const n = Number(raw ?? fallbackMs);
-  return Number.isFinite(n) && n > 0 ? Math.min(n, 120_000) : 0;
+  // Strictly below Claude Code's 60s Stop hook timeout
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 45_000) : 0;
 }
 
 function computeAdaptiveQuietCooldownMs({ handoff, hasActiveAlerts = false, dbTrades = 0 } = {}) {
@@ -389,6 +391,9 @@ function main() {
   if (hwVerdict.level !== 'NORMAL') {
     try {
       ensureSecureStateDir(paths.stateDir);
+      if (fs.existsSync(paths.brakeLogPath) && fs.statSync(paths.brakeLogPath).size >= 2 * 1024 * 1024) {
+        try { fs.renameSync(paths.brakeLogPath, `${paths.brakeLogPath}.1`); } catch { /* ignore */ }
+      }
       fs.appendFileSync(
         paths.brakeLogPath,
         `${new Date().toISOString()} [${hwVerdict.level}] ${hwVerdict.reasons.join(',')} cool=${hwVerdict.cooldownMs}ms\n`,

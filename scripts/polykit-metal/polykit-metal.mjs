@@ -658,6 +658,9 @@ export function materializeRuntimeFiles(cfg, apiToken) {
   const hookCmdGuard = `${shQuote(nodeBin)} ${shQuote(cfg.riskGuardHookPath)}`;
   const hookCmdRelay = `${shQuote(nodeBin)} ${shQuote(cfg.relayHookPath)}`;
 
+  const planForCtx = computeMetalServerPlan(detectAppleHardware(), { modelPath: cfg.modelPath });
+  const maxContextTokens = Number(planForCtx.perSlotCtxSize || 65536);
+  const autoCompactTokens = Math.floor(maxContextTokens * 0.85);
   const settings = {
     $schema: 'https://json.schemastore.org/claude-code-settings.json',
     model: 'Qwen4-35B-A3B',
@@ -670,7 +673,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
     precomputeCompactionEnabled: false,
     idleCompaction: false,
     includeGitInstructions: false,
-    autoCompactWindow: 100000,
+    autoCompactWindow: autoCompactTokens,
     claudeMdExcludes: ['**/CLAUDE.md', '**/CLAUDE.local.md'],
     permissions: {
       allow: ['Bash(*)', 'Skill(*)'],
@@ -707,10 +710,8 @@ export function materializeRuntimeFiles(cfg, apiToken) {
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096',
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS:
-        String(process.env.POLYKIT_THERMAL_PROFILE || 'cool-fast').toLowerCase() === 'max' ? '65536' : '32768',
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW:
-        String(process.env.POLYKIT_THERMAL_PROFILE || 'cool-fast').toLowerCase() === 'max' ? '65536' : '28672',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(maxContextTokens),
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(autoCompactTokens),
       CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '1000',
       CLAUDE_CODE_MODEL_CAPABILITIES:
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
@@ -1576,7 +1577,10 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
     if (flags.hasTools) claudeArgs.push('--tools', 'Bash,Skill');
     if (flags.hasEffort) claudeArgs.push('--effort', 'low');
     if (flags.hasExcludeDynamic) claudeArgs.push('--exclude-dynamic-system-prompt-sections');
-    if (flags.hasAutocompact) claudeArgs.push('--autocompact', '100k');
+    const uiPlan = computeMetalServerPlan(detectAppleHardware(), { modelPath: cfg.modelPath });
+    const uiMaxCtx = Number(uiPlan.perSlotCtxSize || 65536);
+    const uiAutoCompact = Math.floor(uiMaxCtx * 0.85);
+    if (flags.hasAutocompact) claudeArgs.push('--autocompact', `${Math.floor(uiAutoCompact / 1000)}k`);
     if (flags.hasSystemPromptSnapshot) claudeArgs.push('--system-prompt-snapshot', 'on');
     if (flags.hasSystemPrompt) {
       claudeArgs.push('--system-prompt', LEAN_DESK_SYSTEM_PROMPT);
@@ -1614,10 +1618,9 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
       CLAUDE_CODE_NORMALIZE_PREFIX_CACHE: '1',
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS:
-        String(process.env.POLYKIT_THERMAL_PROFILE || 'cool-fast').toLowerCase() === 'max' ? '65536' : '32768',
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW:
-        String(process.env.POLYKIT_THERMAL_PROFILE || 'cool-fast').toLowerCase() === 'max' ? '65536' : '28672',
+      LIVE_TRADING_ENABLED: 'false',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(uiMaxCtx),
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(uiAutoCompact),
     };
     delete childEnv.ANTHROPIC_API_KEY;
     delete childEnv.ORCA_AGENT_HOOK_PORT;

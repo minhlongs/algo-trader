@@ -106,17 +106,20 @@ export function computeMetalServerPlan(hw, opts = {}) {
     };
   }
 
-  // Require >= 60 GB RAM (64/96/128 GB Max & Ultra) — or explicit >= 42 GB wired limit on 48 GB Macs —
-  // before disabling mmap (--load-mode none), so default 48 GB Macs (~36 GB wired limit) never hit swap.
   const isFullResident = ramGb >= 60 || (ramGb >= 48 && wiredLimitMb >= 43008);
   const tier = isFullResident ? 'max-resident-64gb+' : 'pro-max-mmap-36-48gb';
-  const loadMode = isFullResident ? 'none' : 'mmap';
-  const ctxSize = isFullResident && isMaxThermal ? 65536 : 32768;
+  // Zero-copy mmap on all Apple Silicon tiers avoids anonymous heap swap bloat on 64 GB Macs.
+  const loadMode = 'mmap';
+  // Total unified KV pool gives Slot 0 full per-slot ceiling + dedicated headroom for Slot 1 background/title calls.
+  const perSlotCtxSize = isFullResident ? 65536 : 32768;
+  const ctxSize = isFullResident ? 73728 : 36864;
   // 2 unified slots prevent Claude Code's small background title/topic call from evicting Slot 0's sticky KV cache
   const parallel = 2;
   const batchSize = isFullResident ? 2048 : 1024;
   const ubatchSize = isMaxThermal ? (isFullResident ? 2048 : 1024) : 512;
-  const kvType = isFullResident ? 'q8_0' : 'q4_0';
+  const kvTypeK = 'q8_0';
+  const kvTypeV = isFullResident ? 'q8_0' : 'q4_0';
+  const fitMode = isFullResident ? 'off' : 'on';
 
   const args = [
     'serve',
@@ -132,7 +135,7 @@ export function computeMetalServerPlan(hw, opts = {}) {
     String(parallel),
     '--kv-unified',
     '--kv-unified-per-slot',
-    String(ctxSize),
+    String(perSlotCtxSize),
     '--no-cache-idle-slots',
     '--cache-ram',
     '0',
@@ -156,7 +159,7 @@ export function computeMetalServerPlan(hw, opts = {}) {
     'Qwen4-35B-A3B',
     '--jinja',
     '--fit',
-    'off',
+    fitMode,
     '--batch-size',
     String(batchSize),
     '--ubatch-size',
@@ -164,20 +167,22 @@ export function computeMetalServerPlan(hw, opts = {}) {
     '--flash-attn',
     'on',
     '--cache-type-k',
-    kvType,
+    kvTypeK,
     '--cache-type-v',
-    kvType,
+    kvTypeV,
     '--spec-type',
     'draft-mtp',
     '--spec-draft-n-max',
-    '3',
+    '5',
     '--spec-draft-p-min',
-    '0.50',
+    '0.40',
     '--cache-type-k-draft',
-    kvType,
+    kvTypeK,
     '--cache-type-v-draft',
-    kvType,
-    '--no-reasoning-preserve',
+    kvTypeV,
+    '--reasoning-budget',
+    '512',
+    '--no-webui',
     '--metrics',
   ];
 
@@ -193,10 +198,14 @@ export function computeMetalServerPlan(hw, opts = {}) {
     tier,
     loadMode,
     ctxSize,
+    perSlotCtxSize,
     parallel,
     batchSize,
     ubatchSize,
-    kvType,
+    kvType: kvTypeK,
+    kvTypeK,
+    kvTypeV,
+    fitMode,
     threads,
     threadsBatch,
     host,

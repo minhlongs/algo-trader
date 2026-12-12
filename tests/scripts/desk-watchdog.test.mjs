@@ -227,15 +227,26 @@ test('readModuleTreeSafe scans barrel + companion modules and poly-metal-relay f
 test('cool-fast profile trims M1 Max peak wattage/RAM and adaptive quiet cooldown preserves 0ms active response', () => {
   const m1Max = { isAppleSilicon: true, totalRamGb: 64, pCores: 8, eCores: 2, wiredLimitMb: 50000 };
   const cool = computeMetalServerPlan(m1Max, { modelPath: '/tmp/m.gguf', thermalProfile: 'cool-fast' });
-  assert.equal(cool.args[cool.args.indexOf('--ctx-size') + 1], '32768');
+  assert.equal(cool.args[cool.args.indexOf('--ctx-size') + 1], '73728');
+  assert.equal(cool.args[cool.args.indexOf('--kv-unified-per-slot') + 1], '65536');
+  assert.equal(cool.args[cool.args.indexOf('--load-mode') + 1], 'mmap');
   assert.equal(cool.args[cool.args.indexOf('--ubatch-size') + 1], '512');
   assert.equal(cool.args[cool.args.indexOf('--threads') + 1], '4');
   assert.equal(cool.args[cool.args.indexOf('--threads-batch') + 1], '6');
   assert.equal(cool.args[cool.args.indexOf('--parallel') + 1], '2');
+  assert.equal(cool.args[cool.args.indexOf('--spec-draft-n-max') + 1], '5');
+  assert.equal(cool.args[cool.args.indexOf('--reasoning-budget') + 1], '512');
+  assert.equal(cool.args.includes('--no-reasoning-preserve'), false);
+  assert.equal(cool.args.includes('--no-webui'), true);
 
   const maxP = computeMetalServerPlan(m1Max, { modelPath: '/tmp/m.gguf', thermalProfile: 'max' });
-  assert.equal(maxP.args[maxP.args.indexOf('--ctx-size') + 1], '65536');
+  assert.equal(maxP.args[maxP.args.indexOf('--ctx-size') + 1], '73728');
   assert.equal(maxP.args[maxP.args.indexOf('--ubatch-size') + 1], '2048');
+
+  const tier36 = computeMetalServerPlan({ isAppleSilicon: true, totalRamGb: 36, pCores: 10, eCores: 4, wiredLimitMb: 0 }, { modelPath: '/tmp/m.gguf', thermalProfile: 'cool-fast' });
+  assert.equal(tier36.args[tier36.args.indexOf('--fit') + 1], 'on');
+  assert.equal(tier36.args[tier36.args.indexOf('--cache-type-k') + 1], 'q8_0');
+  assert.equal(tier36.args[tier36.args.indexOf('--cache-type-v') + 1], 'q4_0');
 
   // 0ms when trade entered or active stop-loss/harvest alert
   assert.equal(computeAdaptiveQuietCooldownMs({ handoff: { tradesEnteredLastTurn: 1, lastMode: 'watch', consecutiveZeroTradeTurns: 0 } }), 0);
