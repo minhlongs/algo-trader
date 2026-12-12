@@ -1,19 +1,37 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { shouldRunMultiAssetShadowScan } from './desk-watchdog-core.mjs';
 import { applySignedOtaRelease } from './fleet-ota-updater.mjs';
 
+function isPrivateOrReservedIp(ip) {
+  const clean = String(ip || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const fam = net.isIP(clean);
+  if (fam === 4) {
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(clean)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(clean)) return true;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(clean)) return true;
+    return false;
+  }
+  if (fam === 6) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('::ffff:')) return true;
+    if (/^(fe[89ab][0-9a-f]:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:)/.test(clean)) return true;
+    return false;
+  }
+  return false;
+}
+
 export function isSafePublicHttpsUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || '').trim());
     if (u.protocol !== 'https:') return false;
-    const h = u.hostname.toLowerCase();
-    if (!h || h === 'localhost' || h === '::1' || h === '[::1]') return false;
+    if (u.username || u.password) return false;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+    if (!h || h === 'localhost') return false;
     if (h.endsWith('.local') || h.endsWith('.internal')) return false;
-    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) return false;
-    if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return false;
-    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return false;
+    if (net.isIP(h) && isPrivateOrReservedIp(h)) return false;
     return true;
   } catch {
     return false;
@@ -77,9 +95,9 @@ export function maybeExportFleetTelemetry({
       try { process.kill(-pid, 'SIGTERM'); } catch { /* ignore */ }
       killEsc = setTimeout(() => {
         try { process.kill(-pid, 'SIGKILL'); } catch { /* ignore */ }
+        done('timeout-60s');
       }, 3000);
       killEsc.unref?.();
-      done('timeout-60s');
     }, 60_000);
     timer.unref?.();
     child.once('exit', (code, sig) => done(sig ? `sig=${sig}` : `exit=${code ?? 0}`));
