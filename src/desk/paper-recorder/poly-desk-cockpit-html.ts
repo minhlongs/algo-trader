@@ -126,7 +126,7 @@ function render(d) {
   document.getElementById('arms').innerHTML = '<table><thead><tr><th>ARM</th><th>STATUS</th><th>KELLY</th><th>A/B</th><th>GEN</th></tr></thead><tbody>' +
     armList.map(s => '<tr><td>' + esc(s.name) + '</td><td class="' + (s.status === 'active' ? 'pos' : 'dim') + '">' + esc(String(s.status ?? '').toUpperCase()) + '</td><td>' + num(s.kellyMultiplier, 1).toFixed(2) + 'x</td><td>' + num(s.alpha, 1) + '/' + num(s.beta, 1) + '</td><td>g' + num(s.generation, 1) + '</td></tr>').join('') + '</tbody></table>';
 
-  document.getElementById('feed').innerHTML = '<span class="amb">&#9656;</span> ' + esc(ho.lastSummary) + '\n<span class="cyn">Next:</span> ' + esc(ho.firstSafeStep);
+  document.getElementById('feed').innerHTML = '<span class="amb">&#9656;</span> ' + esc(ho.lastSummary) + '<br><span class="cyn">Next:</span> ' + esc(ho.firstSafeStep);
   document.getElementById('pillars').innerHTML = (Array.isArray(d.mentorPillars) ? d.mentorPillars : []).map(p => '<div class="pillar">' + esc(p) + '</div>').join('');
   const gList = Array.isArray(d.glossary) ? d.glossary : [];
   document.getElementById('glossary').innerHTML = gList.length === 0 ? '<div class="dim">Khong co ma canh bao VETO nao dang bat.</div>' :
@@ -135,9 +135,10 @@ function render(d) {
   const maHtml = ma && ma.available
     ? '<div style="margin-top:6px"><span class="dim">Multi-Asset 4-Sleeve:</span> <span class="' + (ma.stale ? 'dim' : 'pos') + '">' + esc(ma.regimeState) + (ma.stale ? ' (STALE)' : '') + '</span> | <span class="cyn">' + esc(ma.fundingSummary) + '</span> | <span class="amb">' + esc(ma.statArbSummary) + '</span> | Shadow=' + num(ma.shadowTradeCount) + '</div>'
     : '';
-  document.getElementById('hf').innerHTML = '<span class="dim">Unified Sleeve:</span> <span class="amb">PolyKit v4 (8 arms)</span> + <span class="cyn">HyperForest CEX/HL (Funding Carry &amp; L2 Maker)</span>' + maHtml;
+  document.getElementById('hf').innerHTML = '<span class="dim">Unified Sleeve:</span> <span class="amb">PolyKit v4 (' + armList.length + ' arms)</span> + <span class="cyn">HyperForest CEX/HL (Funding Carry &amp; L2 Maker)</span>' + maHtml;
 }
 
+fetch('/api/snapshot').then(r => r.ok ? r.json() : null).then(d => { if (d) render(d); }).catch(() => {});
 const es = new EventSource('/api/stream');
 es.onmessage = e => { try { render(JSON.parse(e.data)); } catch {} };
 es.onerror = () => { document.getElementById('meta').textContent = 'Reconnecting SSE...'; };

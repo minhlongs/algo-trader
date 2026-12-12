@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as vm from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildDeskCockpitSnapshot } from '../poly-desk-cockpit-data';
 import { renderDeskCockpitHtml } from '../poly-desk-cockpit-html';
@@ -112,6 +113,13 @@ describe('poly-desk-cockpit (Bloomberg Web Cockpit)', () => {
     const snapJson = (await snapRes.json()) as { handoff: { sessionSeq: number }; liveTradingEnabled: boolean };
     expect(snapJson.handoff.sessionSeq).toBe(530);
     expect(snapJson.liveTradingEnabled).toBe(false);
+
+    // Inline <script> in rendered HTML must parse cleanly as valid JS (regression for unescaped newline SyntaxError)
+    const cockpitHtmlRes = await fetch(`${server.url}/`);
+    const cockpitHtmlText = await cockpitHtmlRes.text();
+    const scriptMatch = cockpitHtmlText.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    expect(() => new vm.Script(scriptMatch![1]!)).not.toThrow();
 
     // Non-GET rejected (100% read-only)
     const postRes = await fetch(`${server.url}/api/snapshot`, { method: 'POST' });
