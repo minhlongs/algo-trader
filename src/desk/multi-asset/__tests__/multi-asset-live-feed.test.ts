@@ -129,4 +129,23 @@ describe('multi-asset-live-feed (100% read-only public endpoints, offline determ
     expect(feed.warnings).toContain('binance-spot-btc: empty');
     expect(feed.warnings).toContain('binance-spot-eth: empty');
   });
+
+  it('retries once on HTTP 429 with Retry-After and recovers cleanly', async () => {
+    let hlCalls = 0;
+    const retryFetch = async (url: string): Promise<Response> => {
+      if (url.includes('api.hyperliquid.xyz/info')) {
+        hlCalls += 1;
+        if (hlCalls === 1) return new Response('rate limited', { status: 429, headers: { 'retry-after': '0' } });
+        return jsonResponse([
+          { universe: [{ name: 'BTC' }] },
+          [{ funding: '0.00018', markPx: '92000' }],
+        ]);
+      }
+      return jsonResponse([], 200);
+    };
+    const feed = await fetchLiveMultiAssetFeed({ fetchImpl: retryFetch, timeoutMs: 3000 });
+    expect(hlCalls).toBe(2);
+    expect(feed.ok).toBe(true);
+    expect(feed.venuesLoaded).toContain('hyperliquid');
+  });
 });

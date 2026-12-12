@@ -28,6 +28,21 @@ const HL_TAKER_FEE = 0.00035;
 const BINANCE_TAKER_FEE = 0.0004;
 const DEFAULT_TIMEOUT_MS = 6000;
 
+async function fetchWithRetry429(
+  fetchImpl: FetchLike,
+  url: string,
+  init: RequestInit | undefined,
+  timeoutMs: number,
+): Promise<Response> {
+  const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  if (res.status !== 429) return res;
+  const retryAfterSec = Number(res.headers.get('retry-after'));
+  const baseMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? Math.min(retryAfterSec * 1000, 4000) : 1000;
+  const jitterMs = Math.floor(Math.random() * 400);
+  await new Promise((r) => setTimeout(r, Math.min(baseMs + jitterMs, 4500)));
+  return fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+}
+
 function parseStrictFinite(raw: unknown): number | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw === 'string' && raw.trim() === '') return null;
@@ -40,12 +55,12 @@ async function fetchHyperliquidFunding(
   fetchImpl: FetchLike,
   timeoutMs: number,
 ): Promise<VenueFundingQuoteInput[]> {
-  const res = await fetchImpl('https://api.hyperliquid.xyz/info', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type: 'metaAndAssetCtxs' }),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const res = await fetchWithRetry429(
+    fetchImpl,
+    'https://api.hyperliquid.xyz/info',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'metaAndAssetCtxs' }) },
+    timeoutMs,
+  );
   if (!res.ok) throw new Error(`hyperliquid HTTP ${res.status}`);
   const payload = (await res.json()) as unknown;
   if (!Array.isArray(payload) || payload.length < 2) return [];
@@ -78,9 +93,7 @@ async function fetchBinanceFunding(
   fetchImpl: FetchLike,
   timeoutMs: number,
 ): Promise<VenueFundingQuoteInput[]> {
-  const res = await fetchImpl('https://fapi.binance.com/fapi/v1/premiumIndex', {
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const res = await fetchWithRetry429(fetchImpl, 'https://fapi.binance.com/fapi/v1/premiumIndex', undefined, timeoutMs);
   if (!res.ok) throw new Error(`binance-fapi HTTP ${res.status}`);
   const rows = (await res.json()) as unknown;
   if (!Array.isArray(rows)) return [];
@@ -113,7 +126,7 @@ async function fetchBinanceCloseMap(
   timeoutMs: number,
 ): Promise<Map<number, number>> {
   const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=1h&limit=${limit}`;
-  const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+  const res = await fetchWithRetry429(fetchImpl, url, undefined, timeoutMs);
   if (!res.ok) throw new Error(`binance-spot ${symbol} HTTP ${res.status}`);
   const rows = (await res.json()) as unknown;
   const out = new Map<number, number>();

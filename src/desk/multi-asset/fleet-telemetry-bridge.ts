@@ -48,8 +48,22 @@ const finiteOr = (v: unknown, fb: number): number => {
 };
 const round2 = (n: number): number => Math.round(n * 100) / 100 || 0;
 
+let cachedHardwareUuid: string | null | undefined;
+function detectHardwareUuid(): string | null {
+  if (cachedHardwareUuid !== undefined) return cachedHardwareUuid;
+  if (os.platform() !== 'darwin') { cachedHardwareUuid = null; return null; }
+  try {
+    const out = execFileSync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500,
+    });
+    const m = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(out);
+    cachedHardwareUuid = m?.[1] || null;
+  } catch { cachedHardwareUuid = null; }
+  return cachedHardwareUuid;
+}
+
 export function computeAnonymousNodeHash(seed?: string): string {
-  const raw = seed ?? `${os.hostname()}:${os.arch()}:${os.platform()}`;
+  const raw = seed ?? detectHardwareUuid() ?? `${os.hostname()}:${os.arch()}:${os.platform()}`;
   return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 12);
 }
 

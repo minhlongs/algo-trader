@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.polykit.metal.watchdog</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{NODE_BIN}}</string>
+    <string>--no-warnings</string>
+    <string>{{REPO_ROOT}}/scripts/polykit-metal/desk-watchdog.mjs</string>
+    <string>daemon</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>{{REPO_ROOT}}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{USER_HOME}}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>POLYKIT_HEADLESS</key>
+    <string>1</string>
+    <key>POLYKIT_THERMAL_PROFILE</key>
+    <string>cool-fast</string>
+    <key>LIVE_TRADING_ENABLED</key>
+    <string>false</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>{{LOG_DIR}}/launchd-stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{LOG_DIR}}/launchd-stderr.log</string>
+</dict>
+</plist>
