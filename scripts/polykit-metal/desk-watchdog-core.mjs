@@ -22,9 +22,10 @@ export function shouldRunMultiAssetShadowScan({
   lastRunMs = 0,
   intervalMs = DEFAULT_WATCHDOG_CONFIG.multiAssetScanIntervalMs,
   paused = false,
+  halted = false,
   inFlight = false,
 }) {
-  if (paused || inFlight || !Number.isFinite(nowMs) || !Number.isFinite(intervalMs) || intervalMs <= 0) {
+  if (paused || halted || inFlight || !Number.isFinite(nowMs) || !Number.isFinite(intervalMs) || intervalMs <= 0) {
     return false;
   }
   if (!Number.isFinite(lastRunMs) || lastRunMs <= 0) return true;
