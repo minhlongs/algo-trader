@@ -13,7 +13,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_WATCHDOG_CONFIG, evaluateWatchdogTick, pruneRestartWindow } from './desk-watchdog-core.mjs';
+import {
+  DEFAULT_WATCHDOG_CONFIG,
+  evaluateWatchdogTick,
+  pruneRestartWindow,
+  shouldRunMultiAssetShadowScan,
+} from './desk-watchdog-core.mjs';
+
+let multiAssetScanInFlight = false;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -100,6 +107,29 @@ function terminateTree(pids) {
   }
 }
 
+function maybeTriggerMultiAssetShadowScan(paths, history, nowMs, pauseAll) {
+  const lastRunMs = Number(history.lastMultiAssetScanMs || 0);
+  if (!shouldRunMultiAssetShadowScan({ nowMs, lastRunMs, paused: pauseAll, inFlight: multiAssetScanInFlight })) {
+    return;
+  }
+  multiAssetScanInFlight = true;
+  history.lastMultiAssetScanMs = nowMs;
+  try {
+    const child = spawn(
+      'pnpm',
+      ['exec', 'tsx', 'src/desk/cli/cashclaw-cli.ts', 'paper-ledger', 'multi-asset-scan', '--live', '--record-shadow'],
+      { cwd: paths.repoRoot, stdio: 'ignore' },
+    );
+    const killer = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* ignore */ } }, 25_000);
+    const done = (tag) => { clearTimeout(killer); multiAssetScanInFlight = false; logLine(paths, `[MULTI-ASSET] ${tag}`); };
+    child.once('close', (code) => done(`exit=${code ?? 'sig'}`));
+    child.once('error', (err) => done(`err=${err?.message || err}`));
+  } catch (err) {
+    multiAssetScanInFlight = false;
+    logLine(paths, `[MULTI-ASSET] spawn-err=${err?.message || err}`);
+  }
+}
+
 async function runTick(paths, { executeRecovery = true, writeStatus = executeRecovery } = {}) {
   const nowMs = Date.now();
   const history = readJsonSafe(paths.historyPath, { backend: [], poly: [], code: [], backendFailures: 0, lastAlertMs: 0 });
@@ -157,6 +187,7 @@ async function runTick(paths, { executeRecovery = true, writeStatus = executeRec
       logLine(paths, `[DEGRADED_HALT] ${msg}`);
       notifyDegradedHalt(msg);
     }
+    maybeTriggerMultiAssetShadowScan(paths, history, nowMs, pauseAll);
     writeJsonAtomic(paths.historyPath, history);
   }
 
