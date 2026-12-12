@@ -99,12 +99,19 @@ function writeJson(filePath, obj) {
 function formatCompactPoly(h) {
   if (!h) return 'No data/poly-next-input.json found yet; run `poly-ledger handoff --show`.';
   const skips = Object.keys(h.skipMarkets || {}).length;
+  const zeroStreak = Number(h.consecutiveZeroTradeTurns ?? 0);
+  const prevMode = h.lastMode || 'watch';
+  const forceDeepRotation = zeroStreak >= 6 && prevMode === 'watch';
+  const nextMode = forceDeepRotation ? 'deep-tournament' : (h.recommendedNextMode || 'watch');
+  const firstStep = forceDeepRotation
+    ? 'Run `poly-ledger scout-packet --limit 12` (anti-starvation rotation after >=6 zero-trade watch turns; keep strict risk & UMA vetoes)'
+    : String(h.firstSafeStep || '').slice(0, 220);
   return [
-    `Seq=#${h.sessionSeq ?? 0} | PrevMode=${h.lastMode || 'watch'} (entered=${h.tradesEnteredLastTurn ?? 0}, zeroStreak=${h.consecutiveZeroTradeTurns ?? 0})`,
+    `Seq=#${h.sessionSeq ?? 0} | PrevMode=${prevMode} (entered=${h.tradesEnteredLastTurn ?? 0}, zeroStreak=${zeroStreak})`,
     `PrevSummary=${String(h.lastSummary || '').slice(0, 180)}`,
-    `RecommendedNextMode=${h.recommendedNextMode || 'watch'} | ActiveSkipCooldowns=${skips}`,
+    `RecommendedNextMode=${nextMode} | ActiveSkipCooldowns=${skips}`,
     `WatchPositions=${Array.isArray(h.watchPositions) && h.watchPositions.length > 0 ? h.watchPositions.join(' ; ') : 'none'}`,
-    `FirstSafeStep=${String(h.firstSafeStep || '').slice(0, 220)}`,
+    `FirstSafeStep=${firstStep}`,
   ].join('\n');
 }
 

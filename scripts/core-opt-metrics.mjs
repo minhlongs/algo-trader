@@ -87,6 +87,25 @@ function readTextSafe(filePath) {
   }
 }
 
+export function readModuleTreeSafe(cwd, relPath) {
+  const abs = path.join(cwd, relPath);
+  const base = readTextSafe(abs);
+  const dir = path.dirname(abs);
+  const stem = path.basename(abs, '.ts');
+  if (!fs.existsSync(dir)) return base;
+  const parts = base ? [base] : [];
+  try {
+    for (const f of fs.readdirSync(dir).sort()) {
+      if (f.startsWith(`${stem}-`) && f.endsWith('.ts') && !f.endsWith('.test.ts')) {
+        parts.push(readTextSafe(path.join(dir, f)));
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+  return parts.join('\n');
+}
+
 function readJsonSafe(filePath) {
   try {
     return fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : null;
@@ -284,10 +303,10 @@ export function analyzeTradeLedgerPostMortem(cwd, opts = {}) {
     openRows.reduce((acc, r) => acc + Number(r.mtm_pnl || 0), 0).toFixed(2),
   );
 
-  // Inspect current codebase mitigations in `cwd`
-  const streamerSrc = readTextSafe(path.join(cwd, 'src/desk/paper-recorder/poly-realtime-streamer.ts'));
+  // Inspect current codebase mitigations in `cwd` (including barrel companion files)
+  const streamerSrc = readModuleTreeSafe(cwd, 'src/desk/paper-recorder/poly-realtime-streamer.ts');
   const cliCmdSrc = readTextSafe(path.join(cwd, 'src/desk/cli/paper-recorder-commands.ts'));
-  const tournamentSrc = readTextSafe(path.join(cwd, 'src/desk/paper-recorder/strategy-tournament.ts'));
+  const tournamentSrc = readModuleTreeSafe(cwd, 'src/desk/paper-recorder/strategy-tournament.ts');
   const streamerTestSrc = readTextSafe(
     path.join(cwd, 'src/desk/paper-recorder/__tests__/poly-realtime-streamer.test.ts'),
   );
@@ -577,7 +596,7 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
     path.join(cwd, 'src/desk/paper-recorder/poly-longshot-guard.ts'),
   );
   const cliCmdSrc = readTextSafe(path.join(cwd, 'src/desk/cli/paper-recorder-commands.ts'));
-  const streamerSrc = readTextSafe(path.join(cwd, 'src/desk/paper-recorder/poly-realtime-streamer.ts'));
+  const streamerSrc = readModuleTreeSafe(cwd, 'src/desk/paper-recorder/poly-realtime-streamer.ts');
   const streamerTestSrc = readTextSafe(
     path.join(cwd, 'src/desk/paper-recorder/__tests__/poly-realtime-streamer.test.ts'),
   );

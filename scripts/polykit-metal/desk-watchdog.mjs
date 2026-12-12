@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * desk-watchdog.mjs — Out-of-Process Institutional Self-Healing Watchdog (< 195 LOC).
+ * desk-watchdog.mjs — Out-of-Process Institutional Self-Healing Watchdog (< 198 LOC).
  *
- * Monitors `:8091`/`:8090` backend, `qwen-poly`, and `qwen-code` every 30s.
- * Respects `pause-all` / `pause-poly` / `pause-code`, enforces exponential backoff &
- * 5-restarts/hour anti-thrash cap, writes atomic `data/watchdog-status.json`, and fires
- * macOS Dead-Man's Switch alerts on `DEGRADED_HALT`. Strictly read-only on `paper-trades.db`.
+ * Monitors `:8091`/`:8090` backend (with 3-tick hysteresis + 8s timeout), `qwen-poly`
+ * (15m zombie guard), and `qwen-code` (45m wave-stall guard) every 30s.
+ * Respects `pause-all` / `pause-poly` / `pause-core`, enforces exponential backoff &
+ * 5/hr anti-thrash cap, writes atomic `data/watchdog-status.json`, and fires macOS alerts.
  */
 
 import fs from 'node:fs';
@@ -40,18 +40,19 @@ function resolvePaths() {
     historyPath: path.join(stateDir, 'desk-watchdog-history.json'),
     statusPath: path.join(repoRoot, 'data', 'watchdog-status.json'),
     handoffPath: path.join(repoRoot, 'data', 'poly-next-input.json'),
-    pauseAllPath: path.join(stateDir, 'pause-all'),
-    pausePolyPath: path.join(stateDir, 'pause-poly'),
-    pauseCorePath: path.join(codeStateDir, 'pause-core'),
-    pauseCodePath: path.join(codeStateDir, 'pause-code'),
-    polyTrackerPath: path.join(stateDir, 'relay-poly.json'),
-    codeTrackerPath: path.join(codeStateDir, 'relay-core.json'),
+    coreHandoffPath: path.join(repoRoot, 'data', 'core-next-input.json'),
+    coreChainPath: path.join(codeStateDir, 'chain-core.json'),
+    pauseAllPath: path.join(stateDir, 'pause-all'), pausePolyPath: path.join(stateDir, 'pause-poly'),
+    pauseCorePath: path.join(codeStateDir, 'pause-core'), pauseCodePath: path.join(codeStateDir, 'pause-code'),
+    polyTrackerPath: path.join(stateDir, 'relay-poly.json'), codeTrackerPath: path.join(codeStateDir, 'relay-core.json'),
     polyScript: path.join(repoRoot, 'scripts', 'polykit-metal', 'polykit-metal.mjs'),
     codeScript: path.join(repoRoot, 'scripts', 'core-auto', 'qwen-code.mjs'),
   };
 }
 
 const readJsonSafe = (p, fb = {}) => { try { return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : fb; } catch { return fb; } };
+const mtimeMsSafe = (p) => { try { return fs.existsSync(p) ? fs.statSync(p).mtimeMs : 0; } catch { return 0; } };
+const logLine = (paths, msg) => { try { fs.appendFileSync(paths.logPath, `${new Date().toISOString()} ${msg}\n`, 'utf8'); } catch { /* ignore */ } };
 
 function writeJsonAtomic(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -74,7 +75,12 @@ function isWatchdogPidAlive(pid) {
 }
 
 async function probeBackendHealth() {
-  try { return (await fetch('http://127.0.0.1:8091/health', { signal: AbortSignal.timeout(4000) })).ok; } catch { return false; }
+  try { if ((await fetch('http://127.0.0.1:8091/health', { signal: AbortSignal.timeout(8000) })).ok) return true; } catch { /* fallback */ }
+  try {
+    const gwOk = (await fetch('http://127.0.0.1:8091/gateway/health', { signal: AbortSignal.timeout(3000) })).ok;
+    if (gwOk && findPids('llama serve.*--port 8090').length > 0) return true;
+  } catch { /* down */ }
+  return false;
 }
 
 function notifyDegradedHalt(message) {
@@ -85,8 +91,6 @@ function notifyDegradedHalt(message) {
   } catch { /* non-fatal */ }
 }
 
-const logLine = (paths, msg) => { try { fs.appendFileSync(paths.logPath, `${new Date().toISOString()} ${msg}\n`, 'utf8'); } catch { /* ignore */ } };
-
 function terminateTree(pids) {
   for (const pid of pids) {
     try { spawnSync('pkill', ['-TERM', '-P', String(pid)], { timeout: 3000 }); } catch { /* ignore */ }
@@ -96,37 +100,32 @@ function terminateTree(pids) {
 
 async function runTick(paths, { executeRecovery = true, writeStatus = executeRecovery } = {}) {
   const nowMs = Date.now();
-  const history = readJsonSafe(paths.historyPath, { backend: [], poly: [], code: [], lastAlertMs: 0 });
+  const history = readJsonSafe(paths.historyPath, { backend: [], poly: [], code: [], backendFailures: 0, lastAlertMs: 0 });
   const pauseAll = fs.existsSync(paths.pauseAllPath);
   const polyTracker = readJsonSafe(paths.polyTrackerPath, {});
   const codeTracker = readJsonSafe(paths.codeTrackerPath, {});
   const handoff = readJsonSafe(paths.handoffPath, {});
 
   const backendAlive = await probeBackendHealth();
+  const backendFailures = backendAlive ? 0 : Number(history.backendFailures || 0) + 1;
   const polyPids = findPids('polykit-metal\\.mjs ui');
   const codePids = findPids('qwen-code\\.mjs ui');
   const polyUpdatedAtMs = Number(handoff.updatedAtMs || 0);
   const polyStaleSec = polyUpdatedAtMs > 0 ? Math.max(0, Math.round((nowMs - polyUpdatedAtMs) / 1000)) : null;
+  const codeProgressMs = Math.max(mtimeMsSafe(paths.coreChainPath), mtimeMsSafe(paths.coreHandoffPath));
+  const codeStaleSec = codeProgressMs > 0 ? Math.max(0, Math.round((nowMs - codeProgressMs) / 1000)) : null;
 
   const tick = evaluateWatchdogTick({
     nowMs,
-    backend: { alive: backendAlive, paused: pauseAll },
-    poly: {
-      alive: polyPids.length > 0,
-      paused: pauseAll || fs.existsSync(paths.pausePolyPath),
-      staleSec: polyStaleSec,
-      hardwareEmergency: polyTracker.pausedReason === 'hardware-emergency-low-disk',
-    },
-    code: {
-      alive: codePids.length > 0,
-      paused: pauseAll || fs.existsSync(paths.pauseCorePath) || fs.existsSync(paths.pauseCodePath),
-      hardwareEmergency: codeTracker.pausedReason === 'hardware-emergency-low-disk',
-    },
+    backend: { alive: backendAlive, paused: pauseAll, consecutiveFailures: backendFailures },
+    poly: { alive: polyPids.length > 0, paused: pauseAll || fs.existsSync(paths.pausePolyPath), staleSec: polyStaleSec, hardwareEmergency: polyTracker.pausedReason === 'hardware-emergency-low-disk' },
+    code: { alive: codePids.length > 0, paused: pauseAll || fs.existsSync(paths.pauseCorePath) || fs.existsSync(paths.pauseCodePath), staleSec: codeStaleSec, hardwareEmergency: codeTracker.pausedReason === 'hardware-emergency-low-disk' },
     restartHistory: history,
     config: DEFAULT_WATCHDOG_CONFIG,
   });
 
   if (executeRecovery) {
+    history.backendFailures = backendFailures;
     const recover = (key, pids, scriptPath, args) => {
       history[key] = [...pruneRestartWindow(history[key] || [], nowMs), nowMs];
       terminateTree(pids);
