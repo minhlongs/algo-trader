@@ -18,6 +18,7 @@ import {
   runPreMergeTypeAndTestGate,
   verifyOosNonRegression,
 } from './safe-main-merge-gates.mjs';
+import { appendExperimentLedger } from './experiment-ledger.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const LOCK_STALE_MS = 180 * 1000;
@@ -271,6 +272,16 @@ export function runSafeMainMerge({
       alphaFitnessBefore: oosResult.alphaFitnessBefore,
       alphaFitnessAfter: oosResult.alphaFitnessAfter,
       revertCmd: `git revert --no-edit ${headSha}`,
+    });
+    appendExperimentLedger(mainRoot, {
+      slot,
+      branch,
+      headSha,
+      prevMainSha: prevMainSha.slice(0, 8),
+      filesChanged: blast.filesChanged,
+      linesChanged: blast.linesChanged,
+      alphaFitnessBefore: oosResult.alphaFitnessBefore,
+      alphaFitnessAfter: oosResult.alphaFitnessAfter,
     });
     return { ok: true, code: 'MERGED', headSha, rebased, auditPath };
   } finally {

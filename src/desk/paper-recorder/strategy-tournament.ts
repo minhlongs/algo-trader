@@ -14,6 +14,21 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+
+export const CALIBRATION_HOLD_STRATEGY = 'calibration-hold';
+export const CALIBRATION_HOLD_MAX_USD = 15;
+
+/**
+ * Hold-to-resolution calibration sleeve (`<=24h` expiry, `<=$15` stake):
+ * skips early MTM stop-loss & rotation so trades settle cleanly to 0/1 for ALPHA-07 Brier calibration.
+ */
+export function isCalibrationHoldPosition(t: { strategy?: string | null; size_usd?: number | null }): boolean {
+  return (
+    String(t.strategy || '').trim().toLowerCase() === CALIBRATION_HOLD_STRATEGY &&
+    Number(t.size_usd ?? 0) > 0 &&
+    Number(t.size_usd ?? 0) <= CALIBRATION_HOLD_MAX_USD
+  );
+}
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
 import {
   computeBestBid,
@@ -423,7 +438,7 @@ export async function runTournamentTick(
     const capturedRatio = maxPossibleProfit > 0 ? mtmPnl / maxPossibleProfit : 0;
     const mode = (t.mode ?? 'active') as 'active' | 'shadow';
 
-    if (opts.autoExit && rawBid !== null && liqPrice >= 0.95) {
+    if (opts.autoExit && !isCalibrationHoldPosition(t) && rawBid !== null && liqPrice >= 0.95) {
       if (store.closeEarly(t.id, { exitPrice: liqPrice, pnl: mtmPnl, reason: 'auto-tp-95c', closedAt: now })) {
         autoExited++;
         exitAlerts.push({
@@ -443,7 +458,7 @@ export async function runTournamentTick(
       }
     }
 
-    if (liqPrice >= 0.93 || (capturedRatio >= 0.72 && mtmPnl >= 8)) {
+    if (!isCalibrationHoldPosition(t) && (liqPrice >= 0.93 || (capturedRatio >= 0.72 && mtmPnl >= 8))) {
       exitAlerts.push({
         tradeId: t.id,
         marketId: t.market_id,
@@ -457,7 +472,7 @@ export async function runTournamentTick(
         signal: 'TAKE_PROFIT',
         note: `Captured ${Math.round(capturedRatio * 100)}% of max upside (liq=${liqPrice.toFixed(3)})`,
       });
-    } else if (clvBps <= -1200) {
+    } else if (clvBps <= -1200 && !isCalibrationHoldPosition(t)) {
       exitAlerts.push({
         tradeId: t.id,
         marketId: t.market_id,
@@ -471,7 +486,7 @@ export async function runTournamentTick(
         signal: 'STOP_LOSS_WARNING',
         note: `Adverse move ${clvBps}bps — re-verify primary news or close-early`,
       });
-    } else {
+    } else if (!isCalibrationHoldPosition(t)) {
       // PM-02 fix: relative drawdown stop-loss for low-price contracts where absolute CLV is insufficient
       const drawdownPct = mtmPnl / t.size_usd;
       if (drawdownPct <= -0.25) {
@@ -491,7 +506,7 @@ export async function runTournamentTick(
       }
     }
 
-    if (mode === 'active') {
+    if (mode === 'active' && !isCalibrationHoldPosition(t)) {
       const heldHours = Math.max(0, (now - t.created_at) / 3_600_000);
       const isThemeCapped = Boolean(t.theme && saturatedThemes.has(t.theme.toLowerCase()));
       // PM-02 fix: detect stale untagged legacy positions that lock capital indefinitely

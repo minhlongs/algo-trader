@@ -375,30 +375,56 @@ function checkBashCommand(cmd) {
     const guardPath = path.join(stateDir, 'bash-loop-guard.json');
     const now = Date.now();
     let history = [];
+    let loopTrips = 0;
+    let prevUpdatedAtMs = 0;
     try {
       if (fs.existsSync(guardPath)) {
         const parsed = JSON.parse(fs.readFileSync(guardPath, 'utf8'));
+        prevUpdatedAtMs = Number(parsed?.updatedAtMs || 0);
+        const freshWindow = prevUpdatedAtMs > 0 && now - prevUpdatedAtMs < 10 * 60 * 1000;
         if (Array.isArray(parsed?.history)) {
           history = parsed.history.filter((e) => e && typeof e.cmd === 'string' && now - Number(e.ts || 0) < 10 * 60 * 1000);
-        } else if (parsed?.cmd && now - Number(parsed.updatedAtMs || 0) < 10 * 60 * 1000) {
-          for (let i = 0; i < Number(parsed.count || 0); i += 1) history.push({ cmd: parsed.cmd, ts: Number(parsed.updatedAtMs) });
+        } else if (parsed?.cmd && freshWindow) {
+          for (let i = 0; i < Number(parsed.count || 0); i += 1) history.push({ cmd: parsed.cmd, ts: prevUpdatedAtMs });
         }
+        // Expire loopTrips when the 10-minute window or history has aged out so waves never lock out permanently
+        loopTrips = freshWindow && history.length > 0 ? Math.max(0, Number(parsed?.loopTrips || 0)) : 0;
       }
     } catch {
       history = [];
+      loopTrips = 0;
+    }
+    if (loopTrips >= 3) {
+      deny(
+        `C6_WAVE_ABORT: Repeated tool loop tripped ${loopTrips} times in this wave. Wave aborted — emit a 2-line abort summary and EXIT immediately without running any more commands.`,
+      );
     }
     history.push({ cmd: norm, ts: now });
     if (history.length > 8) history = history.slice(-8);
     const repeatCount = history.filter((e) => e.cmd === norm).length;
+    const tripped = repeatCount >= 3;
+    if (tripped) loopTrips += 1;
     try {
       fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
       const tmpGuard = `${guardPath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmpGuard, JSON.stringify({ history, updatedAtMs: now }), { mode: 0o600 });
+      fs.writeFileSync(tmpGuard, JSON.stringify({ history, loopTrips, updatedAtMs: now }), { mode: 0o600 });
       fs.renameSync(tmpGuard, guardPath);
+      if (loopTrips >= 3) {
+        fs.writeFileSync(
+          path.join(stateDir, 'wave-abort.json'),
+          JSON.stringify({ code: 'C6_WAVE_ABORT', loopTrips, cmd: norm.slice(0, 120), abortedAtMs: now }),
+          { mode: 0o600 },
+        );
+      }
     } catch {
       // Non-fatal state write
     }
-    if (repeatCount >= 3) {
+    if (loopTrips >= 3) {
+      deny(
+        `C6_WAVE_ABORT: Repeated tool loop tripped ${loopTrips} times in this wave. Wave aborted — emit a 2-line abort summary and EXIT immediately without running any more commands.`,
+      );
+    }
+    if (tripped) {
       deny(
         `C6_REPEAT_TOOL_LOOP: You already ran "${norm.slice(0, 80)}" ${repeatCount} times in the last ${history.length} Bash calls (including alternating A/B loops). STOP repeating — write your final wave summary / handoff and end your turn now.`,
       );

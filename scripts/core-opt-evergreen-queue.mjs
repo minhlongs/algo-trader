@@ -119,7 +119,7 @@ export function evaluateExtendedAlphaMissions(cwd, opts = {}) {
  * Tier 1 Perpetual Evergreen Dynamic Mission Scanner.
  * Activates automatically whenever Tier 0A + Tier 0B reach 0 so `qwen-code` never idles.
  */
-export function discoverEvergreenMissions(cwd, { maxFindings = 6 } = {}) {
+export function discoverEvergreenMissions(cwd, { maxFindings = 6, freezeChores = false } = {}) {
   const dirAbs = path.join(cwd, PAPER_RECORDER_REL);
   if (!fs.existsSync(dirAbs)) return [];
 
@@ -136,47 +136,50 @@ export function discoverEvergreenMissions(cwd, { maxFindings = 6 } = {}) {
   const results = [];
   const cap = Math.max(1, Number(maxFindings) || 6);
 
-  // Priority 1: Untested runtime module in src/desk/paper-recorder/
-  for (const file of tsFiles) {
-    if (results.length >= cap) break;
-    if (/-types\.ts$/i.test(file)) continue;
-    const src = readTextSafe(path.join(dirAbs, file));
-    if (!hasRuntimeExport(src)) continue;
-    const stem = file.replace(/\.ts$/i, '');
-    const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const importedRe = new RegExp(`['"/]${escaped}(?:\\.[cm]?[jt]s)?['"]`);
-    if (!importedRe.test(allTestCorpus)) {
-      const targetRel = `${PAPER_RECORDER_REL}/${file}`;
-      const testRel = `${PAPER_RECORDER_REL}/__tests__/${stem}.test.ts`;
-      results.push({
-        id: `EVERGREEN-TEST-${toMissionSlug(file)}`,
-        weight: 15,
-        title: `Add deterministic unit test coverage for ${file}`,
-        evidence: `Runtime module \`${targetRel}\` is not imported by any unit test in \`${PAPER_RECORDER_REL}/__tests__/\`.`,
-        diagnosisHint: `Write focused unit tests in \`${testRel}\` covering happy paths and edge cases of \`${targetRel}\` without mutating live paper DB or frozen OOS fixtures.`,
-        targetFiles: [targetRel, testRel],
-        testFile: testRel,
-      });
-    }
-  }
-
-  // Priority 2: Oversized module (> 320 LOC) with proportional excess-LOC weight
-  for (const file of tsFiles) {
-    if (results.length >= cap) break;
-    const targetRel = `${PAPER_RECORDER_REL}/${file}`;
-    const lineCount = readTextSafe(path.join(dirAbs, file)).split('\n').length;
-    if (lineCount > OVERSIZED_LOC_THRESHOLD) {
+  // Priority 1 & 2 (TEST/MOD chores) are frozen when live PnL < 0 so qwen-code focuses on Alpha/Invariants
+  if (!freezeChores) {
+    // Priority 1: Untested runtime module in src/desk/paper-recorder/
+    for (const file of tsFiles) {
+      if (results.length >= cap) break;
+      if (/-types\.ts$/i.test(file)) continue;
+      const src = readTextSafe(path.join(dirAbs, file));
+      if (!hasRuntimeExport(src)) continue;
       const stem = file.replace(/\.ts$/i, '');
-      const weight = 12 + Math.min(20, Math.floor((lineCount - OVERSIZED_LOC_THRESHOLD) / 100));
-      results.push({
-        id: `EVERGREEN-MOD-${toMissionSlug(file)}`,
-        weight,
-        title: `Modularize oversized ${file} (${lineCount} LOC > ${OVERSIZED_LOC_THRESHOLD})`,
-        evidence: `Module \`${targetRel}\` currently has ${lineCount} lines (threshold ${OVERSIZED_LOC_THRESHOLD} LOC).`,
-        diagnosisHint: `Extract cohesive helpers from \`${targetRel}\` into a companion kebab-case module (<200 LOC), keeping 100% public exports, Vitest, typecheck, and Frozen OOS PASS.`,
-        targetFiles: [targetRel],
-        testFile: `${PAPER_RECORDER_REL}/__tests__/${stem}.test.ts`,
-      });
+      const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const importedRe = new RegExp(`['"/]${escaped}(?:\\.[cm]?[jt]s)?['"]`);
+      if (!importedRe.test(allTestCorpus)) {
+        const targetRel = `${PAPER_RECORDER_REL}/${file}`;
+        const testRel = `${PAPER_RECORDER_REL}/__tests__/${stem}.test.ts`;
+        results.push({
+          id: `EVERGREEN-TEST-${toMissionSlug(file)}`,
+          weight: 15,
+          title: `Add deterministic unit test coverage for ${file}`,
+          evidence: `Runtime module \`${targetRel}\` is not imported by any unit test in \`${PAPER_RECORDER_REL}/__tests__/\`.`,
+          diagnosisHint: `Write focused unit tests in \`${testRel}\` covering happy paths and edge cases of \`${targetRel}\` without mutating live paper DB or frozen OOS fixtures.`,
+          targetFiles: [targetRel, testRel],
+          testFile: testRel,
+        });
+      }
+    }
+
+    // Priority 2: Oversized module (> 320 LOC) with proportional excess-LOC weight
+    for (const file of tsFiles) {
+      if (results.length >= cap) break;
+      const targetRel = `${PAPER_RECORDER_REL}/${file}`;
+      const lineCount = readTextSafe(path.join(dirAbs, file)).split('\n').length;
+      if (lineCount > OVERSIZED_LOC_THRESHOLD) {
+        const stem = file.replace(/\.ts$/i, '');
+        const weight = 12 + Math.min(20, Math.floor((lineCount - OVERSIZED_LOC_THRESHOLD) / 100));
+        results.push({
+          id: `EVERGREEN-MOD-${toMissionSlug(file)}`,
+          weight,
+          title: `Modularize oversized ${file} (${lineCount} LOC > ${OVERSIZED_LOC_THRESHOLD})`,
+          evidence: `Module \`${targetRel}\` currently has ${lineCount} lines (threshold ${OVERSIZED_LOC_THRESHOLD} LOC).`,
+          diagnosisHint: `Extract cohesive helpers from \`${targetRel}\` into a companion kebab-case module (<200 LOC), keeping 100% public exports, Vitest, typecheck, and Frozen OOS PASS.`,
+          targetFiles: [targetRel],
+          testFile: `${PAPER_RECORDER_REL}/__tests__/${stem}.test.ts`,
+        });
+      }
     }
   }
 

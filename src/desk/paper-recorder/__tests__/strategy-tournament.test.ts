@@ -473,4 +473,48 @@ describe('PolyKit v2 Evolutionary Multi-Strategy Bandit Tournament', () => {
     expect(rotationAlert).toBeDefined();
     expect(rotationAlert!.note).toContain('untagged legacy');
   });
+
+  it('P2-3: calibration-hold sleeve (<=$15) skips early stop-loss & rotation to accumulate genuine 0/1 binary resolutions', async () => {
+    ensureTournamentStrategies(store, t0);
+    store.record({
+      id: 'cal-hold-1',
+      marketId: '0xcal1',
+      side: 'YES',
+      sizeUsd: 12,
+      entryPrice: 0.45,
+      strategy: 'calibration-hold',
+      source: 'qwen',
+      confidence: 0.72,
+      estProb: 0.58,
+      theme: 'weather',
+      mode: 'active',
+      createdAt: t0 - 16 * 3_600_000,
+    });
+
+    const report = await runTournamentTick(store, {
+      now: t0,
+      clobMarketFetcher: async (cid) => makeClobMarket(cid),
+      clobBookFetcher: async () => ({
+        bids: [{ price: '0.25', size: '500' }],
+        asks: [{ price: '0.27', size: '500' }],
+      }),
+    });
+
+    expect(report.mtmMarked).toBe(1);
+    expect(report.exitAlerts.some((a) => a.tradeId === 'cal-hold-1' && (a.signal === 'STOP_LOSS_WARNING' || a.signal === 'CAPITAL_ROTATION'))).toBe(false);
+
+    // Also skips AUTO_EXITED_TP & TAKE_PROFIT at 0.96 so winning calibration trades resolve to 1.0 (zero survivorship bias)
+    const reportWin = await runTournamentTick(store, {
+      now: t0 + 1000,
+      autoExit: true,
+      clobMarketFetcher: async (cid) => makeClobMarket(cid),
+      clobBookFetcher: async () => ({
+        bids: [{ price: '0.96', size: '500' }],
+        asks: [{ price: '0.97', size: '500' }],
+      }),
+    });
+    expect(reportWin.autoExited).toBe(0);
+    expect(reportWin.exitAlerts.some((a) => a.tradeId === 'cal-hold-1')).toBe(false);
+    expect(store.get('cal-hold-1')?.status).toBe('open');
+  });
 });
