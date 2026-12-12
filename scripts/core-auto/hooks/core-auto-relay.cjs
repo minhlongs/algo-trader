@@ -18,7 +18,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 
-const MAX_RELAYS_PER_SESSION = Number(process.env.QWEN_CODE_MAX_RELAYS) || 3;
+// 1 wave = 1 clean Claude session so Wave N+1 never inherits 70-90k tokens from Wave N and triggers 120-200s auto-compacts
+const MAX_RELAYS_PER_SESSION = Number(process.env.QWEN_CODE_MAX_RELAYS) || 1;
 const MAX_TRANSCRIPT_BYTES = Number(process.env.QWEN_CODE_MAX_TRANSCRIPT_BYTES) || 360_000;
 const MAX_GATE_RETRIES = 2;
 
