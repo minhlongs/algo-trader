@@ -513,7 +513,7 @@ export function materializeAgentKitHome(cfg, endpoint) {
     awaySummaryEnabled: false,
     precomputeCompactionEnabled: false,
     idleCompaction: false,
-    autoCompactWindow: 100000,
+    autoCompactWindow: Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || 65536) || 65536,
     claudeMdExcludes: [
       ...(cfg.home
         ? [
@@ -967,7 +967,7 @@ async function cmdUi(cfg, openTerminal = false) {
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: liveEndpoint.maxContextTokens,
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || '65536'),
     };
     delete childEnv.ANTHROPIC_API_KEY;
     delete childEnv.ORCA_AGENT_HOOK_PORT;

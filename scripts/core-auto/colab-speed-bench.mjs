@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * colab-speed-bench.mjs — Read-Only Cold vs Warm Speed & Prefix-Cache Benchmark (< 115 LOC).
+ * colab-speed-bench.mjs — Read-Only Cold vs Warm Latency & Prefix-Cache Benchmark (< 115 LOC).
  *
- * Measures TTFT, total latency, decode tok/s, and Anthropic prefix-cache hit rate against
+ * Measures end-to-end latency, effective output tok/s, and Anthropic prefix-cache hit rate against
  * the active `qwen-code` endpoint (`http://127.0.0.1:20129/api` -> Colab GPU).
  * Strictly never prints API tokens or secrets.
  */
