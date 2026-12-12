@@ -37,6 +37,11 @@ import { registerPolyIntelCommands } from './poly-intel-commands';
 import { registerPolyProofCommands } from './poly-proof-commands';
 import { registerPolyWeatherCommands } from './poly-weather-commands';
 import { startDeskCockpitServer } from '../paper-recorder/poly-desk-cockpit-server';
+import {
+  formatKyChinhProposalLines,
+  generateKyChinhProposals,
+  type SubgraphCandidate,
+} from '../paper-recorder/poly-ky-chinh-subgraph';
 import { computeWarPosture, resolveEffectiveBankrollUsd } from '../paper-recorder/poly-binh-phap-engine';
 import {
   formatCompactMultiAssetPacket,
@@ -1965,6 +1970,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
 
         let actionableCount = 0;
         const shadowCandidates: ShadowProbeCandidate[] = [];
+        const subgraphCandidates: SubgraphCandidate[] = [];
         if (weather) {
           for (const sig of weather.signals) {
             shadowCandidates.push({
@@ -2043,6 +2049,30 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
                 thesis: `Shadow probe (${item.sourceTag}): ${inspect.question.slice(0, 80)}`,
               });
             }
+            const effectiveBankrollUsd = resolveEffectiveBankrollUsd(undefined, radar.scorecard.totalRealizedPnl);
+            subgraphCandidates.push({
+              conditionId: inspect.conditionId,
+              question: inspect.question,
+              theme: item.theme || inspect.theme || 'general',
+              eventGroupKey: `${item.theme || inspect.theme || 'general'}:${Boolean(item.sourceKind?.includes('NEGRISK')) ? 'negrisk' : 'theme'}`,
+              side: prefSide,
+              entryPrice: effCost,
+              estProbYes: prefSide === 'YES' ? estPWin : 1 - estPWin,
+              netEdge: Math.max(0, estPWin - effCost),
+              isNegRisk: Boolean(item.sourceKind?.includes('NEGRISK')),
+              kalshiMatch: intel?.kalshi
+                ? {
+                    ticker: intel.kalshi.ticker,
+                    eventTicker: intel.kalshi.ticker,
+                    title: intel.kalshi.title,
+                    yesBid: intel.kalshi.yesBid,
+                    yesAsk: intel.kalshi.yesAsk,
+                    yesMid: intel.kalshi.yesMid,
+                    closeTime: intel.kalshi.closeTime,
+                    observedAtMs: intel.kalshi.observedAtMs,
+                  }
+                : null,
+            });
             const order = prescribeTacticalOrder({
               posture,
               terrain,
@@ -2053,7 +2083,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               bestBid: sideSnap.bestBid,
               bestAsk: sideSnap.bestAsk,
               isMultiLegEvent: Boolean(item.sourceKind?.includes('NEGRISK')),
-              bankrollUsd: resolveEffectiveBankrollUsd(undefined, radar.scorecard.totalRealizedPnl),
+              bankrollUsd: effectiveBankrollUsd,
             });
 
             const hrs = inspect.hoursToExpiry !== null ? `${inspect.hoursToExpiry}h` : '?';
@@ -2107,6 +2137,16 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
 
         if (skippedList.length > 0) {
           packetLines.push('', '## Skipped (initial filter)', ...skippedList.slice(0, 8).map((s) => `- ${s}`));
+        }
+        const kyChinhProposals = generateKyChinhProposals({
+          candidates: subgraphCandidates,
+          posture,
+          bankrollUsd: resolveEffectiveBankrollUsd(undefined, radar.scorecard.totalRealizedPnl),
+          maxProposals: 3,
+        });
+        const kyChinhLines = formatKyChinhProposalLines(kyChinhProposals);
+        if (kyChinhLines.length > 0) {
+          packetLines.push('', ...kyChinhLines);
         }
         const bestShadow = buildBestShadowProbeCmd({
           postureMode: posture.mode,

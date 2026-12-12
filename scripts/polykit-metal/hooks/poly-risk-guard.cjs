@@ -21,6 +21,7 @@
  */
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 let _cachedDatabaseSync = null;
@@ -656,6 +657,8 @@ function validateAddSegment(segment, opts, isAmbush = false) {
                 reason: `Correlation theme cap (${themeCap}/${themeCap}) reached for theme="${theme}". Diversify into an uncorrelated catalyst.`,
               };
             }
+            const clusterVerdict = checkMacroClusterCap(db, theme, otherResting, activeSql, opts.maxPerMacroCluster ?? 3.0);
+            if (clusterVerdict.blocked) return clusterVerdict;
           }
 
           const d = new Date(nowMs);
@@ -931,6 +934,8 @@ function validateBasketSegment(segment, opts) {
               reason: `Basket of ${legs.length} legs exceeds ${themeCap}/${themeCap} cap on theme="${theme}".`,
             };
           }
+          const clusterVerdict = checkMacroClusterCap(db, theme, restingAmbushes, activeSql, opts.maxPerMacroCluster ?? 3.0);
+          if (clusterVerdict.blocked) return clusterVerdict;
         }
 
         const d = new Date(nowMs);
@@ -1133,7 +1138,10 @@ function evaluateToolCall(hookData, opts = {}) {
         reason: 'Use "poly-ledger watch --timeout 45 --top 2" inside Claude Code CLI so you stay interactive without nested LLM calls.',
       };
     }
-    if (ledgerSub === 'add-basket') {
+    if (ledgerSub === 'devil-check') {
+      const hopVerdict = checkDevilMaxHops(seg, opts);
+      if (hopVerdict.blocked) return hopVerdict;
+    } else if (ledgerSub === 'add-basket') {
       const verdict = validateBasketSegment(seg, opts);
       if (verdict.blocked) return verdict;
     } else if (ledgerSub === 'ambush') {
@@ -1156,12 +1164,94 @@ function evaluateToolCall(hookData, opts = {}) {
   return { blocked: false };
 }
 
+const MACRO_CLUSTER_RULES = [
+  { cluster: 'us-macro', re: /(?:^|[-_\s])(fed|fomc|cpi|pce|gdp|inflation|recession|rates?|treasury|yield|payroll|unemployment|macro|central[-_]?banks?|us[-_]?fiscal|shutdown|debt[-_]?ceiling)(?:$|[-_\s])/i },
+  { cluster: 'us-politics', re: /(?:^|[-_\s])(trump|biden|harris|vance|election|senate|house|congress|gop|democrat|tariff|white[-_]?house|scotus|us[-_]?pol|politics)(?:$|[-_\s])/i },
+  { cluster: 'crypto-beta', re: /(?:^|[-_\s])(btc|bitcoin|eth|ethereum|sol|solana|xrp|doge|crypto|altcoin|defi|stablecoin|memecoin|perp)(?:$|[-_\s])/i },
+  { cluster: 'geopolitics', re: /(?:^|[-_\s])(iran|israel|gaza|ukraine|russia|china|taiwan|nato|war|ceasefire|strike|sanction|oil|opec|geopolit|middle[-_]?east)(?:$|[-_\s])/i },
+  { cluster: 'ai-tech', re: /(?:^|[-_\s])(openai|anthropic|claude|gpt|gemini|nvidia|nvda|ai|agi|llm|gpu|semiconductor|tsmc|tech)(?:$|[-_\s])/i },
+];
+
+function resolveMacroCluster(theme) {
+  const norm = String(theme || '').trim().toLowerCase();
+  if (!norm) return null;
+  for (const r of MACRO_CLUSTER_RULES) {
+    if (r.re.test(norm)) return r.cluster;
+  }
+  return null;
+}
+
+function checkMacroClusterCap(db, candidateTheme, otherResting, activeSql, maxEffectiveCount = 3.0) {
+  const cluster = resolveMacroCluster(candidateTheme);
+  if (!cluster) return { blocked: false };
+  try {
+    const openRows = db
+      .prepare(`SELECT LOWER(theme) AS theme FROM paper_trades_v3 WHERE status = 'open' AND theme IS NOT NULL${activeSql}`)
+      .all();
+    let effective = 1.0;
+    const allThemes = [
+      ...openRows.map((r) => String(r?.theme || '')),
+      ...(otherResting || []).map((r) => String(r?.theme || '')),
+    ];
+    for (const th of allThemes) {
+      if (!th) continue;
+      if (th === candidateTheme) effective += 1.0;
+      else if (resolveMacroCluster(th) === cluster) effective += 0.75;
+    }
+    const rounded = Math.round(effective * 100) / 100;
+    if (rounded > maxEffectiveCount + 1e-6) {
+      return {
+        blocked: true,
+        code: 'P12_CLUSTER_EXPOSURE_CAP',
+        reason: `Hidden-correlation macro cluster "${cluster}" cap exceeded (${rounded.toFixed(2)} > ${maxEffectiveCount.toFixed(2)}) for theme="${candidateTheme}". Diversify across uncorrelated clusters.`,
+      };
+    }
+  } catch {
+    // Non-fatal read error
+  }
+  return { blocked: false };
+}
+
+function checkDevilMaxHops(segment, opts = {}) {
+  const flags = parseAddFlags(tokenizeShellArgs(segment));
+  const market = String(flags['market'] || flags['id'] || '').trim().toLowerCase();
+  if (!market) return { blocked: false };
+  const maxHops = Number.isFinite(Number(opts.maxDevilHops)) ? Number(opts.maxDevilHops) : 1;
+  const maxCalls = maxHops + 1;
+  const windowMs = 10 * 60_000;
+  const nowMs = opts.nowMs ?? Date.now();
+  const stateDir = opts.stateDir || process.env.POLYKIT_STATE_DIR || os.tmpdir();
+  const statePath = path.join(stateDir, 'poly-devil-hops.json');
+  try {
+    let data = {};
+    if (fs.existsSync(statePath)) {
+      data = JSON.parse(fs.readFileSync(statePath, 'utf8')) || {};
+    }
+    const prev = Array.isArray(data[market]) ? data[market].filter((ts) => nowMs - ts <= windowMs) : [];
+    if (prev.length >= maxCalls) {
+      return {
+        blocked: true,
+        code: 'P13_DEVIL_MAX_HOPS_EXCEEDED',
+        reason: `Devil Gate max_hops=${maxHops} exceeded (${prev.length} checks in 10m for ${market}). Fallback to BAT_CHIEN or SHADOW_PROBE — do not retry endlessly.`,
+      };
+    }
+    prev.push(nowMs);
+    data[market] = prev;
+    fs.writeFileSync(statePath, JSON.stringify(data), 'utf8');
+  } catch {
+    // Fail-open on local state file IO error
+  }
+  return { blocked: false };
+}
+
 module.exports = {
   evaluateToolCall,
   requireDevilReview,
   computeDynamicPostureLimits,
   computeTailRiskStakeCap,
   queryActiveBrierAndAmbushes,
+  resolveMacroCluster,
+  checkDevilMaxHops,
   tokenizeShellArgs,
   foldLineContinuations,
   unwrapCommandTokens,

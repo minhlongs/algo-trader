@@ -1639,8 +1639,12 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
         hw: sampleHostLoad(),
         consecutiveBypasses: consecutivePreflightBypasses,
       });
-      if (preflight.action === 'sleep-hw-brake' || preflight.action === 'bypass-zero-candidate') {
-        if (preflight.action === 'bypass-zero-candidate') {
+      if (
+        preflight.action === 'sleep-hw-brake' ||
+        preflight.action === 'bypass-zero-candidate' ||
+        preflight.action === 'short-circuit-bat-chien'
+      ) {
+        if (preflight.action !== 'sleep-hw-brake') {
           consecutivePreflightBypasses += 1;
         }
         touchHandoffHeartbeat(handoffPath);
