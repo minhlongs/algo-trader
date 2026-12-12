@@ -801,6 +801,8 @@ export function checkWakeStatus(cfg) {
         '--json',
         '--slot',
         String(cfg.slot || 1),
+        '--owner-pid',
+        String(process.pid),
         '--db',
         cfg.paperDbPath,
         '--poly-handoff',
