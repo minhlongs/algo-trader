@@ -18,6 +18,17 @@ export function extractUmaFlagCodes(flags: Array<string | { code: string; detail
   return flags.map((f) => (typeof f === 'string' ? f.trim() : String(f?.code || '').trim())).filter(Boolean);
 }
 
+const DEFAULT_BASE_BANKROLL_USD = 1000;
+const MIN_EFFECTIVE_BANKROLL_USD = 200;
+
+export function resolveEffectiveBankrollUsd(explicitBankrollUsd?: number | null, totalRealizedPnlUsd = 0): number {
+  if (typeof explicitBankrollUsd === 'number' && Number.isFinite(explicitBankrollUsd) && explicitBankrollUsd > 0) {
+    return Math.max(MIN_EFFECTIVE_BANKROLL_USD, r2(explicitBankrollUsd));
+  }
+  const pnl = typeof totalRealizedPnlUsd === 'number' && Number.isFinite(totalRealizedPnlUsd) ? totalRealizedPnlUsd : 0;
+  return Math.max(MIN_EFFECTIVE_BANKROLL_USD, r2(DEFAULT_BASE_BANKROLL_USD + pnl));
+}
+
 export function computeWarPosture(input: WarPostureInput): WarPostureState {
   const maxLoss = Math.abs(input.maxDailyDrawdownUsd ?? 50);
   const daily = r2(input.dailyRealizedPnl);
@@ -55,7 +66,7 @@ export function computeWarPosture(input: WarPostureInput): WarPostureState {
     };
   }
 
-  if (daily >= 15 && (input.brierScore === null || input.brierScore === undefined || input.brierScore <= 0.18)) {
+  if (daily >= 15 && typeof input.brierScore === 'number' && Number.isFinite(input.brierScore) && input.brierScore <= 0.18) {
     return {
       mode: 'TONG_CONG',
       dailyRealizedPnl: daily,
@@ -66,7 +77,7 @@ export function computeWarPosture(input: WarPostureInput): WarPostureState {
       allowMediumUma: true,
       allowTakerCrossing: true,
       trimUrgency: zombies > 0 ? 'NORMAL' : 'LOW',
-      rationale: `Offensive posture (daily=+$${daily.toFixed(2)}) -> full Quarter-Kelly up to $50`,
+      rationale: `Offensive posture (daily=+$${daily.toFixed(2)}, Brier=${input.brierScore.toFixed(3)}<=0.18) -> full Quarter-Kelly up to $50`,
     };
   }
 
