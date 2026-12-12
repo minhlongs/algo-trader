@@ -934,15 +934,6 @@ function validateBasketSegment(segment, opts) {
               reason: `Basket of ${legs.length} legs exceeds ${themeCap}/${themeCap} cap on theme="${theme}".`,
             };
           }
-          const clusterVerdict = checkMacroClusterCap(
-            db,
-            theme,
-            restingAmbushes,
-            activeSql,
-            opts.maxPerMacroCluster ?? 3.0,
-            legs.length,
-          );
-          if (clusterVerdict.blocked) return clusterVerdict;
         }
 
         const d = new Date(nowMs);
@@ -989,6 +980,17 @@ function validateBasketSegment(segment, opts) {
             code: 'P3_WAR_POSTURE_STAKE_CAP',
             reason: `Basket total $${totalUsd.toFixed(2)} exceeds ${posture.mode} stake cap $${posture.maxStake.toFixed(2)}.`,
           };
+        }
+        if (cols.has('theme')) {
+          const clusterVerdict = checkMacroClusterCap(
+            db,
+            theme,
+            restingAmbushes,
+            activeSql,
+            opts.maxPerMacroCluster ?? 3.0,
+            legs.length,
+          );
+          if (clusterVerdict.blocked) return clusterVerdict;
         }
         if (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1') {
           const devilErr = requireDevilReview(db, seenMarketSides, nowMs);
