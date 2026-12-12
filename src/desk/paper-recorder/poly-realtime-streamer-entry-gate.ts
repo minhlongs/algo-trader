@@ -184,9 +184,13 @@ export async function attemptLiveOrderbookEntry(
   if (mode === 'active') {
     const fullKelly = (pWin - prelimSummary.effectiveCostWithFee) / (1 - prelimSummary.effectiveCostWithFee);
     if (!(fullKelly > 0)) return { entered: false, reason: 'non-positive Kelly' };
-    // PM-03: size on the post-haircut Kelly for short-horizon barrier entries and
-    // hard-cap the stake at SHORT_HORIZON_BARRIER_MAX_USD.
-    const effectiveKelly = shGuard.isShortHorizon ? fullKelly * shGuard.edgeMultiplier : fullKelly;
+    // PM-03 + PM-LIVE-EEAM1: size on the post-haircut Kelly for short-horizon (<24h) or
+    // long-horizon (>48h) barrier entries. Short-horizon also hard-caps the stake at
+    // SHORT_HORIZON_BARRIER_MAX_USD to prevent a single jump from breaching the daily halt.
+    const effectiveKelly =
+      shGuard.isShortHorizon || shGuard.isLongHorizon
+        ? fullKelly * shGuard.edgeMultiplier
+        : fullKelly;
     const rawTarget = bankroll * 0.25 * banditMult * effectiveKelly;
     targetUsd = clamp(
       minTradeUsd,
@@ -231,14 +235,17 @@ export async function attemptLiveOrderbookEntry(
     };
   }
 
-  // PM-03 guard: after the haircut, a short-horizon barrier entry must still clear the
-  // arm edge floor on residual (post-jump) edge — otherwise the model edge was almost
-  // entirely jump-risk premium, not alpha.
+  // PM-03 + PM-LIVE-EEAM1 guard: after the haircut, a short-horizon (<24h) or long-horizon (>48h)
+  // barrier entry must still clear the arm edge floor on residual edge — otherwise the model edge
+  // was almost entirely jump-risk or model-error premium, not alpha.
   const hairCutNetEdge = hairCutEdge(netEdge);
-  if (shGuard.isShortHorizon && hairCutNetEdge < requiredEdge - 1e-6) {
+  const needsHaircutEnforcement = shGuard.isShortHorizon || shGuard.isLongHorizon;
+  if (needsHaircutEnforcement && hairCutNetEdge < requiredEdge - 1e-6) {
+    const horizonLabel = shGuard.isShortHorizon ? 'short-horizon' : 'long-horizon';
+    const riskLabel = shGuard.isShortHorizon ? 'jump risk' : 'model error';
     return {
       entered: false,
-      reason: `short-horizon barrier hairCutEdge ${(hairCutNetEdge * 100).toFixed(2)}% < ${(requiredEdge * 100).toFixed(2)}% (${shGuard.hoursLeft?.toFixed(1)}h left, jump risk)`,
+      reason: `${horizonLabel} barrier hairCutEdge ${(hairCutNetEdge * 100).toFixed(2)}% < ${(requiredEdge * 100).toFixed(2)}% (${shGuard.hoursLeft?.toFixed(1)}h left, ${riskLabel})`,
     };
   }
 

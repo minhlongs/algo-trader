@@ -33,6 +33,27 @@ export const SHORT_HORIZON_BARRIER_HOURS = 24;
 export const SHORT_HORIZON_BARRIER_EDGE_HAIRCUT = 0.5;
 
 /**
+ * PM-LIVE-EEAM1 guard: horizon (hours) above which a barrier entry is treated as
+ * long-horizon with unreliable Brownian motion model probabilities.
+ * Zero-drift assumption breaks down over >48h horizons where:
+ *   - Low sigma1m (0.051%) underestimates true jump risk accumulation
+ *   - Model uncertainty compounds over longer time windows
+ *   - The `paper-1797033637125-eeam1` NO entry at 0.6433 (53h left) stopped at -1133bps CLV
+ * Long-horizon barriers get a 50% edge haircut (symmetric to PM-03 short-horizon guard)
+ * to account for model unreliability over extended timeframes.
+ */
+export const LONG_HORIZON_BARRIER_HOURS = 48;
+
+/**
+ * PM-LIVE-EEAM1 guard: edge haircut applied to long-horizon (>48h) barrier candidates.
+ * Symmetric to SHORT_HORIZON_BARRIER_EDGE_HAIRCUT (0.5) — shrinks modelled edge by 50%
+ * before sizing/gating so the Kelly stake reflects residual (post-model-error) edge.
+ * The `paper-1797033637125-eeam1` trade had 12.4% raw edge; after 50% haircut = 6.2%,
+ * which falls below the 6.5% standard threshold and would have been blocked.
+ */
+export const LONG_HORIZON_BARRIER_EDGE_HAIRCUT = 0.5;
+
+/**
  * Resolve remaining hours-to-expiry for an entry candidate from `endDateIso`.
  * Returns null when the date is missing/unparseable (guard stays inactive).
  */
@@ -47,6 +68,10 @@ export function candidateHoursLeft(endDateIso: string | null, now: number): numb
  * Resolve the PM-03 short-horizon barrier guard for a candidate.
  * A candidate is short-horizon when its strategy arm is `barrier-vol-quant`
  * (or trigger source `ws-barrier-quant`) AND `hoursLeft < 24`.
+ *
+ * PM-LIVE-EEAM1 extension: also exposes `isLongHorizon` flag for barriers >48h
+ * where Brownian motion model probabilities become unreliable. Long-horizon barriers
+ * get a 50% edge haircut (symmetric to short-horizon guard) to account for model error.
  */
 export function resolveShortHorizonBarrierGuard(
   candidate: EntryCandidate,
@@ -57,10 +82,22 @@ export function resolveShortHorizonBarrierGuard(
     candidate.triggerSource === 'ws-barrier-quant';
   const hoursLeft = candidateHoursLeft(candidate.endDateIso, now);
   const isShortHorizon = isBarrier && hoursLeft !== null && hoursLeft < SHORT_HORIZON_BARRIER_HOURS;
+  const isLongHorizon = isBarrier && hoursLeft !== null && hoursLeft > LONG_HORIZON_BARRIER_HOURS;
+
+  // PM-03: short-horizon gets 50% haircut + $20 stake cap
+  // PM-LIVE-EEAM1: long-horizon gets 50% haircut (no stake cap, but reduced edge)
+  let edgeMultiplier = 1;
+  if (isShortHorizon) {
+    edgeMultiplier = 1 - SHORT_HORIZON_BARRIER_EDGE_HAIRCUT;
+  } else if (isLongHorizon) {
+    edgeMultiplier = 1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT;
+  }
+
   return {
     isShortHorizon,
+    isLongHorizon,
     hoursLeft,
-    edgeMultiplier: isShortHorizon ? 1 - SHORT_HORIZON_BARRIER_EDGE_HAIRCUT : 1,
+    edgeMultiplier,
     maxStakeUsd: isShortHorizon ? SHORT_HORIZON_BARRIER_MAX_USD : Number.POSITIVE_INFINITY,
   };
 }

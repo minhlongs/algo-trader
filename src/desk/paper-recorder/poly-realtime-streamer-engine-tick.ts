@@ -6,7 +6,14 @@
  * WS shock detector. Bodies verbatim from poly-realtime-streamer-engine.ts.
  */
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
-import { computeCryptoBarrierProbYes, round2, round4 } from './poly-realtime-streamer-quant';
+import {
+  candidateHoursLeft,
+  computeCryptoBarrierProbYes,
+  LONG_HORIZON_BARRIER_EDGE_HAIRCUT,
+  LONG_HORIZON_BARRIER_HOURS,
+  round2,
+  round4,
+} from './poly-realtime-streamer-quant';
 import { EARLY_WARNING_CLV_BPS } from './poly-realtime-streamer-risk-guards';
 import type { TrackedMarket } from './poly-realtime-streamer-types';
 import { StreamerExecution } from './poly-realtime-streamer-engine-execution';
@@ -196,7 +203,16 @@ export class StreamerTick extends StreamerExecution {
 
     const yEdge = tm.yesBestAsk !== null ? pYes - tm.yesBestAsk : -1;
     const nEdge = tm.noBestAsk !== null ? 1 - pYes - tm.noBestAsk : -1;
-    if (Math.max(yEdge, nEdge) < 0.065) return;
+
+    // PM-LIVE-EEAM1 guard: long-horizon (>48h) barriers get a 50% edge haircut because
+    // zero-drift Brownian motion model probabilities become unreliable over longer timeframes
+    // where sigma1m underestimates true jump risk accumulation. The `paper-1797033637125-eeam1`
+    // trade had 12.4% raw edge; after 50% haircut = 6.2%, below the 6.5% standard threshold.
+    const hoursLeft = candidateHoursLeft(tm.endDateIso, now);
+    const isLongHorizon = hoursLeft !== null && hoursLeft > LONG_HORIZON_BARRIER_HOURS;
+    const edgeMultiplier = isLongHorizon ? 1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT : 1;
+
+    if (Math.max(yEdge, nEdge) * edgeMultiplier < 0.065) return;
 
     await this.fireEntryFromBot(
       {

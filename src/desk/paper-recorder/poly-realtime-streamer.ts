@@ -69,10 +69,12 @@ export type {
   WritePolyHandoffInput,
 } from './poly-realtime-streamer-watch-types';
 
-// ── Quant primitives (PM-03 guard, normal CDF, barrier math) ─────────────────
+// ── Quant primitives (PM-03 guard, PM-LIVE-EEAM1 long-horizon guard, normal CDF, barrier math) ──
 export {
   candidateHoursLeft,
   computeCryptoBarrierProbYes,
+  LONG_HORIZON_BARRIER_EDGE_HAIRCUT,
+  LONG_HORIZON_BARRIER_HOURS,
   normCdf,
   parseCryptoBarrierSpec,
   resolveShortHorizonBarrierGuard,

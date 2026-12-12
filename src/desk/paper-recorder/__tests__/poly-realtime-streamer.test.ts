@@ -14,6 +14,8 @@ import {
   extractBarrierSignature,
   fetchBatchClobBooks,
   hasDuplicateBarrierStrike,
+  LONG_HORIZON_BARRIER_EDGE_HAIRCUT,
+  LONG_HORIZON_BARRIER_HOURS,
   MAX_PLAUSIBLE_RAW_EDGE,
   normCdf,
   parseCryptoBarrierSpec,
@@ -1500,7 +1502,8 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
       nowMs,
     );
     expect(longHorizon.isShortHorizon).toBe(false);
-    expect(longHorizon.edgeMultiplier).toBe(1);
+    expect(longHorizon.isLongHorizon).toBe(true);
+    expect(longHorizon.edgeMultiplier).toBe(1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT); // 50% haircut for >48h
     expect(longHorizon.maxStakeUsd).toBe(Number.POSITIVE_INFINITY);
   });
 
@@ -1577,5 +1580,68 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     // The class exposes the documented public surface used by paper-recorder-commands.
     expect(typeof enginePolyRealtimeStreamer.prototype.start).toBe('function');
     expect(typeof enginePolyRealtimeStreamer.prototype.stop).toBe('function');
+  });
+
+  // PM-LIVE-EEAM1 replay test: barrier-vol-quant NO entry at 0.6433 on 53h horizon stopped at -1133bps CLV
+  it('PM-LIVE-EEAM1 replay: long-horizon barrier (>48h) edge haircut blocks 12.4% raw edge', () => {
+    // Trade evidence: ETH spot=$1449.71, sigma1m=0.051%, barrier=$1500 ABOVE, 53.0h left
+    const tradeTime = 1797033637125; // from trade ID paper-1797033637125-eeam1
+    const endDate = new Date(tradeTime + 53 * 3600000).toISOString(); // 53h after entry
+    const spotPrice = 1449.71;
+    const sigma1m = 0.00051; // 0.051%
+    const strike = 1500;
+
+    // Parse the barrier spec (ABOVE direction, touch barrier)
+    const spec = parseCryptoBarrierSpec(
+      'Will ETH reach $1500 above by expiry?',
+      'Resolves YES if ETH price reaches or exceeds $1500 at any point',
+      endDate,
+      tradeTime,
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.asset).toBe('ETH');
+    expect(spec!.direction).toBe('ABOVE');
+    expect(spec!.isTouchBarrier).toBe(true);
+    expect(spec!.hoursLeft).toBeCloseTo(53, 0);
+
+    // Compute model probability (should be low since spot < strike for ABOVE barrier)
+    const pYes = computeCryptoBarrierProbYes(spec!, spotPrice, sigma1m);
+    expect(pYes).not.toBeNull();
+    expect(pYes!).toBeLessThan(0.5); // Model says unlikely to reach $1500
+
+    // Verify long-horizon guard is triggered with edge haircut
+    const guard = resolveShortHorizonBarrierGuard(
+      {
+        strategyArm: 'barrier-vol-quant',
+        triggerSource: 'ws-barrier-quant',
+        endDateIso: endDate,
+      },
+      tradeTime,
+    );
+    expect(guard.isLongHorizon).toBe(true);
+    expect(guard.isShortHorizon).toBe(false);
+    expect(guard.hoursLeft).toBeCloseTo(53, 0);
+    expect(guard.edgeMultiplier).toBe(0.5); // 50% haircut applied
+
+    // Simulate edge calculation from engine-tick.ts
+    // Market prices: YES ask ~0.35, NO ask ~0.64 (entry at 0.6433)
+    const yesBestAsk = 0.35;
+    const noBestAsk = 0.64;
+    const yEdge = pYes! - yesBestAsk;
+    const nEdge = 1 - pYes! - noBestAsk;
+    const rawEdge = Math.max(yEdge, nEdge);
+
+    // Standard threshold (6.5%) would allow this entry (raw edge ~12.4%)
+    expect(rawEdge).toBeGreaterThanOrEqual(0.065);
+    expect(rawEdge).toBeCloseTo(0.124, 2);
+
+    // After 50% haircut for long-horizon, edge drops to ~6.2% which is BELOW 6.5%
+    const hairCutEdge = rawEdge * guard.edgeMultiplier;
+    expect(hairCutEdge).toBeLessThan(0.065);
+    expect(hairCutEdge).toBeCloseTo(0.0621, 3);
+
+    // Verify the constants are exported and correct
+    expect(LONG_HORIZON_BARRIER_HOURS).toBe(48);
+    expect(LONG_HORIZON_BARRIER_EDGE_HAIRCUT).toBe(0.5);
   });
 });

@@ -88,15 +88,17 @@ export type EntryOutcome =
   | { entered: false; reason: string };
 
 /**
- * PM-03 short-horizon barrier guard inputs, resolved once per entry.
+ * PM-03 short-horizon + PM-LIVE-EEAM1 long-horizon barrier guard inputs, resolved once per entry.
  * `hoursLeft` null => guard inactive (no expiry metadata).
  */
 export interface ShortHorizonBarrierGuard {
   isShortHorizon: boolean;
+  /** PM-LIVE-EEAM1: true when hoursLeft > 48h (long-horizon with unreliable Brownian model). */
+  isLongHorizon: boolean;
   hoursLeft: number | null;
   /** Post-haircut edge used for sizing/gating (raw edge * (1 - haircut)). */
   edgeMultiplier: number;
-  /** Hard stake cap in USD (SHORT_HORIZON_BARRIER_MAX_USD when short-horizon). */
+  /** Hard stake cap in USD (SHORT_HORIZON_BARRIER_MAX_USD when short-horizon, else Infinity). */
   maxStakeUsd: number;
 }
 
