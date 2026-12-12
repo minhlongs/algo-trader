@@ -934,7 +934,14 @@ function validateBasketSegment(segment, opts) {
               reason: `Basket of ${legs.length} legs exceeds ${themeCap}/${themeCap} cap on theme="${theme}".`,
             };
           }
-          const clusterVerdict = checkMacroClusterCap(db, theme, restingAmbushes, activeSql, opts.maxPerMacroCluster ?? 3.0);
+          const clusterVerdict = checkMacroClusterCap(
+            db,
+            theme,
+            restingAmbushes,
+            activeSql,
+            opts.maxPerMacroCluster ?? 3.0,
+            legs.length,
+          );
           if (clusterVerdict.blocked) return clusterVerdict;
         }
 
@@ -1138,7 +1145,7 @@ function evaluateToolCall(hookData, opts = {}) {
         reason: 'Use "poly-ledger watch --timeout 45 --top 2" inside Claude Code CLI so you stay interactive without nested LLM calls.',
       };
     }
-    if (ledgerSub === 'devil-check') {
+    if (ledgerSub === 'devil' || ledgerSub === 'devil-check') {
       const hopVerdict = checkDevilMaxHops(seg, opts);
       if (hopVerdict.blocked) return hopVerdict;
     } else if (ledgerSub === 'add-basket') {
@@ -1181,14 +1188,14 @@ function resolveMacroCluster(theme) {
   return null;
 }
 
-function checkMacroClusterCap(db, candidateTheme, otherResting, activeSql, maxEffectiveCount = 3.0) {
+function checkMacroClusterCap(db, candidateTheme, otherResting, activeSql, maxEffectiveCount = 3.0, candidateWeight = 1.0) {
   const cluster = resolveMacroCluster(candidateTheme);
   if (!cluster) return { blocked: false };
   try {
     const openRows = db
       .prepare(`SELECT LOWER(theme) AS theme FROM paper_trades_v3 WHERE status = 'open' AND theme IS NOT NULL${activeSql}`)
       .all();
-    let effective = 1.0;
+    let effective = Number.isFinite(Number(candidateWeight)) && Number(candidateWeight) > 0 ? Number(candidateWeight) : 1.0;
     const allThemes = [
       ...openRows.map((r) => String(r?.theme || '')),
       ...(otherResting || []).map((r) => String(r?.theme || '')),
@@ -1219,15 +1226,21 @@ function checkDevilMaxHops(segment, opts = {}) {
   const maxHops = Number.isFinite(Number(opts.maxDevilHops)) ? Number(opts.maxDevilHops) : 1;
   const maxCalls = maxHops + 1;
   const windowMs = 10 * 60_000;
-  const nowMs = opts.nowMs ?? Date.now();
+  const nowMs = opts.now ?? opts.nowMs ?? Date.now();
   const stateDir = opts.stateDir || process.env.POLYKIT_STATE_DIR || os.tmpdir();
   const statePath = path.join(stateDir, 'poly-devil-hops.json');
   try {
-    let data = {};
+    let raw = {};
     if (fs.existsSync(statePath)) {
-      data = JSON.parse(fs.readFileSync(statePath, 'utf8')) || {};
+      raw = JSON.parse(fs.readFileSync(statePath, 'utf8')) || {};
     }
-    const prev = Array.isArray(data[market]) ? data[market].filter((ts) => nowMs - ts <= windowMs) : [];
+    const pruned = {};
+    for (const [k, arr] of Object.entries(raw)) {
+      if (!Array.isArray(arr)) continue;
+      const fresh = arr.filter((ts) => typeof ts === 'number' && nowMs - ts <= windowMs);
+      if (fresh.length > 0) pruned[k] = fresh;
+    }
+    const prev = pruned[market] || [];
     if (prev.length >= maxCalls) {
       return {
         blocked: true,
@@ -1236,8 +1249,10 @@ function checkDevilMaxHops(segment, opts = {}) {
       };
     }
     prev.push(nowMs);
-    data[market] = prev;
-    fs.writeFileSync(statePath, JSON.stringify(data), 'utf8');
+    pruned[market] = prev;
+    const tmpPath = `${statePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(pruned), 'utf8');
+    fs.renameSync(tmpPath, statePath);
   } catch {
     // Fail-open on local state file IO error
   }

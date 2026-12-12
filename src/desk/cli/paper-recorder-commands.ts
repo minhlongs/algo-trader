@@ -2000,6 +2000,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         packetLines.push('', `## Candidates (${inspected.length})`);
 
         let actionableCount = 0;
+        const effectiveBankrollUsd = resolveEffectiveBankrollUsd(undefined, radar.scorecard.totalRealizedPnl);
         const shadowCandidates: ShadowProbeCandidate[] = [];
         const subgraphCandidates: SubgraphCandidate[] = [];
         if (weather) {
@@ -2080,7 +2081,6 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
                 thesis: `Shadow probe (${item.sourceTag}): ${inspect.question.slice(0, 80)}`,
               });
             }
-            const effectiveBankrollUsd = resolveEffectiveBankrollUsd(undefined, radar.scorecard.totalRealizedPnl);
             subgraphCandidates.push({
               conditionId: inspect.conditionId,
               question: inspect.question,
@@ -2146,12 +2146,25 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         const kyChinhProposals = generateKyChinhProposals({
           candidates: subgraphCandidates,
           posture,
-          bankrollUsd: resolveEffectiveBankrollUsd(undefined, radar.scorecard.totalRealizedPnl),
+          bankrollUsd: effectiveBankrollUsd,
           maxProposals: 3,
         });
         const kyChinhLines = formatKyChinhProposalLines(kyChinhProposals);
         if (kyChinhLines.length > 0) {
           packetLines.push('', ...kyChinhLines);
+        }
+        try {
+          const handoffFile = path.resolve(process.cwd(), 'data', 'poly-next-input.json');
+          if (fs.existsSync(handoffFile)) {
+            const curHandoff = JSON.parse(fs.readFileSync(handoffFile, 'utf8')) as Record<string, unknown>;
+            curHandoff.postureMode = posture.mode;
+            curHandoff.tradeableCandidateCount = actionableCount;
+            const tmpH = `${handoffFile}.${process.pid}.tmp`;
+            fs.writeFileSync(tmpH, `${JSON.stringify(curHandoff, null, 2)}\n`, 'utf8');
+            fs.renameSync(tmpH, handoffFile);
+          }
+        } catch {
+          // Non-fatal handoff telemetry patch
         }
         const bestShadow = buildBestShadowProbeCmd({
           postureMode: posture.mode,

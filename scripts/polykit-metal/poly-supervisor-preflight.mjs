@@ -119,10 +119,16 @@ export function evaluateSupervisorPreflight({
       reason: `bat-chien-an-binh(urgent=0,bypass=${consecutiveBypasses + 1}/${MAX_CONSECUTIVE_BYPASSES})`,
     };
   }
+  const effCandidates =
+    tradeableCandidateCount !== null && tradeableCandidateCount !== undefined
+      ? Number(tradeableCandidateCount)
+      : handoff?.tradeableCandidateCount !== null && handoff?.tradeableCandidateCount !== undefined
+        ? Number(handoff.tradeableCandidateCount)
+        : null;
   if (
-    tradeableCandidateCount !== null &&
-    Number.isFinite(Number(tradeableCandidateCount)) &&
-    Number(tradeableCandidateCount) === 0 &&
+    effCandidates !== null &&
+    Number.isFinite(effCandidates) &&
+    effCandidates === 0 &&
     Number(urgentAlertCount) === 0 &&
     consecutiveBypasses < MAX_CONSECUTIVE_BYPASSES
   ) {
