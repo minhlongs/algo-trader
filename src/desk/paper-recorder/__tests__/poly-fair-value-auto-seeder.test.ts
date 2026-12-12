@@ -121,6 +121,51 @@ describe('poly-fair-value-auto-seeder (0-Token WS Sniper Auto-Armer)', () => {
       });
       expect(capped.armedCount).toBe(1);
 
+      // P2: unexpired higher-confidence auto-seed (0.72 Kalshi) must NOT be downgraded by lower-confidence tier (0.65 calibration-hold)
+      const noDowngrade = autoSeedFairValues(store, {
+        nowMs: now + 500,
+        ttlMin: Number.NaN, // invalid ttlMin falls back to 45m
+        posture,
+        openPositions: [],
+        calibPick: {
+          conditionId: '0xkalshi',
+          question: 'Fed cuts?',
+          theme: 'fed-cuts',
+          side: 'YES',
+          entryPrice: 0.48,
+          estProbYes: 0.54,
+          netEdge: 0.06,
+          hoursToExpiry: 24,
+          sizeUsd: 12,
+        },
+        kyChinhProposals: [],
+        candidates: [
+          { conditionId: '0xkalshi', question: 'Fed cuts?', theme: 'fed-cuts', yesTokenId: 'ty-k', noTokenId: 'tn-k', polyYesMid: 0.48, umaRiskLevel: 'LOW', hoursToExpiry: 24 },
+        ],
+      });
+      expect(noDowngrade.armedCount).toBe(0);
+      expect(noDowngrade.skippedFreshCount).toBe(1);
+      expect(noDowngrade.ttlMin).toBe(45);
+      expect(store.getFairValue('0xkalshi')?.fair_prob_yes).toBe(0.56);
+
+      // P1 regression: expired mixed-case row is refreshed IN-PLACE (zero duplicate rows)
+      const afterExpiry = now + 20 * 60_000;
+      const beforeRows = store.listFairValues({ activeOnly: false, limit: 50 }).length;
+      const refreshed = autoSeedFairValues(store, {
+        nowMs: afterExpiry,
+        posture,
+        openPositions: [],
+        calibPick: null,
+        kyChinhProposals: [],
+        candidates: [
+          { conditionId: '0xmanualmixed', question: 'Manual Qwen market?', theme: 'fed-cuts', yesTokenId: 'ty-man', noTokenId: 'tn-man', polyYesMid: 0.50, umaRiskLevel: 'LOW', hoursToExpiry: 48, kalshiYesMid: 0.58, kalshiObservedAtMs: afterExpiry - 5_000, kalshiTicker: 'KXMAN', kalshiEquivalencePassed: true },
+        ],
+      });
+      expect(refreshed.armedCount).toBe(1);
+      expect(store.listFairValues({ activeOnly: false, limit: 50 }).length).toBe(beforeRows);
+      expect(store.getFairValue('0xmanualmixed')?.condition_id).toBe('0xManualMixed');
+      expect(store.getFairValue('0xmanualmixed')?.fair_prob_yes).toBe(0.58);
+
       // AN_BINH freezes all auto-seeding
       const frozen = computeWarPosture({ dailyRealizedPnl: -48, openMtmPnl: 0 });
       const frozenRes = autoSeedFairValues(store, {

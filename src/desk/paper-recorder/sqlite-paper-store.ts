@@ -826,7 +826,9 @@ export class SqlitePaperStore {
 
   getFairValue(conditionId: string): FairValueRow | null {
     const row = this.db
-      .prepare('SELECT * FROM poly_fair_values WHERE LOWER(TRIM(condition_id)) = LOWER(TRIM(?)) LIMIT 1')
+      .prepare(
+        'SELECT * FROM poly_fair_values WHERE LOWER(TRIM(condition_id)) = LOWER(TRIM(?)) ORDER BY expires_at DESC, updated_at DESC LIMIT 1',
+      )
       .get(conditionId);
     return (row as unknown as FairValueRow) ?? null;
   }
