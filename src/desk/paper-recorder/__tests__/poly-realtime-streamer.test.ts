@@ -1383,6 +1383,131 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     ).toBe('PASSIVE_MAKER_ONLY');
   });
 
+  // PM-LIVE-CALIBRATION: the favorite-longshot bias attaches to PRICE, not side, so the
+  // entry gate must enforce the guard on the NO side too. Before the fix every longshot
+  // branch was gated on `side === 'YES'`, so a low NO ask fell through to MID_RANGE with a
+  // 0bps haircut and allowTaker=true — the exact `lowEntryEarlyStopLoss` gap this commit
+  // closes. These NO-side counterparts mirror the YES test above so a future refactor that
+  // drops the NO block (or passes the YES book price for a NO candidate) is caught here.
+  it('PM-LIVE-CALIBRATION: blocks unverified Taker NO < 0.15 and requires >=8% adjusted edge on NO < 0.25 at the entry gate', async () => {
+    const t0 = Date.UTC(2026, 11, 11, 9, 0, 0);
+    const end = new Date(t0 + 72 * 3_600_000).toISOString();
+
+    // EXTREME_LONGSHOT_NO: NO @ 0.12 (< 0.15) — Taker blocked without oracle.
+    // pYes=0.78 -> NO win prob 0.22 vs NO effPrice~0.12 -> raw edge 10% clears the 6% arm
+    // floor, so the candidate reaches the longshot guard and is blocked on price alone
+    // (the extreme block fires regardless of edge). Mirrors the YES@0.12 case.
+    const extremeNo = {
+      conditionId: '0xextreme-no',
+      question: 'Will BTC fail to reach $200k?',
+      description: 'Resolves No if Binance 1m hits $200k',
+      endDateIso: end,
+      yesTokenId: 'tok-yes-extreme-no',
+      noTokenId: 'tok-no-extreme-no',
+      pYes: 0.78,
+      confidence: 0.7,
+      strategyArm: 'catalyst-news-lag',
+      thesis: 'BTC momentum fade',
+      triggerSource: 'ws-fair-value',
+      hasPrimarySourceOracle: false,
+    };
+
+    const extremeNoBooks: BatchBooksFetcher = async () => {
+      const m = new Map();
+      m.set('tok-yes-extreme-no', {
+        bids: [{ price: 0.87, size: 1000 }],
+        asks: [{ price: 0.88, size: 500 }],
+      });
+      m.set('tok-no-extreme-no', {
+        bids: [{ price: 0.11, size: 1000 }],
+        asks: [{ price: 0.12, size: 500 }],
+      });
+      return m;
+    };
+
+    const extremeNoResult = await attemptLiveOrderbookEntry(store, extremeNo, {
+      now: t0,
+      batchBooksFetcher: extremeNoBooks,
+    });
+    expect(extremeNoResult.entered).toBe(false);
+    expect(extremeNoResult.entered === false && extremeNoResult.reason).toContain('EXTREME_LONGSHOT_NO');
+    expect(extremeNoResult.entered === false && extremeNoResult.reason).toContain('BLOCK_TAKER_LONGSHOT');
+
+    // RETAIL_LONGSHOT_NO: NO @ 0.20 (< 0.25) — Taker requires >=8% adjusted edge.
+    // pYes=0.68 -> NO win prob 0.32 vs NO effPrice~0.20 -> raw edge 12%, haircut 3% ->
+    // adjusted edge 9% >= 8% hurdle, so this one is ALLOWED (positive path, L2 false-positive
+    // guard). A thin-edge NO retail longshot is covered by the unit assertions below.
+    const retailNoPositive = {
+      conditionId: '0xretail-no-pos',
+      question: 'Will ETH fail to reach $10k?',
+      description: 'Resolves No if Binance 1m hits $10k',
+      endDateIso: end,
+      yesTokenId: 'tok-yes-retail-no-pos',
+      noTokenId: 'tok-no-retail-no-pos',
+      pYes: 0.68,
+      confidence: 0.7,
+      strategyArm: 'catalyst-news-lag',
+      thesis: 'ETH breakout fade',
+      triggerSource: 'ws-fair-value',
+      hasPrimarySourceOracle: false,
+    };
+
+    const retailNoBooks: BatchBooksFetcher = async () => {
+      const m = new Map();
+      m.set('tok-yes-retail-no-pos', {
+        bids: [{ price: 0.79, size: 1000 }],
+        asks: [{ price: 0.80, size: 500 }],
+      });
+      m.set('tok-no-retail-no-pos', {
+        bids: [{ price: 0.19, size: 1000 }],
+        asks: [{ price: 0.20, size: 500 }],
+      });
+      return m;
+    };
+
+    const retailNoResult = await attemptLiveOrderbookEntry(store, retailNoPositive, {
+      now: t0,
+      batchBooksFetcher: retailNoBooks,
+    });
+    // Strong-edge NO retail longshot clears the 8% hurdle and is allowed (no false positive).
+    expect(retailNoResult.entered).toBe(true);
+    expect(retailNoResult.entered === true && retailNoResult.side).toBe('NO');
+
+    // Direct guard unit assertions — the same math the entry gate uses, on the NO side.
+    // EXTREME (NO < 0.15) Taker without oracle -> BLOCK_TAKER_LONGSHOT. Raw edge must stay
+    // positive after the 500bps haircut (0.10 - 0.05 = 0.05 > 0) so the block fires rather
+    // than the earlier SKIP_NEGATIVE_EDGE branch.
+    expect(
+      evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.12,
+        rawNetEdge: 0.10,
+        executionStyle: 'TAKER',
+        hasPrimarySourceOracle: false,
+      }).action,
+    ).toBe('BLOCK_TAKER_LONGSHOT');
+    // RETAIL (NO < 0.25) Taker with thin edge: 10% raw - 3% haircut = 7% < 8% -> PASSIVE_MAKER_ONLY
+    expect(
+      evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.20,
+        rawNetEdge: 0.10,
+        executionStyle: 'TAKER',
+        hasPrimarySourceOracle: false,
+      }).action,
+    ).toBe('PASSIVE_MAKER_ONLY');
+    // NO boundary: 0.149 is extreme, 0.15 is retail, 0.25 is mid-range (L1 coverage).
+    expect(
+      evaluateLongshotCalibrationGuard({ side: 'NO', entryPrice: 0.149, rawNetEdge: 0.05 }).band,
+    ).toBe('EXTREME_LONGSHOT_NO');
+    expect(
+      evaluateLongshotCalibrationGuard({ side: 'NO', entryPrice: 0.15, rawNetEdge: 0.05 }).band,
+    ).toBe('RETAIL_LONGSHOT_NO');
+    expect(
+      evaluateLongshotCalibrationGuard({ side: 'NO', entryPrice: 0.25, rawNetEdge: 0.05 }).band,
+    ).toBe('MID_RANGE');
+  });
+
   it('ALPHA-02 regression: barrel-exported guard blocks unverified Taker YES < 0.15 at the entry gate', async () => {
     // Wave 47: the barrel re-exports the Jon-Becker guard itself. The entry gate
     // must keep enforcing it (BLOCK_TAKER_LONGSHOT) for unverified Taker YES < 0.15,

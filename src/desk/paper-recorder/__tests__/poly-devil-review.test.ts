@@ -284,5 +284,23 @@ describe('poly-devil independent reviewer, A/B telemetry, and risk guard', () =>
     expect(killInvert.row.verdict).toBe('KILL');
     expect(killInvert.row.reason).toContain('did you pass pNo=');
     expect(fetchCalls).toBe(0);
+
+    // 5. PM-LIVE-CALIBRATION: NO-side retail longshot (<0.25) with thin edge -> deterministic
+    // KILL on the NO side. The favorite-longshot bias attaches to PRICE, not side, so the
+    // pre-gate must KILL a low NO ask exactly as it does a low YES ask. NO @ 0.16 with
+    // pYes=0.80 -> NO win prob 0.20, raw edge 4% - 3% haircut = 1% < 8% hurdle -> KILL.
+    const noLongshotReport = makeReport('0xnolongshot');
+    noLongshotReport.no = { ...noLongshotReport.no, bestBid: 0.15, bestAsk: 0.16, vwapPrice: 0.16, effectiveCostWithFee: 0.16 };
+    const killNoLongshot = await runDevilReview({
+      dbPath, marketId: '0xnolongshot', side: 'NO', priorProbYes: 0.80, sizeUsd: 30, forceArm: 'inline', nowMs: now + 3000,
+      inspectFn: async () => noLongshotReport, newsFn: async () => [],
+      fetchImpl: (async () => { fetchCalls += 1; throw new Error('must not call LLM'); }) as typeof fetch,
+    });
+    expect(killNoLongshot.row.verdict).toBe('KILL');
+    expect(killNoLongshot.row.reason).toContain('deterministic-veto');
+    // Pin the veto to the longshot guard specifically (PASSIVE_MAKER_ONLY / RETAIL_LONGSHOT_NO),
+    // not the shared `deterministic-veto` prefix that UMA-HIGH and thin-book vetoes also emit.
+    expect(killNoLongshot.row.reason).toContain('PASSIVE_MAKER_ONLY');
+    expect(fetchCalls).toBe(0);
   });
 });
