@@ -1644,7 +1644,7 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
         touchHandoffHeartbeat(handoffPath);
       }
       process.stdout.write(`[polykit-metal] supervisor preflight: ${preflight.reason} — sleeping ${preflight.sleepSec}s (0 LLM tokens)\n`);
-      await sleep(preflight.sleepSec * 1000);
+      await new Promise((r) => setTimeout(r, preflight.sleepSec * 1000));
       continue;
     }
     consecutivePreflightBypasses = 0;
