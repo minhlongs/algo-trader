@@ -87,9 +87,23 @@ test('P0 #2 + P1 #4 + P2 #6: safe-main-merge enforces SHA-bound review, blast-ra
     git(wt, ['commit', '-m', 'feat: update base']);
     const wtHead = git(wt, ['rev-parse', 'HEAD']).trim();
 
-    // 1. Stale reviewedHeadSha MUST fail with REVIEW_SHA_MISMATCH
+    // 1. Missing OR stale reviewedHeadSha MUST fail closed with REVIEW_SHA_MISMATCH
     fs.mkdirSync(leaseRootDir, { recursive: true });
     const chainPath = path.join(leaseRootDir, 'chain-core.json');
+    fs.writeFileSync(chainPath, JSON.stringify({ completedAgents: ['code-reviewer'] }));
+    const missingShaRes = runSafeMainMerge({
+      mainRoot: mainRepo,
+      worktreePath: wt,
+      branch: 'slot-1',
+      slot: 1,
+      leaseRootDir,
+      skipBuild: true,
+      skipOos: true,
+      skipTypeAndTest: true,
+    });
+    assert.equal(missingShaRes.ok, false);
+    assert.equal(missingShaRes.code, 'REVIEW_SHA_MISMATCH');
+
     fs.writeFileSync(chainPath, JSON.stringify({ completedAgents: ['code-reviewer'], reviewedHeadSha: 'deadbeef0000' }));
     const staleRes = runSafeMainMerge({
       mainRoot: mainRepo,
@@ -140,10 +154,9 @@ test('P0 #2 + P1 #4 + P2 #6: safe-main-merge enforces SHA-bound review, blast-ra
     assert.equal(entry.headSha, okMerge.headSha);
     assert.match(entry.revertCmd, /git revert --no-edit/);
 
-    // 4. Blast-radius allowlist blocks edits outside src/desk/paper-recorder/, tests/, docs/
-    fs.writeFileSync(path.join(wt, 'package.json'), '{"name":"tampered"}\n');
-    git(wt, ['add', 'package.json']);
-    git(wt, ['commit', '-m', 'bad: touch root package.json']);
+    // 4. Blast-radius allowlist blocks rename-prefix bypass (`git mv` allowed -> disallowed path)
+    git(wt, ['mv', 'src/desk/paper-recorder/base.ts', 'evil-root.ts']);
+    git(wt, ['commit', '-m', 'bad: rename allowed file outside allowlist']);
     const blast = checkBlastRadiusGate(wt);
     assert.equal(blast.ok, false);
     assert.equal(blast.code, 'BLAST_RADIUS_PATH_DENIED');

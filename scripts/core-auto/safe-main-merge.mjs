@@ -162,11 +162,11 @@ export function runSafeMainMerge({
     }
 
     const preRebaseHead = runGit(worktreePath, ['rev-parse', '--verify', 'HEAD']).stdout.trim();
-    if (!skipReviewerCheck && reviewedHeadSha && preRebaseHead !== reviewedHeadSha) {
+    if (!skipReviewerCheck && (!reviewedHeadSha || !preRebaseHead || preRebaseHead !== reviewedHeadSha)) {
       return {
         ok: false,
         code: 'REVIEW_SHA_MISMATCH',
-        message: `code-reviewer signed off ${reviewedHeadSha.slice(0, 8)} but worktree HEAD is ${preRebaseHead.slice(0, 8)}. Re-run code-reviewer on latest HEAD.`,
+        message: `code-reviewer signed off "${reviewedHeadSha ? reviewedHeadSha.slice(0, 8) : 'missing'}" but worktree HEAD is "${preRebaseHead ? preRebaseHead.slice(0, 8) : 'unknown'}". Re-run code-reviewer on latest HEAD.`,
       };
     }
 

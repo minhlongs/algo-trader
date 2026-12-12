@@ -167,7 +167,8 @@ test('core-safety-guard enforces Hard OOS Benchmark gate on pre-merge qwen4/core
   const chainPath = path.join(tmpDir, 'chain-core.json');
   const failBench = path.join(tmpDir, 'fail-bench.mjs');
   const passBench = path.join(tmpDir, 'pass-bench.mjs');
-  fs.writeFileSync(chainPath, JSON.stringify({ completedAgents: ['code-reviewer'] }));
+  const repoHead = spawnSync('git', ['-C', REPO_ROOT, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  fs.writeFileSync(chainPath, JSON.stringify({ completedAgents: ['code-reviewer'], reviewedHeadSha: repoHead }));
   fs.writeFileSync(failBench, 'console.log(JSON.stringify({ alphaFitness: 0, gateFailures: ["EQUIVALENCE_MISMATCH_LEAK"] }));\n');
   fs.writeFileSync(passBench, 'console.log(JSON.stringify({ alphaFitness: 841, gateFailures: [] }));\n');
 

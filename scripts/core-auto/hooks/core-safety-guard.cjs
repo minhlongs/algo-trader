@@ -73,14 +73,13 @@ function hasCompletedReviewer(worktreeRoot = null) {
       : [];
     if (!completed.includes('code-reviewer')) return false;
     const reviewedSha = String(parsed?.reviewedHeadSha || '').trim();
-    if (reviewedSha && worktreeRoot) {
-      const head = spawnSync('git', ['-C', worktreeRoot, 'rev-parse', '--verify', 'HEAD'], {
-        encoding: 'utf8',
-        timeout: 5_000,
-      });
-      if (head.status !== 0 || String(head.stdout || '').trim() !== reviewedSha) {
-        return false;
-      }
+    if (!reviewedSha || !worktreeRoot) return false;
+    const head = spawnSync('git', ['-C', worktreeRoot, 'rev-parse', '--verify', 'HEAD'], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    if (head.status !== 0 || String(head.stdout || '').trim() !== reviewedSha) {
+      return false;
     }
     return true;
   } catch {
