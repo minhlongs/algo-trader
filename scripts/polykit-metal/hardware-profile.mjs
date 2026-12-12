@@ -120,15 +120,15 @@ export function computeMetalServerPlan(hw, opts = {}) {
       : 'pro-max-iq3-24-36gb';
   // Zero-copy mmap on all Apple Silicon tiers avoids anonymous heap swap bloat on 64 GB Macs.
   const loadMode = 'mmap';
-  // Total unified KV pool gives Slot 0 full per-slot ceiling + dedicated headroom for Slot 1 background/title calls.
+  // Total unified KV pool gives Slot 0 full per-slot ceiling + dedicated headroom for background/burst slots.
+  // Qwen4 hybrid (10 Full-Attn + 30 SSM) uses only ~8.8 KB/tok at K=q8_0/V=q4_0 (+0.39 GB for 131k/3-slot on 64GB).
   const perSlotCtxSize = isFullResident ? 65536 : 32768;
-  const ctxSize = isFullResident ? 73728 : 36864;
-  // 2 unified slots prevent Claude Code's small background title/topic call from evicting Slot 0's sticky KV cache
-  const parallel = 2;
+  const ctxSize = isFullResident ? 131072 : 49152;
+  const parallel = isFullResident ? 3 : 2;
   const batchSize = isFullResident ? 2048 : 1024;
   const ubatchSize = isMaxThermal ? (isFullResident ? 2048 : 1024) : 512;
   const kvTypeK = 'q8_0';
-  const kvTypeV = isFullResident ? 'q8_0' : 'q4_0';
+  const kvTypeV = 'q4_0';
   const fitMode = isFullResident ? 'off' : 'on';
 
   const args = [
@@ -146,6 +146,8 @@ export function computeMetalServerPlan(hw, opts = {}) {
     '--kv-unified',
     '--kv-unified-per-slot',
     String(perSlotCtxSize),
+    '--slot-prompt-similarity',
+    '0.5',
     '--no-cache-idle-slots',
     '--cache-ram',
     '0',
@@ -192,6 +194,7 @@ export function computeMetalServerPlan(hw, opts = {}) {
     kvTypeV,
     '--reasoning-budget',
     '512',
+    '--no-reasoning-preserve',
     '--no-webui',
     '--metrics',
   ];
