@@ -44,10 +44,14 @@ export function allocateMultiAssetSleeves(input: {
   readonly regimeSizingMultiplier: number;
   readonly globalFloorUsd?: number;
 }): MultiAssetAllocationPlan {
-  const globalFloorUsd = input.globalFloorUsd ?? -50;
+  const rawFloor = input.globalFloorUsd ?? -50;
+  const pnlValid = Number.isFinite(input.dailyRealizedPnlUsd);
+  const floorValid = Number.isFinite(rawFloor);
+  const globalFloorUsd = floorValid ? rawFloor : -50;
   const equity = Math.max(0, Number.isFinite(input.totalPaperEquityUsd) ? input.totalPaperEquityUsd : 0);
-  const dailyPnl = Number.isFinite(input.dailyRealizedPnlUsd) ? input.dailyRealizedPnlUsd : 0;
-  const globalHalted = dailyPnl <= globalFloorUsd || input.postureMode === 'AN_BINH';
+  const dailyPnl = pnlValid ? input.dailyRealizedPnlUsd : globalFloorUsd;
+  // Fail-closed: non-finite PnL or floor always halts directional risk
+  const globalHalted = !pnlValid || !floorValid || dailyPnl <= globalFloorUsd || input.postureMode === 'AN_BINH';
   const regimeScale = Math.max(0, Math.min(1, Number.isFinite(input.regimeSizingMultiplier) ? input.regimeSizingMultiplier : 0.5));
 
   const ids: ProductSleeveId[] = [
@@ -57,16 +61,18 @@ export function allocateMultiAssetSleeves(input: {
     'CEX_REGIME_VOLDCA',
   ];
 
-  // Inverse-variance HRP-aligned base weights (sum strictly to 1.0)
+  // Inverse-variance base weights with exact residual normalization (sum === 1.0000)
   const rawInvVar = ids.map((id) => 1 / (BASE_SLEEVE_VOL[id] * BASE_SLEEVE_VOL[id]));
   const invSum = rawInvVar.reduce((a, b) => a + b, 0);
-  const weights = rawInvVar.map((v) => v / invSum);
+  const roundedWeights = rawInvVar.map((v) => Number((v / invSum).toFixed(4)));
+  const prefixSum = roundedWeights.slice(0, -1).reduce((a, b) => a + b, 0);
+  roundedWeights[roundedWeights.length - 1] = Number((1 - prefixSum).toFixed(4));
 
   // Per-trade risk cap: 4% of equity max before posture/regime scaling
   const perTradeBaseCap = Math.min(50, equity * 0.04);
 
   const sleeves: SleeveRiskBudget[] = ids.map((sleeve, idx) => {
-    const weight = Number(weights[idx]!.toFixed(4));
+    const weight = roundedWeights[idx]!;
     const isDeltaNeutral = sleeve === 'CEX_PERP_FUNDING' || sleeve === 'CEX_STATARB_PAIRS';
 
     if (globalHalted) {

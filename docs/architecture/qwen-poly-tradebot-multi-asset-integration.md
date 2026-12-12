@@ -17,7 +17,7 @@ Live telemetry (`quant-linter.jsonl`) recorded `311` `L4_ZERO_STREAK` alerts whe
 ## 2. Zero-Coupling Architecture (No Next.js / No Copy-Paste Bloat)
 
 - `src/desk/multi-asset/tradebot-quantlib-adapter.ts`: Dynamic typed bridge loading pure zero-I/O engines from `/Users/macbook/trade-bot/src/tree/quantlib/public-sdk.ts` (`TRADE_BOT_QUANTLIB_PATH`), with deterministic pure-math fallback so CI / standalone builds never break.
-- `src/desk/multi-asset/multi-asset-hrp-allocator.ts`: Combines HRP Recursive Bisection (`computeHrpRecursiveBisection`) with `WarPosture` (`TONG_CONG`, `CHINH_CHIEN`, `PHONG_NGU`, `AN_BINH`) and Hamilton Markov regime scaling (`LOW_VOL_BULL` vs `HIGH_VOL_CRISIS`).
+- `src/desk/multi-asset/multi-asset-hrp-allocator.ts`: Inverse-variance cross-sleeve allocator (Phase 1 baseline, upgradable to full `computeHrpRecursiveBisection` correlation clustering in Phase 2) combined with `WarPosture` (`TONG_CONG`, `CHINH_CHIEN`, `PHONG_NGU`, `AN_BINH`) and Hamilton Markov regime scaling (`LOW_VOL_BULL` vs `HIGH_VOL_CRISIS`).
 - `src/desk/multi-asset/multi-asset-sleeve-router.ts`: Evaluates all 4 sleeves and renders a compact `< 600`-char packet for `qwen-poly` via `cashclaw paper-ledger multi-asset-scan [--json]`.
 
 ## 3. Phased Rollout & Hard Paper-to-Live Gates

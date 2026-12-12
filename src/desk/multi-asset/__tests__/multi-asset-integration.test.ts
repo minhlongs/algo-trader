@@ -79,6 +79,16 @@ describe('PolyKit v4 x trade-bot QuantLib Multi-Asset 4-Sleeve Integration (100%
     expect(haltedPlan.sleeves.every((s) => s.maxPaperStakeUsd === 0)).toBe(true);
     expect(haltedPlan.sleeves.find((s) => s.sleeve === 'POLYMARKET_PREDICTION')?.mode).toBe('HALTED');
     expect(haltedPlan.sleeves.find((s) => s.sleeve === 'CEX_PERP_FUNDING')?.mode).toBe('SHADOW_ONLY');
+
+    // Non-finite PnL must fail-closed (never allow active trading on NaN PnL)
+    const nanPlan = allocateMultiAssetSleeves({
+      totalPaperEquityUsd: 1000,
+      dailyRealizedPnlUsd: Number.NaN,
+      postureMode: 'CHINH_CHIEN',
+      regimeState: 'LOW_VOL_BULL',
+      regimeSizingMultiplier: 1.0,
+    });
+    expect(nanPlan.sleeves.every((s) => s.maxPaperStakeUsd === 0)).toBe(true);
   });
 
   it('formats a lean < 600 char qwen-poly multi-asset packet safely', async () => {
