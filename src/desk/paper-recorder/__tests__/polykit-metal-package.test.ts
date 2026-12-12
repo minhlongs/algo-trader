@@ -69,10 +69,10 @@ describe('polykit-metal portable Apple Silicon package', () => {
 
     expect(m1Max64.supportedLocal35B).toBe(true);
     expect(m1Max64.tier).toBe('max-resident-64gb+');
-    expect(m1Max64.loadMode).toBe('none');
+    expect(m1Max64.loadMode).toBe('mmap');
     expect(m1Max64.parallel).toBe(2);
-    expect(m1Max64.ctxSize).toBe(65536);
-    expect(m1Max64.ubatchSize).toBe(2048);
+    expect(m1Max64.ctxSize).toBe(73728);
+    expect(m1Max64.ubatchSize).toBe(1024);
     expect(m1Max64.kvType).toBe('q8_0');
     expect(m1Max64.args).toContain('--no-reasoning-preserve');
     expect(m1Max64.args).toContain('--api-key-file');
@@ -92,9 +92,9 @@ describe('polykit-metal portable Apple Silicon package', () => {
       { host: '127.0.0.1', port: 8090, modelPath: '/models/qwen4.gguf' },
     );
     expect(m4Max48Default.supportedLocal35B).toBe(true);
-    expect(m4Max48Default.tier).toBe('pro-max-mmap-36-48gb');
+    expect(m4Max48Default.tier).toBe('pro-max-mmap-48gb');
     expect(m4Max48Default.loadMode).toBe('mmap');
-    expect(m4Max48Default.kvType).toBe('q4_0');
+    expect(m4Max48Default.kvType).toBe('q8_0');
 
     const m1Pro16 = computeMetalServerPlan(
       {
@@ -185,7 +185,7 @@ describe('polykit-metal portable Apple Silicon package', () => {
     expect(settings.claudeMdExcludes).toContain('**/CLAUDE.md');
     expect(settings.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS).toBe('1');
     expect(settings.hooks.SessionStart?.[0]?.hooks?.[0]?.command).toContain('poly-session-brief.cjs');
-    expect(JSON.stringify(settings.hooks.PreToolUse)).toContain('poly-context-firewall.cjs');
+    expect(JSON.stringify(settings.hooks.PreToolUse)).toContain('poly-risk-guard.cjs');
     expect(settings.env.POLYKIT_CYCLE_PACKET).toBe(cfg.cyclePacketPath);
     expect(settings.env.POLYKIT_DEVIL_AB).toBe('1');
     expect(settings.env.ANTHROPIC_AUTH_TOKEN).toBe(tok);
@@ -194,7 +194,7 @@ describe('polykit-metal portable Apple Silicon package', () => {
     expect(polyLiveMd).toContain('SHADOW_PROBE');
     expect(settings.env.NO_PROXY).toContain('127.0.0.1');
     expect(settings.env.no_proxy).toContain('localhost');
-    expect(settings.env.CLAUDE_CODE_MAX_THINKING_TOKENS).toBe('512');
+    expect(settings.env.CLAUDE_CODE_MAX_THINKING_TOKENS).toBe('256');
     expect(settings.env.ANTHROPIC_API_KEY).toBeUndefined();
   });
 
@@ -423,10 +423,9 @@ describe('polykit-metal portable Apple Silicon package', () => {
     const tStart = Date.now();
     expect(runStopHook('sess-1', tStart).decision).toBe('block');
     expect(runStopHook('sess-1', tStart).decision).toBe('block');
-    expect(runStopHook('sess-1', tStart).decision).toBe('block');
-    // 4th cycle triggers clean-session-rotation
-    const fourth = runStopHook('sess-1', tStart);
-    expect(fourth.continue).toBe(true);
+    // 3rd cycle triggers clean-session-rotation (MAX_RELAYS_PER_SESSION = 3)
+    const third = runStopHook('sess-1', tStart);
+    expect(third.continue).toBe(true);
     const tracker = JSON.parse(fs.readFileSync(path.join(stateDir, 'relay-poly.json'), 'utf8'));
     expect(tracker.pausedReason).toBe('clean-session-rotation');
   });

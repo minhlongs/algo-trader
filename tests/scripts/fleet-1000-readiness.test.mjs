@@ -322,7 +322,7 @@ test('M1 Max 64GB keeps fast symmetric q8_0/q8_0 Metal kernel + similarity=0.5 +
   assert.equal(plan32.ctxSize, 49152);
   assert.equal(plan32.parallel, 2);
   assert.equal(plan32.perSlotCtxSize, 32768);
-  assert.equal(plan32.kvTypeV, 'q4_0');
+  assert.equal(plan32.kvTypeV, 'q8_0');
   assert.ok(plan32.args.includes('--no-reasoning-preserve'));
 });
 

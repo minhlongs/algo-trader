@@ -114,7 +114,7 @@ describe('analyzeTradeLedgerPostMortem (Read-Only SQLite Tier-0 Engine)', () => 
   });
 
   it('tracks ALPHA-01..03 backlog and flips evaluateWakeDecision cleanly between wake and IDLE_SLEEP', async () => {
-    const { evaluateAlphaRdBacklog, evaluateWakeDecision } = await import(
+    const { analyzeTradeLedgerPostMortem, evaluateAlphaRdBacklog, evaluateWakeDecision } = await import(
       '../../../../scripts/core-opt-metrics.mjs'
     );
 
@@ -140,8 +140,8 @@ describe('analyzeTradeLedgerPostMortem (Read-Only SQLite Tier-0 Engine)', () => 
     const handoffPath = path.join(tmpDir, 'poly-handoff.json');
     fs.writeFileSync(handoffPath, JSON.stringify({ consecutiveZeroTradeTurns: 0 }));
 
-    // Before wiring ALPHA-01 & ALPHA-02 -> shouldWake=true on ALPHA-01
-    const w1 = await evaluateWakeDecision(fakeRepo, { dbPath, polyHandoffPath: handoffPath, checkEslint: false });
+    // Before wiring ALPHA-01 & ALPHA-02 -> shouldWake=true on ALPHA-01 (hermetic: disable live host logs)
+    const w1 = await evaluateWakeDecision(fakeRepo, { dbPath, polyHandoffPath: handoffPath, checkEslint: false, includeLiveTriggers: false });
     expect(w1.shouldWake).toBe(true);
     expect(w1.nextMissionId).toBe('ALPHA-01');
     expect(w1.alphaScore).toBe(50);
@@ -151,7 +151,7 @@ describe('analyzeTradeLedgerPostMortem (Read-Only SQLite Tier-0 Engine)', () => 
       path.join(fakeRepo, 'src/desk/cli/paper-recorder-commands.ts'),
       'import { runWeatherMetarAlphaScan } from "../paper-recorder/poly-weather-oracle"; runWeatherMetarAlphaScan();',
     );
-    const wNoTest = await evaluateWakeDecision(fakeRepo, { dbPath, polyHandoffPath: handoffPath, checkEslint: false });
+    const wNoTest = await evaluateWakeDecision(fakeRepo, { dbPath, polyHandoffPath: handoffPath, checkEslint: false, includeLiveTriggers: false });
     expect(wNoTest.nextMissionId).toBe('ALPHA-01');
 
     // Add ALPHA-01 test + ALPHA-02 guard & test -> alphaScore=0 and shouldWake=false (IDLE_SLEEP)
@@ -168,7 +168,7 @@ describe('analyzeTradeLedgerPostMortem (Read-Only SQLite Tier-0 Engine)', () => 
       'it("enforces BLOCK_TAKER_LONGSHOT via evaluateLongshotCalibrationGuard", () => {});',
     );
 
-    const w2 = await evaluateWakeDecision(fakeRepo, { dbPath, polyHandoffPath: handoffPath, checkEslint: false });
+    const w2 = await evaluateWakeDecision(fakeRepo, { dbPath, polyHandoffPath: handoffPath, checkEslint: false, includeLiveTriggers: false });
     expect(w2.shouldWake).toBe(false);
     expect(w2.alphaScore).toBe(0);
     expect(w2.reason).toBe('idle-zero-polykit-pm-or-alpha-hypotheses');
@@ -233,6 +233,12 @@ describe('analyzeTradeLedgerPostMortem (Read-Only SQLite Tier-0 Engine)', () => 
       { nowMs },
     );
     expect(alphaCooldown.findings).toHaveLength(0);
+
+    // Companion glob file (poly-western-alpha-*.ts) updates alphaWatchedMtimeMs for cooldown (prevents stale-barrel re-triggers)
+    const companionPath = path.join(fakeRepo, 'src/desk/paper-recorder/poly-western-alpha-regime.ts');
+    fs.writeFileSync(companionPath, 'export const regime = 1;');
+    const pmWithCompanion = analyzeTradeLedgerPostMortem(fakeRepo, { dbPath, polyHandoffPath: handoffPath });
+    expect(pmWithCompanion.alphaWatchedMtimeMs).toBeGreaterThanOrEqual(fs.statSync(companionPath).mtimeMs - 5);
 
     // Transient corrupt/busy DB must not spin Claude sessions blindly
     const badDb = path.join(tmpDir, 'busy.db');

@@ -942,6 +942,34 @@ async function cmdUi(cfg, openTerminal = false) {
       }
     }
 
+    // Auto-sync clean worktree onto main at wave start so qwen-code never runs against stale harness/tests
+    try {
+      const wtDirty = execFileSync('git', ['-C', cfg.worktreePath, 'status', '--porcelain', '--untracked-files=no'], {
+        encoding: 'utf8',
+        timeout: 5_000,
+      }).trim();
+      if (!wtDirty) {
+        const mergeBase = spawnSync('git', ['-C', cfg.worktreePath, 'merge-base', '--is-ancestor', 'main', 'HEAD'], {
+          encoding: 'utf8',
+          timeout: 5_000,
+        });
+        if (mergeBase.status === 1) {
+          const rb = spawnSync('git', ['-C', cfg.worktreePath, 'rebase', 'main'], {
+            encoding: 'utf8',
+            timeout: 20_000,
+          });
+          if (rb.status !== 0) {
+            spawnSync('git', ['-C', cfg.worktreePath, 'rebase', '--abort'], { encoding: 'utf8', timeout: 5_000 });
+            process.stderr.write(
+              `[qwen-code] wave-start rebase onto main aborted: ${String(rb.stderr || '').trim().slice(0, 160)}\n`,
+            );
+          }
+        }
+      }
+    } catch {
+      // Non-fatal wave-start sync
+    }
+
     let handoffText = '';
     try {
       handoffText = execFileSync(

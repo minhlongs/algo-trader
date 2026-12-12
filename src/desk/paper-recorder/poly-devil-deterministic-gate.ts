@@ -58,10 +58,14 @@ export function evaluateDeterministicDevilGate(
     if (!guard.allowTaker || guard.action === 'BLOCK_TAKER_LONGSHOT' || guard.action === 'SKIP_NEGATIVE_EDGE') {
       const haircut = guard.haircutBps / 10_000;
       const adjPYes = side === 'YES' ? clampProb(cleanPrior - haircut) : clampProb(cleanPrior + haircut);
+      const invHint =
+        side === 'NO' && cleanPrior > 0.8 && entryPx > 0.5
+          ? ` — did you pass pNo=${cleanPrior.toFixed(2)} instead of --prob <pYes=${(1 - cleanPrior).toFixed(2)}>?`
+          : '';
       return {
         verdict: 'KILL',
         adjPYes,
-        reason: `deterministic-veto: ${guard.action} (${guard.reason})`.slice(0, 220),
+        reason: `deterministic-veto: ${guard.action} (${guard.reason})${invHint}`.slice(0, 220),
         hardVeto: true,
       };
     }

@@ -241,11 +241,12 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
     .option('--slippage-bps <bps>', 'Orderbook VWAP slippage in basis points')
     .option('--mode <mode>', 'Trade mode: active | shadow', 'active')
     .option('--id <id>', 'Trade id (default: generated)')
-    .action((opts: {
+    .option('--skip-clob-check', 'Skip live CLOB mid-price parity check (offline/unit-test only)')
+    .action(async (opts: {
       market: string; side: string; size: string; price: string;
       strategy: string; source: string; confidence: string;
       prob?: string; thesis?: string; theme?: string; fee?: string; slippageBps?: string;
-      mode?: string; id?: string;
+      mode?: string; id?: string; skipClobCheck?: boolean;
     }) => {
       const mode = (opts.mode ?? 'active').toLowerCase();
       if (mode !== 'active' && mode !== 'shadow') {
@@ -303,6 +304,35 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         }
       }
 
+      if (side === 'NO' && estProb !== null && estProb > 0.8 && entryPrice > 0.6) {
+        fail(
+          `add rejected: side=NO with --prob ${estProb} and --price ${entryPrice} looks like YES prob/price inversion (pass --price <noAsk> and --prob <pYes>)`,
+        );
+      }
+
+      const marketId = opts.market.trim();
+      // Live CLOB ask parity guard: reject --price diverging >300bps from live side ask (eliminates YES/NO price inversion)
+      if (!opts.skipClobCheck && /^0x[0-9a-f]{10,}$/i.test(marketId)) {
+        let liveSnap: Awaited<ReturnType<typeof inspectMarketLive>> | null = null;
+        try {
+          liveSnap = await inspectMarketLive(marketId, { sizeUsd, includeTape: false });
+        } catch {
+          // Non-fatal if offline / CLOB unreachable
+        }
+        if (liveSnap) {
+          const sideBook = side === 'YES' ? liveSnap.yes : liveSnap.no;
+          const liveAsk = sideBook.effectiveCostWithFee ?? sideBook.vwapPrice ?? sideBook.bestAsk;
+          if (liveAsk !== null && liveAsk !== undefined && liveAsk > 0 && liveAsk < 1) {
+            const diffBps = Math.round(Math.abs(entryPrice - liveAsk) * 10_000);
+            if (diffBps > 300) {
+              fail(
+                `add rejected: --price ${entryPrice} diverges ${diffBps}bps (>300bps) from live ${side} ask ${liveAsk.toFixed(4)} (check YES/NO price inversion)`,
+              );
+            }
+          }
+        }
+      }
+
       const store = openStore();
       try {
         const id = opts.id ?? `paper-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -311,9 +341,14 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         if (store.get(id)) {
           fail(`Trade id "${id}" already exists in the ledger — nothing recorded (ids are never overwritten)`);
         }
+        if (mode === 'active' && store.hasOpenTradeForMarket(marketId)) {
+          fail(
+            `add rejected: market "${marketId}" already has an open active position — duplicate/self-hedge blocked`,
+          );
+        }
         store.record({
           id,
-          marketId: opts.market,
+          marketId,
           side,
           sizeUsd,
           entryPrice,

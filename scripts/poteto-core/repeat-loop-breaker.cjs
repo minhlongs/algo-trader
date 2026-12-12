@@ -157,7 +157,13 @@ function isForcePushCommand(cmd, depth = 0) {
       if (base === 'env') {
         for (let j = idx + 1; j < rawTokens.length; j += 1) {
           const f = rawTokens[j];
-          if (f === '--' || !f.startsWith('-')) break;
+          if (f === '--') break;
+          if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(f)) continue;
+          if (!f.startsWith('-')) break;
+          if (consumesNextToken(f, WRAPPER_VALUE_FLAGS.env)) {
+            j += 1;
+            continue;
+          }
           if (f === '--split-string') {
             if (rawTokens[j + 1] && isForcePushCommand(rawTokens[j + 1], depth + 1)) return true;
             j += 1;

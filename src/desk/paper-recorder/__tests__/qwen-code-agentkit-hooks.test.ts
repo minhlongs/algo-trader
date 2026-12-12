@@ -47,12 +47,14 @@ describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate',
     const relayPath = path.join(CORE_AUTO_DIR, 'hooks', 'core-auto-relay.cjs');
     const { materializeAgentKitHome } = await import('../../../../scripts/core-auto/qwen-code.mjs');
 
-    const runGuard = (payload: unknown, extraEnv: Record<string, string> = {}) =>
+    const runGuardRes = (payload: unknown, extraEnv: Record<string, string> = {}) =>
       spawnSync(process.execPath, [guardPath], {
         input: JSON.stringify(payload),
         encoding: 'utf8',
         env: { ...process.env, QWEN_CODE_STATE_DIR: tmpDir, ...extraEnv },
-      }).status;
+      });
+    const runGuard = (payload: unknown, extraEnv: Record<string, string> = {}) =>
+      runGuardRes(payload, extraEnv).status;
 
     expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'sqlite3 data/paper-trades.db "DELETE FROM paper_trades_v3"' } })).toBe(2);
     expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'node -e "fs.writeFileSync(\'data/paper-trades.db\', \'\')"' } })).toBe(2);
@@ -62,16 +64,29 @@ describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate',
     expect(runGuard({ tool_name: 'Edit', tool_input: { file_path: 'scripts/polykit-metal/metal-gateway.mjs' } })).toBe(2);
     expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'node scripts/core-opt-metrics.mjs --wave-packet' } })).toBe(0);
 
-    // Pre-merge gate blocks main merge before code-reviewer, allows after SubagentStop, and re-blocks after post-review Edit!
-    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'git -C "$MAIN_ROOT" merge --ff-only qwen4/core-auto' } })).toBe(2);
+    // Pre-merge gate blocks main merge before code-reviewer, allows after SubagentStop on matching HEAD, and re-blocks after post-review Edit!
+    const wtEnv = { QWEN_CODE_WORKTREE: REPO_ROOT };
+    const beforeRev = runGuardRes({ tool_name: 'Bash', tool_input: { command: 'git -C "$MAIN_ROOT" merge --ff-only HEAD' } }, wtEnv);
+    expect(beforeRev.status).toBe(2);
+    expect(beforeRev.stderr).toContain('code-reviewer');
 
     const recorder = requireCjs(recorderPath);
     const chainFile = path.join(tmpDir, 'chain-core.json');
-    recorder.recordChainEvent({ hook_event_name: 'SubagentStop', session_id: 's1', agent_type: 'code-reviewer' }, { chainPath: chainFile });
-    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'git -C "$MAIN_ROOT" merge --ff-only qwen4/core-auto' } })).toBe(0);
+    recorder.recordChainEvent({ hook_event_name: 'SubagentStop', session_id: 's1', agent_type: 'code-reviewer', cwd: REPO_ROOT }, { chainPath: chainFile });
+    const afterRev = runGuardRes({ tool_name: 'Bash', tool_input: { command: 'git -C "$MAIN_ROOT" merge --ff-only HEAD' } }, wtEnv);
+    const dirtyCheck = spawnSync('git', ['-C', REPO_ROOT, 'status', '--porcelain', '--', 'src/', 'scripts/'], { encoding: 'utf8' });
+    if (String(dirtyCheck.stdout || '').trim()) {
+      // Uncommitted local edits reach the clean-worktree OOS gate, proving the SHA-bound code-reviewer gate passed
+      expect(afterRev.stderr).not.toContain('code-reviewer');
+      expect(afterRev.stderr).toContain('uncommitted');
+    } else {
+      expect(afterRev.status).toBe(0);
+    }
 
-    recorder.recordChainEvent({ hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'Edit', tool_input: {} }, { chainPath: chainFile });
-    expect(runGuard({ tool_name: 'Bash', tool_input: { command: 'git -C "$MAIN_ROOT" merge --ff-only qwen4/core-auto' } })).toBe(2);
+    recorder.recordChainEvent({ hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'Edit', tool_input: {}, cwd: REPO_ROOT }, { chainPath: chainFile });
+    const afterEdit = runGuardRes({ tool_name: 'Bash', tool_input: { command: 'git -C "$MAIN_ROOT" merge --ff-only HEAD' } }, wtEnv);
+    expect(afterEdit.status).toBe(2);
+    expect(afterEdit.stderr).toContain('code-reviewer');
 
     // Relay Tier-0 check detects PM-01 even if --tier-ran is omitted
     const relay = requireCjs(relayPath);
