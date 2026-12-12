@@ -20,15 +20,24 @@ test('P2-1: supervisor preflight sleeps on hw-brake and bypasses quiet watch tur
   try {
     const hwBrake = evaluateSupervisorPreflight({
       handoff: { recommendedNextMode: 'deep-tournament', consecutiveZeroTradeTurns: 0 },
-      hw: { cpuCount: 10, load1: 23.0, vmPressure: 1, thermalThrottled: false },
+      hw: { cpuCount: 10, load1: 52.0, vmPressure: 1, thermalThrottled: false },
+      consecutiveHwBrakes: 0,
     });
     assert.equal(hwBrake.action, 'sleep-hw-brake');
     assert.match(hwBrake.reason, /hw-brake/);
 
-    // Normal multi-tab Orca host load (14.5 on 10 cores) must NOT stall qwen-poly
+    // Hard cap on consecutive hw-brake prevents infinite sleep starvation when vmPressure is normal
+    const hwBrakeAfterCap = evaluateSupervisorPreflight({
+      handoff: { recommendedNextMode: 'deep-tournament', consecutiveZeroTradeTurns: 0 },
+      hw: { cpuCount: 10, load1: 52.0, vmPressure: 1, thermalThrottled: false },
+      consecutiveHwBrakes: 1,
+    });
+    assert.equal(hwBrakeAfterCap.action, 'wake-llm');
+
+    // Normal macOS I/O-wait loadavg (31.5 on 10 cores, vm=1) must NOT stall qwen-poly
     const normalLoad = evaluateSupervisorPreflight({
       handoff: { recommendedNextMode: 'deep-tournament', consecutiveZeroTradeTurns: 0 },
-      hw: { cpuCount: 10, load1: 14.5, vmPressure: 1, thermalThrottled: false },
+      hw: { cpuCount: 10, load1: 31.5, vmPressure: 1, thermalThrottled: false },
     });
     assert.equal(normalLoad.action, 'wake-llm');
 
