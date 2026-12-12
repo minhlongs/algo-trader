@@ -41,6 +41,11 @@ import { registerPolyProofCommands } from './poly-proof-commands';
 import { registerPolyWeatherCommands } from './poly-weather-commands';
 import { startDeskCockpitServer } from '../paper-recorder/poly-desk-cockpit-server';
 import {
+  formatCalibrationHoldLine,
+  selectCalibrationHoldCandidate,
+  type CalibrationCandidate,
+} from '../paper-recorder/poly-calibration-selector';
+import {
   formatKyChinhProposalLines,
   generateKyChinhProposals,
   type SubgraphCandidate,
@@ -2003,6 +2008,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         const effectiveBankrollUsd = resolveEffectiveBankrollUsd(undefined, radar.scorecard.totalRealizedPnl);
         const shadowCandidates: ShadowProbeCandidate[] = [];
         const subgraphCandidates: SubgraphCandidate[] = [];
+        const calibrationCandidates: CalibrationCandidate[] = [];
         if (weather) {
           for (const sig of weather.signals) {
             shadowCandidates.push({
@@ -2104,6 +2110,17 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
                   }
                 : null,
             });
+            calibrationCandidates.push({
+              conditionId: inspect.conditionId,
+              question: inspect.question,
+              theme: item.theme || inspect.theme || 'general',
+              side: prefSide,
+              entryPrice: effCost,
+              estProbYes: prefSide === 'YES' ? estPWin : 1 - estPWin,
+              netEdge: Math.max(0, estPWin - effCost),
+              hoursToExpiry: inspect.hoursToExpiry,
+              umaRiskLevel: inspect.uma.riskLevel,
+            });
             const order = prescribeTacticalOrder({
               posture,
               terrain,
@@ -2153,8 +2170,26 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         if (kyChinhLines.length > 0) {
           packetLines.push('', ...kyChinhLines);
         }
+        const resolvedBrierCount = store
+          .list({ status: 'closed', mode: 'active', limit: 200 })
+          .filter((t) => t.resolved_outcome === 'YES' || t.resolved_outcome === 'NO').length;
+        const calibPick = selectCalibrationHoldCandidate({
+          candidates: calibrationCandidates,
+          openPositions: [
+            ...openTrades.map((t) => ({ id: t.market_id, theme: t.theme || '', sizeUsd: t.size_usd })),
+            ...restingAmbushes.map((r) => ({ id: r.condition_id, theme: r.theme || '', sizeUsd: r.size_usd })),
+          ],
+          posture,
+          resolvedBrierCount,
+          bankrollUsd: effectiveBankrollUsd,
+        });
+        const calibLine = formatCalibrationHoldLine(calibPick, resolvedBrierCount);
+        if (calibLine) {
+          packetLines.push('', calibLine);
+        }
         try {
-          const handoffFile = path.resolve(process.cwd(), 'data', 'poly-next-input.json');
+          const handoffFile =
+            process.env.POLY_HANDOFF_PATH || path.join(path.dirname(store.dbPath), 'poly-next-input.json');
           if (fs.existsSync(handoffFile)) {
             const curHandoff = JSON.parse(fs.readFileSync(handoffFile, 'utf8')) as Record<string, unknown>;
             curHandoff.postureMode = posture.mode;
