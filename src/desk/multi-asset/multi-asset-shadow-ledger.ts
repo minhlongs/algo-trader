@@ -154,6 +154,13 @@ export function recordMultiAssetShadowSignals(
 
   if (recorded.length > 0) {
     fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+    try {
+      if (fs.existsSync(ledgerPath) && fs.statSync(ledgerPath).size >= 2 * 1024 * 1024) {
+        fs.renameSync(ledgerPath, `${ledgerPath}.1`);
+      }
+    } catch {
+      // Non-fatal 90-day log rotation
+    }
     const lines = `${recorded.map((r) => JSON.stringify(r)).join('\n')}\n`;
     fs.appendFileSync(ledgerPath, lines, 'utf8');
   }

@@ -14,6 +14,10 @@ import {
   computeFileSha256,
   renderLaunchAgentPlist,
 } from '../../scripts/polykit-metal/fleet-ota-updater.mjs';
+import {
+  isSafePublicHttpsUrl,
+  maybePollRemoteKillSwitch,
+} from '../../scripts/polykit-metal/fleet-watchdog-hooks.mjs';
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -241,5 +245,52 @@ test('U2/U6: metal-gateway survives prefill slower than sseIdleTimeoutMs and exp
   } finally {
     await gw.closeAll();
     await new Promise((r) => backend.close(r));
+  }
+});
+
+test('Fleet Go-Live P0/P1: SSRF guard, first-run boot jitter, LaunchAgent fleet env, and Remote Kill-Switch poll', async () => {
+  assert.equal(isSafePublicHttpsUrl('https://telemetry.cashclaw.cc/ingest'), true);
+  assert.equal(isSafePublicHttpsUrl('http://telemetry.cashclaw.cc/ingest'), false);
+  assert.equal(isSafePublicHttpsUrl('https://127.0.0.1/x'), false);
+  assert.equal(isSafePublicHttpsUrl('https://100.64.1.2/x'), false);
+  assert.equal(isSafePublicHttpsUrl('https://internal.local/x'), false);
+
+  // First-run boot jitter prevents 1,000-node thundering herd on simultaneous boot
+  const bootMs = 1_800_000_000_000;
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs: bootMs + 10_000, lastRunMs: 0, bootMs, jitterMs: 60_000 }), false);
+  assert.equal(shouldRunMultiAssetShadowScan({ nowMs: bootMs + 60_000, lastRunMs: 0, bootMs, jitterMs: 60_000 }), true);
+
+  // LaunchAgent plist safely embeds fleet URLs
+  const plist = renderLaunchAgentPlist({
+    telemetryEndpoint: 'https://telemetry.cashclaw.cc/v1?a=1&b=2',
+    manifestUrl: 'https://releases.cashclaw.cc/manifest.json',
+  });
+  assert.match(plist, /telemetry\.cashclaw\.cc\/v1\?a=1&amp;b=2/);
+  assert.match(plist, /releases\.cashclaw\.cc\/manifest\.json/);
+
+  // Remote Kill-Switch poll writes pause-all atomically when killSwitch=true
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-kill-poll-'));
+  try {
+    const pauseAllPath = path.join(dir, 'pause-all');
+    const history = {};
+    const res = await maybePollRemoteKillSwitch({
+      nowMs: bootMs + 120_000,
+      bootMs,
+      jitterMs: 60_000,
+      history,
+      paths: { stateDir: dir, pauseAllPath, repoRoot: dir },
+      manifestUrl: 'https://releases.cashclaw.cc/manifest.json',
+      stopMetalOnKill: false,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ killSwitch: true, version: 'v4.0.1', reason: 'emergency-stop' }),
+      }),
+    });
+    assert.equal(res.polled, true);
+    assert.equal(res.killSwitch, true);
+    assert.equal(fs.existsSync(pauseAllPath), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

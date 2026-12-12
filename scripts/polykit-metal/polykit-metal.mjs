@@ -1780,10 +1780,10 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
     if (exitCode === 130 || exitCode === 143) {
       process.exit(exitCode);
     }
-    if (elapsedSec < 12) {
+    if (exitCode !== 0 && elapsedSec < 12) {
       fastExits += 1;
       if (fastExits >= 2) {
-        console.error(`[polykit-metal] Exiting rotation loop after 2 rapid exits (<12s, code=${exitCode}).`);
+        console.error(`[polykit-metal] Exiting rotation loop after 2 rapid error exits (<12s, code=${exitCode}).`);
         process.exit(exitCode);
       }
     } else {
