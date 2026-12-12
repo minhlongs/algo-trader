@@ -968,8 +968,9 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
     .option('--json', 'Output structured JSON instead of compact qwen-poly packet')
     .option('--equity <usd>', 'Paper equity base in USD (default: 1000)', '1000')
     .action(async (opts: { live?: boolean; input?: string; demo?: boolean; json?: boolean; equity?: string }) => {
-      if (!opts.live && !opts.input && !opts.demo) {
-        process.stderr.write('Error: provide --live (public read-only feeds), --input <snapshot.json>, or --demo for labeled fixture preview.\n');
+      const modeCount = Number(Boolean(opts.live)) + Number(Boolean(opts.input)) + Number(Boolean(opts.demo));
+      if (modeCount !== 1) {
+        process.stderr.write('Error: provide exactly one of --live, --input <snapshot.json>, or --demo.\n');
         process.exitCode = 2;
         return;
       }
@@ -1016,8 +1017,6 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           fundingQuotes: live.fundingQuotes,
           pairLabel: live.pairLabel,
           pairSeries: live.pairSeries,
-          polymarketMidPrice: 0.5,
-          polymarketInventory: 0,
         };
       } else if (opts.input) {
         dataMode = 'INPUT_SNAPSHOT';
@@ -1051,14 +1050,14 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         polymarketInventory: snapshot.polymarketInventory ?? 0,
       });
       if (dataMode === 'LIVE_PUBLIC_FEED') {
+        const outPath = path.join(path.dirname(dbPath), 'multi-asset-latest.json');
+        const tmp = `${outPath}.${process.pid}.tmp`;
         try {
-          const outPath = path.join(path.dirname(dbPath), 'multi-asset-latest.json');
           fs.mkdirSync(path.dirname(outPath), { recursive: true });
-          const tmp = `${outPath}.${process.pid}.tmp`;
           fs.writeFileSync(tmp, `${JSON.stringify(res, null, 2)}\n`, 'utf8');
           fs.renameSync(tmp, outPath);
         } catch {
-          // Non-fatal snapshot cache write
+          try { fs.unlinkSync(tmp); } catch { /* ignore cleanup failure */ }
         }
       }
       process.stdout.write(`${opts.json ? JSON.stringify(res, null, 2) : formatCompactMultiAssetPacket(res)}\n`);
