@@ -12,7 +12,8 @@
  * 7. Maintenance probe fail-open: throwing probes must not cancel/reprice
  * 8. Fill claim atomicity: only one thread can claim a resting ambush
  * 9. Reprice bounds: newLimit ∈ [0.02, 0.96] and < current.limit_price
- * 10. Cross-side leakage lives in the companion file (split for the 600-line cap).
+ * 10. Cross-side leakage: core case covered by sibling poly-binh-phap-ambush.test.ts;
+ *     healthy NO-side edge leak-detection case lands in wave-2 companion file.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -441,7 +442,7 @@ describe('PolyKit Maker Ambush Invariants & Counterexamples', () => {
   });
 
   describe('Invariant 8: Fill claim atomicity', () => {
-    it('only one sweep can claim a resting ambush', async () => {
+    it('concurrent sweeps cannot double-claim a resting ambush', async () => {
       placeMakerAmbush(store, {
         conditionId: '0xatomic',
         question: 'Atomic claim test?',
@@ -457,19 +458,26 @@ describe('PolyKit Maker Ambush Invariants & Counterexamples', () => {
         nowMs: now,
       });
 
-      // First sweep claims and fills
-      const filled1 = await sweepAndFillMakerAmbushes(store, {
-        nowMs: now + 60_000,
-        quoteProbe: async () => ({ bestAsk: 0.49, lowestPrintSincePlacement: null }),
-      });
-      expect(filled1).toHaveLength(1);
+      // Concurrent sweeps with yielding probes create the interleave window where both see
+      // the row as resting. The engine's claim guard (UPDATE ... WHERE status='resting' +
+      // changes===1, lines 287–290) must ensure only one sweep claims the fill.
+      const [filled1, filled2] = await Promise.all([
+        sweepAndFillMakerAmbushes(store, {
+          nowMs: now + 60_000,
+          quoteProbe: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 10)); // yield to let sweep 2 start
+            return { bestAsk: 0.49, lowestPrintSincePlacement: null };
+          },
+        }),
+        sweepAndFillMakerAmbushes(store, {
+          nowMs: now + 60_000,
+          quoteProbe: async () => ({ bestAsk: 0.49, lowestPrintSincePlacement: null }),
+        }),
+      ]);
 
-      // Second sweep should find no resting ambushes
-      const filled2 = await sweepAndFillMakerAmbushes(store, {
-        nowMs: now + 120_000,
-        quoteProbe: async () => ({ bestAsk: 0.49, lowestPrintSincePlacement: null }),
-      });
-      expect(filled2).toHaveLength(0);
+      // Exactly one sweep should claim the fill; the other should find no resting ambushes.
+      const totalFills = filled1.length + filled2.length;
+      expect(totalFills).toBe(1); // no double-claim
     });
   });
 
@@ -547,6 +555,7 @@ describe('PolyKit Maker Ambush Invariants & Counterexamples', () => {
     });
   });
 
-  // Invariant 10 (cross-side leakage: NO side vs YES fair) lives in the companion file
-  // poly-binh-phap-ambush-crossside.invariant.test.ts — split for the 600-line blast-radius cap.
+  // Invariant 10 (cross-side leakage: NO side vs YES fair) — core case covered by sibling
+  // poly-binh-phap-ambush.test.ts; healthy NO-side edge leak-detection case lands in wave-2
+  // companion file poly-binh-phap-ambush-crossside.invariant.test.ts (600-line blast-radius cap).
 });
