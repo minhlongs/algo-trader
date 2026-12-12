@@ -114,6 +114,16 @@ const WRAPPER_VALUE_FLAGS = {
   time: new Set(),
 };
 
+function consumesNextToken(flag, valFlags) {
+  if (flag.includes('=')) return false;
+  if (valFlags.has(flag)) return true;
+  if (!/^-[a-zA-Z]{2,}$/.test(flag)) return false;
+  for (let k = 1; k < flag.length; k += 1) {
+    if (valFlags.has(`-${flag[k]}`)) return k === flag.length - 1;
+  }
+  return false;
+}
+
 function unwrapLeadingTokens(tokens) {
   let i = 0;
   while (i < tokens.length) {
@@ -127,9 +137,7 @@ function unwrapLeadingTokens(tokens) {
       const f = tokens[i];
       i += 1;
       if (f === '--') break;
-      if (!f.includes('=') && (valFlags.has(f) || (/^-[a-zA-Z]{2,}$/.test(f) && valFlags.has(`-${f.slice(-1)}`))) && i < tokens.length) {
-        i += 1;
-      }
+      if (consumesNextToken(f, valFlags) && i < tokens.length) i += 1;
     }
     if (base === 'timeout' && i < tokens.length) i += 1;
   }
@@ -142,17 +150,26 @@ function isForcePushCommand(cmd, depth = 0) {
     const rawTokens = tokenizeArgs(seg);
     if (rawTokens.length === 0) continue;
 
-    // Recursively inspect `env -S <str>` / `--split-string=<str>` and any nested shell `-c` anywhere in segment
+    // Recursively inspect `env -S/-iS/--split-string` and any nested shell `-c` anywhere in segment
     for (let idx = 0; idx < rawTokens.length; idx += 1) {
       const tok = rawTokens[idx];
       const base = tok.replace(/^.*[/\\]/, '').toLowerCase();
       if (base === 'env') {
         for (let j = idx + 1; j < rawTokens.length; j += 1) {
           const f = rawTokens[j];
-          if (f === '-S' || f === '--split-string') {
+          if (f === '--' || !f.startsWith('-')) break;
+          if (f === '--split-string') {
             if (rawTokens[j + 1] && isForcePushCommand(rawTokens[j + 1], depth + 1)) return true;
-          } else if (f.startsWith('--split-string=') && isForcePushCommand(f.slice('--split-string='.length), depth + 1)) {
-            return true;
+            j += 1;
+          } else if (f.startsWith('--split-string=')) {
+            if (isForcePushCommand(f.slice('--split-string='.length), depth + 1)) return true;
+          } else {
+            const m = f.match(/^-[a-zA-Z]*S(.*)$/);
+            if (m) {
+              const payload = m[1] || rawTokens[j + 1] || '';
+              if (payload && isForcePushCommand(payload, depth + 1)) return true;
+              if (!m[1]) j += 1;
+            }
           }
         }
       } else if (/^(?:sh|bash|zsh|dash|ksh)(?:\.exe)?$/.test(base)) {
