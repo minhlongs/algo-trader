@@ -416,4 +416,26 @@ describe('PolyKit v4 Honest 0%-Fee Maker Ambush, Kỳ-Chính Baskets, and WarPos
     );
     expect(okBasket.blocked).toBe(false);
   });
+
+  it('scales Maker Ambush Quarter-Kelly ceiling dynamically with bankrollUsd', () => {
+    // At limitPrice=0.50, estProbYes=0.57 -> edge=0.07 -> 0.25 * (0.07 / 0.50) = 0.035
+    // On bankrollUsd=400 -> Kelly ceiling = $14.00; sizeUsd=$25 must be rejected
+    expect(() =>
+      placeMakerAmbush(store, {
+        conditionId: '0xbankroll1',
+        question: 'Will Fed hold rates?',
+        tokenId: 'tok-bank-yes',
+        side: 'YES',
+        limitPrice: 0.50,
+        sizeUsd: 25,
+        estProbYes: 0.57,
+        confidence: 0.75,
+        strategyArm: 'macro-consensus-arb',
+        theme: 'macro',
+        thesis: 'Dynamic bankroll ceiling test',
+        bankrollUsd: 400,
+        nowMs: now,
+      }),
+    ).toThrow(/Bandit Quarter-Kelly ceiling/);
+  });
 });

@@ -40,7 +40,7 @@ import { registerPolyIntelCommands } from './poly-intel-commands';
 import { registerPolyProofCommands } from './poly-proof-commands';
 import { registerPolyWeatherCommands } from './poly-weather-commands';
 import { startDeskCockpitServer } from '../paper-recorder/poly-desk-cockpit-server';
-import { computeWarPosture } from '../paper-recorder/poly-binh-phap-engine';
+import { computeWarPosture, resolveEffectiveBankrollUsd } from '../paper-recorder/poly-binh-phap-engine';
 import {
   formatCompactMultiAssetPacket,
   runMultiAssetSleeveScan,
@@ -2084,6 +2084,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               bestBid: sideSnap.bestBid,
               bestAsk: sideSnap.bestAsk,
               isMultiLegEvent: Boolean(item.sourceKind?.includes('NEGRISK')),
+              bankrollUsd: resolveEffectiveBankrollUsd(undefined, radar.scorecard.totalRealizedPnl),
             });
 
             const hrs = inspect.hoursToExpiry !== null ? `${inspect.hoursToExpiry}h` : '?';

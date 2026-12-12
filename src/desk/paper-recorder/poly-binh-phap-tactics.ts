@@ -6,6 +6,7 @@
  * - Ch. 3, 5, 6, 12 (Mưu Công / Binh Thế / Hư Thực / Hỏa Công): `prescribeTacticalOrder`
  */
 
+import { resolveEffectiveBankrollUsd } from './poly-binh-phap-engine';
 import type { PaperTradeRow } from './sqlite-paper-store';
 import type { WesternAlphaSignal } from './poly-western-alpha';
 import type {
@@ -102,8 +103,10 @@ export function prescribeTacticalOrder(opts: {
   bestBid: number | null;
   bestAsk: number | null;
   isMultiLegEvent?: boolean;
+  bankrollUsd?: number;
 }): TacticalPrescription {
-  const { posture, terrain, spies, side, pWin, effPrice, bestBid, bestAsk } = opts;
+  const { posture, terrain, spies, side, pWin, effPrice, bestBid, bestAsk, bankrollUsd: rawBankroll } = opts;
+  const bankrollUsd = resolveEffectiveBankrollUsd(rawBankroll);
   if (!terrain.tradeable || spies.decoyTrapDetected) {
     return {
       weapon: 'BAT_CHIEN',
@@ -124,7 +127,7 @@ export function prescribeTacticalOrder(opts: {
     }
     return { weapon: 'BAT_CHIEN', side, recommendedStakeUsd: 0, makerLimitPrice: null, summary: posture.rationale };
   }
-  const rawKellyUsd = 1000 * 0.25 * Math.max(0, netTakerEdge / Math.max(0.05, 1 - effPrice));
+  const rawKellyUsd = bankrollUsd * 0.25 * Math.max(0, netTakerEdge / Math.max(0.05, 1 - effPrice));
   const stake = r2(Math.min(posture.maxStakeUsd, Math.max(10, rawKellyUsd || 10)));
 
   if (opts.isMultiLegEvent && posture.allowTakerCrossing && terrain.allowTaker && netTakerEdge >= posture.minNetEdge) {
@@ -150,7 +153,7 @@ export function prescribeTacticalOrder(opts: {
   const makerEdge = pWin - limitPrice;
 
   if (makerEdge >= posture.minNetEdge - 1e-6 && limitPrice >= 0.02 && limitPrice <= 0.96) {
-    const makerKelly = 1000 * 0.25 * (makerEdge / Math.max(0.05, 1 - limitPrice));
+    const makerKelly = bankrollUsd * 0.25 * (makerEdge / Math.max(0.05, 1 - limitPrice));
     const ambushStake = r2(Math.min(posture.maxStakeUsd, Math.max(10, makerKelly)));
     return {
       weapon: 'PHUC_KICH_MAKER', side, recommendedStakeUsd: ambushStake, makerLimitPrice: limitPrice,

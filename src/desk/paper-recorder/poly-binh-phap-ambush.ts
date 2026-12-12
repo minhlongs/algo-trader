@@ -9,7 +9,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import type { PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
-import { computeWarPosture } from './poly-binh-phap-engine';
+import { computeWarPosture, resolveEffectiveBankrollUsd } from './poly-binh-phap-engine';
 import { validateThesisSideConsistency } from './poly-realtime-streamer';
 import { inspectMarketLive, type MarketInspectionReport } from './poly-desk-inspector';
 import { evaluateMakerQuoteMaintenance } from './poly-cross-venue-transfer-engine';
@@ -41,7 +41,7 @@ export function placeMakerAmbush(
     conditionId: string; question: string; tokenId: string; side: 'YES' | 'NO';
     limitPrice: number; currentBestAsk?: number | null; sizeUsd: number;
     estProbYes: number; confidence: number; strategyArm: string;
-    theme: string; thesis: string; ttlMinutes?: number; nowMs?: number;
+    theme: string; thesis: string; ttlMinutes?: number; nowMs?: number; bankrollUsd?: number;
   },
 ): MakerAmbushRow {
   const now = input.nowMs ?? Date.now();
@@ -78,7 +78,9 @@ export function placeMakerAmbush(
   if (edge < posture.minNetEdge - 1e-6 || edge > 0.35 + 1e-6) {
     throw new Error(`Maker net edge ${(edge * 100).toFixed(2)}% outside [${(posture.minNetEdge * 100).toFixed(1)}%, 35.0%]`);
   }
-  const kellyCap = Math.min(posture.maxStakeUsd, Math.max(10, Math.round(1000 * 0.25 * banditMult * (edge / (1 - input.limitPrice)) * 100) / 100));
+  const scorecard = store.scorecard(now);
+  const bankrollUsd = resolveEffectiveBankrollUsd(input.bankrollUsd, scorecard.totalRealizedPnl);
+  const kellyCap = Math.min(posture.maxStakeUsd, Math.max(10, Math.round(bankrollUsd * 0.25 * banditMult * (edge / (1 - input.limitPrice)) * 100) / 100));
   if (input.sizeUsd > kellyCap + 0.5) {
     throw new Error(`Ambush size $${input.sizeUsd} exceeds Bandit Quarter-Kelly ceiling $${kellyCap.toFixed(2)}`);
   }
@@ -88,7 +90,7 @@ export function placeMakerAmbush(
     throw new Error(`Market ${input.conditionId} already has an open active position`);
   }
   const otherResting = listMakerAmbushes(store, { restingOnly: true, nowMs: now }).filter((r) => r.condition_id !== input.conditionId);
-  const themeOpen = (store.scorecard(now).openByTheme[normTheme]?.count ?? 0) + otherResting.filter((r) => r.theme === normTheme).length;
+  const themeOpen = (scorecard.openByTheme[normTheme]?.count ?? 0) + otherResting.filter((r) => r.theme === normTheme).length;
   if (open.length + otherResting.length >= 20 || themeOpen >= 2) {
     throw new Error(`Portfolio or theme="${normTheme}" cap reached (open+resting=${open.length + otherResting.length}/20, theme=${themeOpen}/2)`);
   }

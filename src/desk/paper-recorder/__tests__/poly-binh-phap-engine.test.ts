@@ -34,6 +34,11 @@ describe('PolyKit v4 Sun Tzu Quant Warfare Engine (poly-binh-phap-engine & tacti
     const off = computeWarPosture({ dailyRealizedPnl: 22, openMtmPnl: 4, brierScore: 0.14 });
     expect(off.mode).toBe('TONG_CONG');
     expect(off.maxStakeUsd).toBe(50);
+
+    // Cold-start (brierScore=null/undefined) must NOT unlock TONG_CONG ($50 cap) before calibration is proven
+    const coldStart = computeWarPosture({ dailyRealizedPnl: 22, openMtmPnl: 4, brierScore: null });
+    expect(coldStart.mode).toBe('CHINH_CHIEN');
+    expect(coldStart.maxStakeUsd).toBe(40);
   });
 
   it('extracts clean UMA flag codes (zero [object Object]) and vetoes TUYET_DIA / QUAI_DIA swamps', () => {
@@ -194,5 +199,16 @@ describe('PolyKit v4 Sun Tzu Quant Warfare Engine (poly-binh-phap-engine & tacti
       side: 'YES', pWin: 0.70, effPrice: 0.55, bestBid: 0.53, bestAsk: 0.55,
     });
     expect(decoy.weapon).toBe('BAT_CHIEN');
+
+    // Dynamic bankrollUsd scales Quarter-Kelly sizing (anti-martingale) instead of hardcoding $1000
+    const stdPosture = computeWarPosture({ dailyRealizedPnl: 0, openMtmPnl: 0 });
+    const fullSpies = { ...gapSpies, score: 4, spiesAligned: ['NHAN_GIAN', 'NOI_GIAN', 'PHAN_GIAN', 'SANH_GIAN'] };
+    const fullBank = prescribeTacticalOrder({
+      posture: stdPosture, terrain, spies: fullSpies, side: 'YES', pWin: 0.57, effPrice: 0.50, bestBid: 0.49, bestAsk: 0.50, bankrollUsd: 1000,
+    });
+    const halfBank = prescribeTacticalOrder({
+      posture: stdPosture, terrain, spies: fullSpies, side: 'YES', pWin: 0.57, effPrice: 0.50, bestBid: 0.49, bestAsk: 0.50, bankrollUsd: 500,
+    });
+    expect(fullBank.recommendedStakeUsd).toBeGreaterThan(halfBank.recommendedStakeUsd);
   });
 });
