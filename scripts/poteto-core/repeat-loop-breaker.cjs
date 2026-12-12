@@ -56,6 +56,7 @@ function splitShellSegments(cmd) {
   let quote = '';
   for (let i = 0; i < cmd.length; i += 1) {
     const ch = cmd[i];
+    if (ch === '\\' && quote !== '\'' && cmd[i + 1] === '\n') { i += 1; continue; }
     if (quote) {
       if (ch === '\\' && quote === '"' && i + 1 < cmd.length) { cur += ch + cmd[++i]; continue; }
       if (ch === quote) quote = '';
@@ -82,13 +83,14 @@ function tokenizeArgs(cmd) {
   let quote = '';
   for (let i = 0; i < cmd.length; i += 1) {
     const ch = cmd[i];
+    if (ch === '\\' && quote !== '\'' && cmd[i + 1] === '\n') { i += 1; continue; }
     if (quote) {
       if (ch === '\\' && quote === '"' && i + 1 < cmd.length && /["\\$`]/.test(cmd[i + 1])) { cur += cmd[++i]; continue; }
       if (ch === quote) { quote = ''; continue; }
       cur += ch;
     } else if (ch === '\'' || ch === '"') {
       quote = ch;
-    } else if (ch === '\\' && i + 1 < cmd.length && cmd[i + 1] !== '\n') {
+    } else if (ch === '\\' && i + 1 < cmd.length) {
       // Preserve literal backslash only inside Windows drive paths (e.g. C:\Program Files\...)
       if (/^[A-Za-z]:/.test(cur)) cur += ch;
       else cur += cmd[++i];
@@ -102,7 +104,15 @@ function tokenizeArgs(cmd) {
   return tokens;
 }
 
-const WRAPPER_BINS = new Set(['env', 'command', 'exec', 'nohup', 'time', 'sudo']);
+const WRAPPER_VALUE_FLAGS = {
+  sudo: new Set(['-u', '-g', '-C', '-h', '-p', '-r', '-t', '-U']),
+  env: new Set(['-u', '-C', '-S']),
+  exec: new Set(['-a']),
+  timeout: new Set(['-s', '-k']),
+  command: new Set(),
+  nohup: new Set(),
+  time: new Set(),
+};
 
 function unwrapLeadingTokens(tokens) {
   let i = 0;
@@ -110,18 +120,16 @@ function unwrapLeadingTokens(tokens) {
     const t = tokens[i];
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) { i += 1; continue; }
     const base = t.replace(/^.*[/\\]/, '').toLowerCase();
-    if (WRAPPER_BINS.has(base)) {
+    const valFlags = WRAPPER_VALUE_FLAGS[base];
+    if (!valFlags) break;
+    i += 1;
+    while (i < tokens.length && tokens[i].startsWith('-')) {
+      const f = tokens[i];
       i += 1;
-      while (i < tokens.length && tokens[i].startsWith('-')) i += 1;
-      continue;
+      if (f === '--') break;
+      if (valFlags.has(f) && i < tokens.length) i += 1;
     }
-    if (base === 'timeout') {
-      i += 1;
-      while (i < tokens.length && tokens[i].startsWith('-')) i += 1;
-      if (i < tokens.length) i += 1; // duration arg
-      continue;
-    }
-    break;
+    if (base === 'timeout' && i < tokens.length) i += 1; // duration arg
   }
   return tokens.slice(i);
 }
