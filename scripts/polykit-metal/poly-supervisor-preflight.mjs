@@ -83,6 +83,8 @@ export function evaluateSupervisorPreflight({
   consecutiveBypasses = 0,
   openPositionCount = null,
   urgentAlertCount = 0,
+  postureMode = null,
+  tradeableCandidateCount = null,
   loadRatioThreshold = 2.2,
 } = {}) {
   const cpuCount = Math.max(1, Number(hw?.cpuCount || 8));
@@ -95,6 +97,33 @@ export function evaluateSupervisorPreflight({
       action: 'sleep-hw-brake',
       sleepSec: DEFAULT_HW_BRAKE_SLEEP_SEC,
       reason: `hw-brake(load1=${load1.toFixed(1)}/${cpuCount},vm=${vmPressure},thermal=${thermalThrottled})`,
+    };
+  }
+
+  // Deterministic 0-token Execution Graph short-circuit (BAT_CHIEN) when AN_BINH or 0 tradeable candidates
+  const normPosture = String(postureMode || handoff?.postureMode || '').toUpperCase();
+  if (
+    normPosture === 'AN_BINH' &&
+    Number(urgentAlertCount) === 0 &&
+    consecutiveBypasses < MAX_CONSECUTIVE_BYPASSES
+  ) {
+    return {
+      action: 'short-circuit-bat-chien',
+      sleepSec: DEFAULT_QUIET_BYPASS_SLEEP_SEC,
+      reason: `bat-chien-an-binh(urgent=0,bypass=${consecutiveBypasses + 1}/${MAX_CONSECUTIVE_BYPASSES})`,
+    };
+  }
+  if (
+    tradeableCandidateCount !== null &&
+    Number.isFinite(Number(tradeableCandidateCount)) &&
+    Number(tradeableCandidateCount) === 0 &&
+    Number(urgentAlertCount) === 0 &&
+    consecutiveBypasses < MAX_CONSECUTIVE_BYPASSES
+  ) {
+    return {
+      action: 'short-circuit-bat-chien',
+      sleepSec: DEFAULT_QUIET_BYPASS_SLEEP_SEC,
+      reason: `bat-chien-zero-candidates(urgent=0,bypass=${consecutiveBypasses + 1}/${MAX_CONSECUTIVE_BYPASSES})`,
     };
   }
 

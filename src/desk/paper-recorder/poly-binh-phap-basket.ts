@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
 import { currentPostureForStore, listMakerAmbushes } from './poly-binh-phap-ambush';
 import { resolveEffectiveBankrollUsd } from './poly-binh-phap-engine';
+import { evaluateClusterExposure } from './poly-exposure-graph';
 import { validateThesisSideConsistency } from './poly-realtime-streamer';
 import type { BasketLegInput } from './poly-binh-phap-types';
 
@@ -59,6 +60,18 @@ export function executeKyChinhBasket(
   const themeCount = (sc.openByTheme[theme]?.count ?? 0) + resting.filter((r) => r.theme === theme).length;
   if (open.length + resting.length + input.legs.length > 20 || themeCount + input.legs.length > 2) {
     throw new Error(`Basket of ${input.legs.length} legs exceeds open/theme (${themeCount}+${input.legs.length} > 2) cap`);
+  }
+  const clusterCheck = evaluateClusterExposure({
+    openPositions: [
+      ...open.map((t) => ({ id: t.market_id, theme: t.theme || '', sizeUsd: t.size_usd })),
+      ...resting.map((r) => ({ id: r.condition_id, theme: r.theme || '', sizeUsd: r.size_usd })),
+    ],
+    candidate: { id: `basket-${theme}-${now}`, theme, sizeUsd: totalUsd },
+    maxEffectiveCount: 3.0,
+    maxClusterExposureUsd: Math.max(60, posture.maxStakeUsd * 2.0),
+  });
+  if (!clusterCheck.allowed) {
+    throw new Error(`Hidden-correlation cluster cap blocked basket: ${clusterCheck.reason}`);
   }
 
   const roles = new Set(input.legs.map((l) => l.role));

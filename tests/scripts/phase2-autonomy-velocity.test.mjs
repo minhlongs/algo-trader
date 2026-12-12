@@ -62,6 +62,27 @@ test('P2-1: supervisor preflight sleeps on hw-brake and bypasses quiet watch tur
     });
     assert.equal(wakeWithUrgentAlert.action, 'wake-llm');
 
+    // 0-token Execution Graph short-circuit (BAT_CHIEN) on AN_BINH or 0 tradeable candidates
+    const batChienAnBinh = evaluateSupervisorPreflight({
+      handoff: { recommendedNextMode: 'deep-tournament', consecutiveZeroTradeTurns: 0 },
+      hw: { cpuCount: 10, load1: 3.0, vmPressure: 1, thermalThrottled: false },
+      postureMode: 'AN_BINH',
+      urgentAlertCount: 0,
+      consecutiveBypasses: 0,
+    });
+    assert.equal(batChienAnBinh.action, 'short-circuit-bat-chien');
+    assert.match(batChienAnBinh.reason, /bat-chien-an-binh/);
+
+    const batChienZero = evaluateSupervisorPreflight({
+      handoff: { recommendedNextMode: 'deep-tournament', consecutiveZeroTradeTurns: 0 },
+      hw: { cpuCount: 10, load1: 3.0, vmPressure: 1, thermalThrottled: false },
+      tradeableCandidateCount: 0,
+      urgentAlertCount: 0,
+      consecutiveBypasses: 0,
+    });
+    assert.equal(batChienZero.action, 'short-circuit-bat-chien');
+    assert.match(batChienZero.reason, /bat-chien-zero-candidates/);
+
     const handoffPath = path.join(tmpDir, 'poly-next-input.json');
     fs.writeFileSync(handoffPath, JSON.stringify({ sessionSeq: 1, updatedAtMs: 1000 }));
     assert.equal(touchHandoffHeartbeat(handoffPath, 9999), true);
@@ -199,6 +220,22 @@ test('P2-4: core-safety-guard escalates to C6_WAVE_ABORT after 3 loop trips & de
     });
     assert.equal(skipRes.status, 2);
     assert.match(skipRes.stderr, /P3_SKIP_CLOB_FORBIDDEN/);
+
+    // Step 2: Devil Gate max_hops=1 enforcement (calls 1 & 2 pass, call 3 blocked with P13_DEVIL_MAX_HOPS_EXCEEDED)
+    const runDevil = () =>
+      spawnSync(process.execPath, [riskGuardPath], {
+        input: JSON.stringify({
+          tool_name: 'Bash',
+          tool_input: { command: 'poly-ledger devil-check --market 0xdeadbeef123456' },
+        }),
+        encoding: 'utf8',
+        env: { ...process.env, POLYKIT_STATE_DIR: tmpDir },
+      });
+    assert.equal(runDevil().status, 0);
+    assert.equal(runDevil().status, 0);
+    const hop3 = runDevil();
+    assert.equal(hop3.status, 2);
+    assert.match(hop3.stderr, /P13_DEVIL_MAX_HOPS_EXCEEDED/);
 
     // Expired guard + expired wave-abort (>10m old) resets so a future wave is never permanently locked out
     const guardJson = path.join(tmpDir, 'bash-loop-guard.json');
