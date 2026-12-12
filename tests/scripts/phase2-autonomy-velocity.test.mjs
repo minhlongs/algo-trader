@@ -61,6 +61,10 @@ test('P2-1: supervisor preflight sleeps on hw-brake and bypasses quiet watch tur
     const touched = JSON.parse(fs.readFileSync(handoffPath, 'utf8'));
     assert.equal(touched.updatedAtMs, 1000);
     assert.equal(touched.heartbeatAtMs, 9999);
+
+    // Regression: polykit-metal.mjs must never call undefined `await sleep(...)`
+    const polySrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'polykit-metal', 'polykit-metal.mjs'), 'utf8');
+    assert.doesNotMatch(polySrc, /\bawait\s+sleep\s*\(/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
