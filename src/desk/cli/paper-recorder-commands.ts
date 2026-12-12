@@ -149,7 +149,12 @@ async function probeLiveAmbushQuote(amb: {
   side: 'YES' | 'NO';
   size_usd: number;
   created_at: number;
-}): Promise<{ bestAsk: number | null; lowestPrintSincePlacement: number | null }> {
+}): Promise<{
+  bestAsk: number | null;
+  lowestPrintSincePlacement: number | null;
+  currentFairProbYes?: number | null;
+  toxicityScore?: number;
+}> {
   try {
     const snap = await inspectMarketLive(amb.condition_id, { sizeUsd: amb.size_usd, includeTape: false });
     const sideSnap = amb.side === 'YES' ? snap.yes : snap.no;
@@ -184,7 +189,15 @@ async function probeLiveAmbushQuote(amb: {
     } catch {
       // Fall back to live orderbook bestAsk only
     }
-    return { bestAsk: sideSnap.bestAsk, lowestPrintSincePlacement: lowestPrint };
+    const currentFairProbYes = snap.yes.microPrice ?? snap.yes.vwapPrice ?? snap.yes.bestBid ?? null;
+    const sideObi = sideSnap.obi4c ?? 0;
+    const toxicityScore = sideObi <= -0.45 ? Math.min(1, Math.abs(sideObi)) : 0;
+    return {
+      bestAsk: sideSnap.bestAsk,
+      lowestPrintSincePlacement: lowestPrint,
+      currentFairProbYes,
+      toxicityScore,
+    };
   } catch {
     return { bestAsk: null, lowestPrintSincePlacement: null };
   }
@@ -2049,7 +2062,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               `   BinhPhap: [${terrain.terrain} | NgũGián=${spies.score}/5 (${spies.spiesAligned.join(',') || 'none'})] -> ${order.summary}`,
             );
             if (intel?.kalshi && inspect.yes.bestBid !== null && inspect.yes.bestAsk !== null) {
-              const kalshiRef = toKalshiVenueL2Quote(intel.kalshi, Date.now());
+              const kalshiRef = toKalshiVenueL2Quote(intel.kalshi, intel.kalshi.observedAtMs ?? 0);
               if (kalshiRef) {
                 const closeMs = inspect.endDateIso ? Date.parse(inspect.endDateIso) : NaN;
                 const xv = evaluateCrossVenueTransfer(

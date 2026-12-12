@@ -152,15 +152,19 @@ export async function sweepAndFillMakerAmbushes(
   const filled: PaperTradeRow[] = [];
   for (const amb of resting) {
     const quote = await opts.quoteProbe(amb);
-    // ALPHA-04 Engine C: auto-cancel adverse resting Maker bids when reference fair value erodes or toxicity spikes
-    if (quote.currentFairProbYes !== undefined || quote.toxicityScore !== undefined) {
+    // ALPHA-04 Engine C: auto-cancel adverse resting Maker bids when reference fair value erodes, goes stale, or toxicity spikes
+    if (
+      quote.currentFairProbYes !== undefined ||
+      quote.toxicityScore !== undefined ||
+      quote.refQuoteAgeMs !== undefined
+    ) {
       const sideFairEntry = amb.side === 'YES' ? amb.est_prob_yes : 1 - amb.est_prob_yes;
       const initialEdgeBps = Math.max(80, Math.round((sideFairEntry - amb.limit_price) * 10_000));
       const maint = evaluateMakerQuoteMaintenance({
         side: amb.side,
         restingLimitPrice: amb.limit_price,
         initialEdgeBps,
-        currentFairProbYes: quote.currentFairProbYes ?? amb.est_prob_yes,
+        currentFairProbYes: quote.currentFairProbYes === undefined ? amb.est_prob_yes : quote.currentFairProbYes,
         basisBufferBps: quote.basisBufferBps ?? 60,
         refQuoteAgeMs: quote.refQuoteAgeMs ?? 0,
         toxicityScore: quote.toxicityScore ?? 0,
