@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   evaluateLongshotCalibrationGuard,
   MAX_ENTRY_VS_MID_BPS,
+  TAKER_ENTRY_VS_MID_DISCOUNT,
 } from '../poly-longshot-guard';
 
 describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Taker block)', () => {
@@ -67,13 +68,13 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       expect(res.reason).toContain('1000bps');
     });
 
-    it('allows 350bps above mid and rejects 351bps above mid', () => {
+    it('MAKER allows 350bps above mid and rejects 351bps above mid', () => {
       const allowed = evaluateLongshotCalibrationGuard({
         side: 'YES',
         entryPrice: 0.535,
         referenceMid: 0.5,
         rawNetEdge: 0.08,
-        executionStyle: 'TAKER',
+        executionStyle: 'MAKER',
       });
       expect(allowed.action).toBe('ALLOW');
       expect(allowed.allowTaker).toBe(true);
@@ -83,7 +84,7 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
         entryPrice: 0.5351,
         referenceMid: 0.5,
         rawNetEdge: 0.08,
-        executionStyle: 'TAKER',
+        executionStyle: 'MAKER',
       });
       expect(blocked.action).toBe('SKIP_NEGATIVE_EDGE');
       expect(blocked.allowTaker).toBe(false);
@@ -187,7 +188,7 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       expect(rejected.haircutBps).toBe(300);
       expect(rejected.action).toBe('SKIP_NEGATIVE_EDGE');
       expect(rejected.allowTaker).toBe(false);
-      expect(rejected.reason).toContain('50bps bias-adjusted cap');
+      expect(rejected.reason).toContain('50bps MAKER-adjusted cap');
 
       const allowed = evaluateLongshotCalibrationGuard({
         side: 'YES',
@@ -210,7 +211,7 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       expect(rejected.band).toBe('EXTREME_LONGSHOT_YES');
       expect(rejected.haircutBps).toBe(500);
       expect(rejected.action).toBe('SKIP_NEGATIVE_EDGE');
-      expect(rejected.reason).toContain('0bps bias-adjusted cap');
+      expect(rejected.reason).toContain('0bps MAKER-adjusted cap');
 
       // Filling exactly AT the (inflated) mid does not trip the cap; the taker block still does.
       const atMid = evaluateLongshotCalibrationGuard({
@@ -286,6 +287,128 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       expect(retailTaker.band).toBe('RETAIL_LONGSHOT_YES');
       expect(retailTaker.action).toBe('PASSIVE_MAKER_ONLY');
       expect(retailTaker.allowTaker).toBe(false);
+    });
+  });
+
+  describe('PM-LIVE-CALIBRATION: TAKER execution-style discount on entry-vs-mid cap', () => {
+    // TAKER entries cross the spread by definition; they get half the MAKER cap.
+    // MID_RANGE (haircut=0): MAKER=350bps, TAKER=175bps.
+    // Retail longshot (haircut=300): MAKER=50bps, TAKER=25bps (but TAKER is already blocked above).
+
+    it('exports TAKER_ENTRY_VS_MID_DISCOUNT = 0.5', () => {
+      expect(TAKER_ENTRY_VS_MID_DISCOUNT).toBe(0.5);
+    });
+
+    it('TAKER MID_RANGE rejects 176bps above mid but allows 175bps', () => {
+      const rejected = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.5176,  // 176bps above mid 0.50
+        referenceMid: 0.50,
+        rawNetEdge: 0.08,
+        executionStyle: 'TAKER',
+      });
+      expect(rejected.band).toBe('MID_RANGE');
+      expect(rejected.action).toBe('SKIP_NEGATIVE_EDGE');
+      expect(rejected.allowTaker).toBe(false);
+      expect(rejected.reason).toContain('175bps');
+      expect(rejected.reason).toContain('TAKER');
+
+      const allowed = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.5175,  // exactly 175bps above mid -> within TAKER tolerance
+        referenceMid: 0.50,
+        rawNetEdge: 0.08,
+        executionStyle: 'TAKER',
+      });
+      expect(allowed.action).toBe('ALLOW');
+      expect(allowed.allowTaker).toBe(true);
+    });
+
+    it('MAKER MID_RANGE keeps full 350bps tolerance (no discount)', () => {
+      const makerAllowed = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.53,  // 300bps above mid; MAKER cap = 350bps
+        referenceMid: 0.50,
+        rawNetEdge: 0.07,
+        executionStyle: 'MAKER',
+      });
+      expect(makerAllowed.action).toBe('ALLOW');
+      expect(makerAllowed.allowTaker).toBe(true); // >=0.25 MID_RANGE -> taker permitted
+
+      const makerRejected = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.5351,  // 351bps above mid; exceeds MAKER cap 350bps
+        referenceMid: 0.50,
+        rawNetEdge: 0.06,
+        executionStyle: 'MAKER',
+      });
+      expect(makerRejected.action).toBe('SKIP_NEGATIVE_EDGE');
+    });
+
+    it('TAKER FAVORITE_NO (>=0.70, haircut=0) also gets 175bps tolerance', () => {
+      const rejected = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.7176,  // 176bps above mid 0.70
+        referenceMid: 0.70,
+        rawNetEdge: 0.05,
+        executionStyle: 'TAKER',
+      });
+      expect(rejected.band).toBe('FAVORITE_NO_CALIBRATED');
+      expect(rejected.action).toBe('SKIP_NEGATIVE_EDGE');
+      expect(rejected.reason).toContain('175bps');
+
+      const allowed = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.7175,  // exactly 175bps above mid
+        referenceMid: 0.70,
+        rawNetEdge: 0.05,
+        executionStyle: 'TAKER',
+      });
+      expect(allowed.action).toBe('ALLOW');
+      expect(allowed.allowTaker).toBe(true);
+    });
+
+    it('TAKER discount does NOT bypass the cap for entries below mid (negative entryVsMid)', () => {
+      // Entry below mid is not a spread-crossing concern; should always pass.
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.48,  // 200bps BELOW mid
+        referenceMid: 0.50,
+        rawNetEdge: 0.10,
+        executionStyle: 'TAKER',
+      });
+      expect(res.action).toBe('ALLOW');
+      expect(res.allowTaker).toBe(true);
+    });
+
+    it('TAKER discount applies even with oracle flag (MID_RANGE haircut=0 regardless of oracle)', () => {
+      // Note: For MID_RANGE the haircut is 0 regardless of oracle, so hasPrimarySourceOracle
+      // changes nothing here. This test confirms the TAKER discount is unconditional.
+      const rejected = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.5176,  // 176bps above mid
+        referenceMid: 0.50,
+        rawNetEdge: 0.12,
+        executionStyle: 'TAKER',
+        hasPrimarySourceOracle: true,
+      });
+      expect(rejected.action).toBe('SKIP_NEGATIVE_EDGE');
+      expect(rejected.reason).toContain('175bps');
+    });
+
+    it('proves the calibration drift vector: TAKER 200bps above mid now BLOCKED (was ALLOW pre-fix)', () => {
+      // This is the exact scenario that contributed to meanCLV=-93.6bps across N=44 entries.
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.52,  // 200bps above mid
+        referenceMid: 0.50,
+        rawNetEdge: 0.08,
+        executionStyle: 'TAKER',
+      });
+      expect(res.action).toBe('SKIP_NEGATIVE_EDGE');
+      expect(res.allowTaker).toBe(false);
+      expect(res.reason).toContain('200bps');
+      expect(res.reason).toContain('175bps');
     });
   });
 });
