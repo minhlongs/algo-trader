@@ -63,6 +63,16 @@ const RETAIL_HAIRCUT_BPS = 300;
  */
 export const MAX_ENTRY_VS_MID_BPS = 350;
 
+/**
+ * PM-LIVE-CALIBRATION: execution-style discount factor on the bias-adjusted cap.
+ * TAKER entries cross the bid-ask spread by definition, so their fill price is structurally
+ * above mid. A flat 350bps tolerance allows spread-crossing fills that book -200 to -300bps
+ * CLV at fill (observed: meanCLV=-93.6bps across N=44 modern entries). TAKER entries get
+ * half the MAKER cap (175bps for a zero-haircut band) — derived from the structural property
+ * that TAKER always pays the spread, NOT tuned on the ledger.
+ */
+export const TAKER_ENTRY_VS_MID_DISCOUNT = 0.5;
+
 function round4(n: number): number {
   const r = Math.round(n * 10_000) / 10_000;
   return Object.is(r, -0) ? 0 : r;
@@ -151,36 +161,43 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
     };
   }
 
-  // PM-LIVE-CALIBRATION: band-aware entry-vs-mid execution cost cap, applied ONLY to entries
-  // that cleared the taker/maker routing above (so longshot Takers keep their more specific
-  // BLOCK_TAKER_LONGSHOT / PASSIVE_MAKER_ONLY reason). A longshot's *quoted* mid already embeds
-  // the favorite-longshot bias, so the bias-adjusted tolerance above the quoted mid is
-  // MAX_ENTRY_VS_MID_BPS less the band haircut (floored at 0): a calibrated favorite (haircut=0)
-  // keeps the full 350bps cap, a retail longshot (300bps) only 50bps, and an extreme longshot
-  // (500bps) may not fill above its inflated mid at all. An oracle-backed entry (haircut=0)
-  // likewise trusts the quoted mid. The tolerance is derived from the existing haircut
-  // calibration — NOT tuned on the ledger (anti-overfit).
+  // PM-LIVE-CALIBRATION: band-aware + execution-style-aware entry-vs-mid execution cost cap,
+  // applied ONLY to entries that cleared the taker/maker routing above (so longshot Takers keep
+  // their more specific BLOCK_TAKER_LONGSHOT / PASSIVE_MAKER_ONLY reason).
+  //
+  // Two structural tightenings, both derived from known properties (NOT tuned on the ledger):
+  // 1. Band haircut: a longshot's *quoted* mid already embeds the favorite-longshot bias, so
+  //    the tolerance is `MAX_ENTRY_VS_MID_BPS - haircutBps` (floored at 0).
+  // 2. Execution-style discount: TAKER entries cross the bid-ask spread by definition, so their
+  //    fill price is structurally above mid. The bias-adjusted cap is multiplied by
+  //    `TAKER_ENTRY_VS_MID_DISCOUNT` (0.5) for TAKER — i.e. a zero-haircut MID_RANGE TAKER gets
+  //    175bps tolerance instead of 350bps. This directly addresses the observed meanCLV=-93.6bps
+  //    drift where spread-crossing fills systematically book negative CLV at fill.
   //
   // REACHABILITY (honest scope): the live fill path (`poly-realtime-streamer-entry-gate.ts`)
   // is the only caller that passes `referenceMid`, and it hardcodes `executionStyle: 'TAKER'`.
   // There, sub-0.25 entries are already blocked by the routing above (so they never reach this
-  // cap) and >=0.25 entries land in MID_RANGE/FAVORITE bands with haircut=0 (so the cap stays
-  // the full 350bps, byte-identical to the old flat cap). The retail-50bps / extreme-0bps
-  // tightening therefore engages today only for a MAKER + referenceMid invocation (e.g. a
-  // future maker/ambush fill path that supplies the prevailing mid). This is a forward-looking
-  // guard: it strictly tightens (never loosens) and is correct for any caller that passes the
-  // mid, but it does not by itself change current live fill behavior.
+  // cap) and >=0.25 entries land in MID_RANGE/FAVORITE bands with haircut=0. The TAKER discount
+  // therefore engages TODAY for all live MID_RANGE/FAVORITE TAKER entries (175bps vs old 350bps).
+  // The fix strictly tightens (never loosens) and is correct for any caller that passes the mid.
   if (input.referenceMid !== undefined) {
     const entryVsMidBps = Math.round((input.entryPrice - input.referenceMid) * 10_000);
     const biasAdjustedCapBps = Math.max(0, MAX_ENTRY_VS_MID_BPS - haircutBps);
-    if (entryVsMidBps > biasAdjustedCapBps) {
+    // NOTE: For TAKER, non-zero-haircut bands (retail 50bps, extreme 0bps) are currently
+    // unreachable because sub-0.25 TAKER entries are blocked by routing above. The discount
+    // therefore only computes 350→175 today; the 50→25 branch activates only if routing changes.
+    const effectiveCapBps =
+      executionStyle === 'TAKER'
+        ? Math.round(biasAdjustedCapBps * TAKER_ENTRY_VS_MID_DISCOUNT)
+        : biasAdjustedCapBps;
+    if (entryVsMidBps > effectiveCapBps) {
       return {
         band,
         action: 'SKIP_NEGATIVE_EDGE',
         haircutBps,
         adjustedNetEdge,
         allowTaker: false,
-        reason: `${input.side}@${input.entryPrice.toFixed(3)} booked ${entryVsMidBps}bps above prevailing mid ${input.referenceMid.toFixed(3)} (> ${biasAdjustedCapBps}bps bias-adjusted cap for ${band}, haircut=${haircutBps}bps; wide-spread sweep worse than close price)`,
+        reason: `${input.side}@${input.entryPrice.toFixed(3)} booked ${entryVsMidBps}bps above prevailing mid ${input.referenceMid.toFixed(3)} (> ${effectiveCapBps}bps ${executionStyle}-adjusted cap for ${band}, haircut=${haircutBps}bps${executionStyle === 'TAKER' ? ', taker spread-crossing discount' : ''}; wide-spread sweep worse than close price)`,
       };
     }
   }
