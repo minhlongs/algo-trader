@@ -101,7 +101,13 @@ export function checkPostStopLossCooldown(
     Number.isFinite(params.cooldownMs) && Number(params.cooldownMs) > 0
       ? Number(params.cooldownMs)
       : POST_SL_COOLDOWN_MS;
-  const cutoff = nowMs - cooldownMs;
+  // BUG-4 (I3): a huge-but-finite cooldownMs (e.g. 1e308) previously inflated
+  // `remainingMs` past Number.MAX_SAFE_INTEGER (lastClosedAt + cooldownMs - nowMs
+  // overflows to a value that cannot round-trip through Number). Clamp the
+  // cooldown contribution to the window so the arithmetic stays in safe-integer
+  // range for the normal (closed_at <= nowMs) case.
+  const effectiveCooldownMs = Math.min(cooldownMs, Number.MAX_SAFE_INTEGER);
+  const cutoff = nowMs - effectiveCooldownMs;
 
   const selectCols = ['id', 'market_id', 'exit_reason', 'closed_at'];
   if (cols.has('thesis')) selectCols.push('thesis');
@@ -134,14 +140,16 @@ export function checkPostStopLossCooldown(
       return { blocked: false };
     }
     const lastClosedAt = Number(row.closed_at);
-    const remainingMs = Math.max(0, lastClosedAt + cooldownMs - nowMs);
+    // BUG-4 (I3): use the clamped window so remainingMs can never exceed
+    // Number.MAX_SAFE_INTEGER even for absurd cooldownMs inputs.
+    const remainingMs = Math.max(0, lastClosedAt + effectiveCooldownMs - nowMs);
     if (remainingMs <= 0) {
       return { blocked: false };
     }
     const hoursLeft = (remainingMs / (60 * 60_000)).toFixed(1);
     return {
       blocked: true,
-      reason: `Post-${row.exit_reason ?? 'stop-loss'} cooldown active for ${row.market_id ?? marketId} (trade ${row.id ?? 'unknown'}, ${hoursLeft}h remaining of ${(cooldownMs / (60 * 60_000)).toFixed(0)}h cooldown).`,
+      reason: `Post-${row.exit_reason ?? 'stop-loss'} cooldown active for ${row.market_id ?? marketId} (trade ${row.id ?? 'unknown'}, ${hoursLeft}h remaining of ${(effectiveCooldownMs / (60 * 60_000)).toFixed(0)}h cooldown).`,
       lastClosedAt,
       remainingMs,
     };
