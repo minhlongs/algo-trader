@@ -74,7 +74,19 @@ export const defaultTapeFetcher = async (conditionId: string): Promise<RawDataAp
     const body = (await resp.json()) as { data?: RawDataApiTrade[] } | RawDataApiTrade[];
     const list = Array.isArray(body) ? body : Array.isArray(body.data) ? body.data : [];
     const norm = conditionId.trim().toLowerCase();
-    return list.filter((t) => !t.condition_id || String(t.condition_id).trim().toLowerCase() === norm);
+    // Entry hygiene: drop null/non-object entries and any entry whose
+    // condition_id is present but NOT a string. An explicit null condition_id
+    // is corruption (String(null)='null' must never masquerade as a match) and
+    // is DROPPED; only a truly ABSENT (undefined) condition_id survives as the
+    // legacy tape shape. Keep trades whose condition_id matches the requested
+    // market (trim + case-insensitive).
+    return list.filter(
+      (t): t is RawDataApiTrade =>
+        typeof t === 'object' &&
+        t !== null &&
+        (t.condition_id === undefined ||
+          (typeof t.condition_id === 'string' && t.condition_id.trim().toLowerCase() === norm)),
+    );
   } catch {
     return [];
   }
@@ -103,7 +115,12 @@ export async function fetchCleanNewsDigest(
 ): Promise<NewsHeadline[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
-  const maxItems = Math.max(1, Math.min(20, opts.maxItems ?? 8));
+  // Cap hygiene: sanitize non-finite/NaN to the default 8, floor fractional
+  // values (2.5 => 2), then clamp to [1, 20]. `len >= NaN` is always false, so
+  // an unsanitized NaN cap would emit an unbounded result.
+  const rawCap = opts.maxItems;
+  const safeCap = typeof rawCap === 'number' && Number.isFinite(rawCap) ? rawCap : 8;
+  const maxItems = Math.max(1, Math.min(20, Math.floor(safeCap)));
   const q = /\bwhen:\d+[hdmy]\b/i.test(trimmed) ? trimmed : `${trimmed} when:3d`;
   const url = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en`;
 
