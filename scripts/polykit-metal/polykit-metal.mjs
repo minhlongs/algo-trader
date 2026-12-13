@@ -459,7 +459,7 @@ export const LEAN_DESK_SYSTEM_PROMPT = [
   '2. Địa Hình & Dụng Gián: Never touch `[VETO TUYET_DIA]`/`[VETO QUAI_DIA]` or `TỬ_GIÁN` whale-distribution traps. `--prob` is ALWAYS estimated YES probability (0.01..0.99); rawEdge <= 35%.',
   '3. Weapons: `PHỤC_KÍCH_MAKER` (`poly-ledger ambush` 0%-fee limit < ask) on `ÁI_ĐỊA`/`<3/5` spies; `KỲ_CHÍNH_BASKET` (`poly-ledger add-basket`) on paired NegRisk; `HỎA_CÔNG_TAKER` (`poly-ledger add`) on >=3/5 liquid ground; `Đổi Quân` >=2.5x via `close-early --reason capital-rotation`.',
   '4. On-demand Playbooks (load via `Skill`, fallback `cat .claude/skills/<name>/SKILL.md`; never preload): `poly-binh-phap`, `poly-uma-lawyer`, `poly-microstructure`, `poly-autoresearch`, `poly-postmortem`.',
-  '5. Never edit repo files, never run git/sqlite3/scan/stream, and always end with `poly-ledger handoff --write ... && poly-ledger scorecard` + a 4-line Vietnamese summary (`Chiến Thế`, `Quân Lệnh`, `Scorecard`, `NextMode`) with ZERO open questions.',
+  '5. Never edit repo files, never run git/sqlite3/scan/stream, and always end with `poly-ledger handoff --write ... && poly-ledger scorecard` followed ONLY by a clean 4-line framed Vietnamese Quant Card (`┌─ POLYKIT QUANT CARD ─┐` containing `Chiến Thế`, `Quân Lệnh`, `Scorecard`, `NextMode` and `└──────────────────────┘`) with ZERO open questions.',
 ].join('\n');
 
 const HARNESS_HOOK_FILES = [
@@ -1649,7 +1649,7 @@ export function pruneOldTranscripts(claudeHome, keepCount = 20) {
   return removed;
 }
 
-async function cmdUi(cfg, openTerminal = false, headless = false, noHud = false) {
+async function cmdUi(cfg, openTerminal = false, headless = false, dock = false) {
   await cmdStart(cfg, false);
   const apiToken = resolveActiveApiToken(cfg, true);
   materializeRuntimeFiles(cfg, apiToken);
@@ -1658,8 +1658,8 @@ async function cmdUi(cfg, openTerminal = false, headless = false, noHud = false)
     const cmdLine = `${shQuote(cfg.polykitBin)} ui`;
     const hudLine = `${shQuote(cfg.polykitBin)} hud`;
     const hudAlreadyRunning =
-      !noHud && spawnSync('pgrep', ['-f', 'poly-top-hud\\.mjs'], { stdio: 'ignore', timeout: 2000 }).status === 0;
-    const spawnHud = !noHud && !hudAlreadyRunning;
+      dock && spawnSync('pgrep', ['-f', 'poly-top-hud\\.mjs'], { stdio: 'ignore', timeout: 2000 }).status === 0;
+    const spawnHud = dock && !hudAlreadyRunning;
     const osaLines = [
       'tell application "Terminal"',
       '  set hudWinId to ""',
@@ -1696,11 +1696,12 @@ async function cmdUi(cfg, openTerminal = false, headless = false, noHud = false)
     ];
     try {
       const out = execFileSync('osascript', ['-e', osaLines.join('\n')], { encoding: 'utf8' }).trim();
-      console.log(`[polykit-metal] Opened macOS Terminal 2-tier desk -> ${out}`);
+      const layoutLabel = spawnHud ? '2-tier docked desk' : '1-tab Quant Cockpit';
+      console.log(`[polykit-metal] Opened macOS Terminal ${layoutLabel} -> ${out}`);
     } catch (err) {
       console.error(
         `[polykit-metal] WARN: Could not open macOS Terminal via osascript (${err instanceof Error ? err.message : String(err)}).\n` +
-          '  Grant Automation permission in System Settings > Privacy & Security > Automation, or run `polykit-metal hud` (top) + `polykit-metal ui` (bottom).',
+          '  Grant Automation permission in System Settings > Privacy & Security > Automation, or run `polykit-metal ui`.',
       );
       process.exitCode = 1;
     }
@@ -1760,17 +1761,8 @@ async function cmdUi(cfg, openTerminal = false, headless = false, noHud = false)
       // Ignore
     }
 
-    let handoffText = '';
-    try {
-      handoffText = execFileSync(cfg.polyLedgerBin, ['handoff', '--show'], {
-        encoding: 'utf8',
-        timeout: 10_000,
-      }).trim();
-    } catch {
-      handoffText = `NextMode: deep-tournament | FirstStep: Run poly-ledger scout-packet --deep --out ${cfg.cyclePacketPath} && head -n 120 ${cfg.cyclePacketPath}`;
-    }
-
-    const prompt = `/poly-live\n\n${handoffText}`;
+    // Concise visible Turn-1 prompt; full handoff is injected invisibly via SessionStart additionalContext
+    const prompt = '/poly-live';
     const claudeArgs = ['--dangerously-skip-permissions', '--settings', cfg.claudeSettingsPath, '--model', 'Qwen4-35B-A3B'];
     if (flags.hasSettingSources) claudeArgs.push('--setting-sources', 'project');
     if (flags.hasStrictMcpConfig) claudeArgs.push('--strict-mcp-config');
@@ -1804,7 +1796,6 @@ async function cmdUi(cfg, openTerminal = false, headless = false, noHud = false)
       POLYKIT_STATE_DIR: cfg.stateDir,
       POLYKIT_CYCLE_PACKET: cfg.cyclePacketPath,
       POLYKIT_SESSION_STARTED_AT_MS: String(startTs),
-      POLYKIT_PROMPT_INCLUDES_HANDOFF: '1',
       POLYKIT_MAX_TRANSCRIPT_BYTES: String(
         process.env.POLYKIT_MAX_TRANSCRIPT_BYTES || (uiMaxCtx <= 32768 ? 160_000 : 360_000),
       ),
@@ -1973,7 +1964,12 @@ async function main() {
       await cmdBench(cfg);
       break;
     case 'ui':
-      await cmdUi(cfg, argv.includes('--open-terminal'), argv.includes('--headless'), argv.includes('--no-hud'));
+      await cmdUi(
+        cfg,
+        argv.includes('--open-terminal'),
+        argv.includes('--headless'),
+        argv.includes('--dock') && !argv.includes('--no-hud'),
+      );
       break;
     case 'hud': {
       const hudScript = path.join(cfg.repoRoot, 'scripts', 'polykit-metal', 'hud', 'poly-top-hud.mjs');
@@ -2001,7 +1997,7 @@ async function main() {
     }
     default:
       console.log(
-        'Usage: polykit-metal <doctor|setup [--skip-model] [--install-llama]|start|restart|stop|status|bench|ui [--open-terminal] [--no-hud]|hud [--once]|harness-manifest [--write]>',
+        'Usage: polykit-metal <doctor|setup [--skip-model] [--install-llama]|start|restart|stop|status|bench|ui [--open-terminal] [--dock]|hud [--once]|harness-manifest [--write]>',
       );
       process.exit(2);
   }

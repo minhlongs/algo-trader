@@ -33,8 +33,10 @@ function buildSessionBriefText(opts = {}) {
   const handoff = readJsonQuiet(paths.handoffPath);
 
   let dailyPnl = 0;
+  let totalClosedPnl = 0;
   let openMtm = 0;
   let openCount = 0;
+  let topPositions = [];
   let brierScore = null;
   let restingCount = 0;
   let topArmsText = 'none';
@@ -56,6 +58,10 @@ function buildSessionBriefText(opts = {}) {
           )
           .get(utcDayStart);
         dailyPnl = Number(pnlRow?.daily ?? 0);
+        const closedRow = db
+          .prepare(`SELECT COALESCE(SUM(pnl), 0) AS total FROM paper_trades_v3 WHERE status = 'closed'${activeSql}`)
+          .get();
+        totalClosedPnl = Number(closedRow?.total ?? 0);
 
         if (cols.has('mtm_pnl')) {
           const mtmRow = db
@@ -63,6 +69,23 @@ function buildSessionBriefText(opts = {}) {
             .get();
           openMtm = Number(mtmRow?.mtm ?? 0);
           openCount = Number(mtmRow?.cnt ?? 0);
+          const posRows = db
+            .prepare(
+              `SELECT id, market_id, theme, side, size_usd, entry_price, mtm_price, mtm_pnl, strategy
+               FROM paper_trades_v3
+               WHERE status = 'open'${activeSql}
+               ORDER BY ABS(COALESCE(mtm_pnl, 0)) DESC, created_at DESC
+               LIMIT 3`,
+            )
+            .all();
+          topPositions = posRows.map((r) => ({
+            label: String(r.theme || r.strategy || r.market_id || r.id || 'pos'),
+            side: String(r.side || 'YES').toUpperCase(),
+            sizeUsd: Number(r.size_usd || 0),
+            entryPrice: Number(r.entry_price || 0),
+            markPrice: Number(r.mtm_price ?? r.entry_price ?? 0),
+            mtmPnl: Number(r.mtm_pnl || 0),
+          }));
         }
 
         const extra = queryActiveBrierAndAmbushes(db, cols, activeSql, nowMs);
@@ -100,10 +123,12 @@ function buildSessionBriefText(opts = {}) {
   const posture = computeDynamicPostureLimits(dailyPnl, openMtm, 50, 0.05, 50, brierScore);
   const hudRes = writeHudSnapshot(paths.stateDir, {
     posture: posture.mode,
+    equity: 1000 + totalClosedPnl + openMtm,
     dailyPnl,
     openMtm,
     openPositions: openCount,
     maxPositions: 8,
+    topPositions,
     ambushCount: restingCount,
     brierScore,
     seq: handoff?.sessionSeq ?? 0,
