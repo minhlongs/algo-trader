@@ -204,10 +204,19 @@ export function runSafeMainMerge({
     }
 
     // Gate 1: Blast-radius diff cap (allowlist + file/LOC caps).
-    // In stageOnly (24/7 staging) mode, evaluate per-wave diff (HEAD~1..HEAD) so multi-wave
-    // staging on qwen4/core-auto does not falsely trip the cumulative 600-LOC cap before Neon review.
+    // In stageOnly (24/7 staging) mode, ALWAYS enforce the path allowlist & binary denylist
+    // across the full unmerged range (main..HEAD), then enforce per-wave file/LOC caps on HEAD~1..HEAD.
     let blast = { ok: true, filesChanged: 0, linesChanged: 0, changedFiles: [] };
     if (!skipBlastRadius) {
+      if (effectiveStageOnly) {
+        const fullAllowCheck = checkBlastRadiusGate(worktreePath, {
+          baseRef: 'main',
+          maxFiles: Number.MAX_SAFE_INTEGER,
+          maxLines: Number.MAX_SAFE_INTEGER,
+          maxTestLines: Number.MAX_SAFE_INTEGER,
+        });
+        if (!fullAllowCheck.ok) return fullAllowCheck;
+      }
       const hasParent = effectiveStageOnly && runGit(worktreePath, ['rev-parse', '--verify', 'HEAD~1']).status === 0;
       blast = checkBlastRadiusGate(worktreePath, hasParent ? { baseRef: 'HEAD~1' } : {});
       if (!blast.ok) return blast;
