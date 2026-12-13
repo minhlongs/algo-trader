@@ -129,7 +129,7 @@ export function evaluateExtendedAlphaMissions(cwd, opts = {}) {
       exportRe: /export\s+(?:(?:async\s+)?function|const)\s+(?:evaluateH3MakerCostShock|computeMakerToxicityHaircut)\b/,
       testRe: /['"/]h3-maker-tca-toxicity(?:\.[cm]?[jt]s)?['"]/,
       title: 'Track B (H3_MAKER Wave 3): 2.0x Cost-Shock TCA & VPIN/OBI Toxicity Filter',
-      evidence: 'H3_MAKER shadow sleeve needs deterministic 1.0x/1.5x/2.0x cost-shock stress and orderbook toxicity filtering (reference read-only /Users/macbook/trade-bot/src/tree/quantlib/public-sdk.ts) before G13 paper-forward.',
+      evidence: 'H3_MAKER shadow sleeve needs deterministic 1.0x/1.5x/2.0x cost-shock stress and orderbook toxicity filtering (reference read-only ~/trade-bot/src/tree/quantlib/public-sdk.ts) before G13 paper-forward.',
       diagnosisHint: 'Create `src/desk/multi-asset/h3-maker-tca-toxicity.ts` (<200 LOC, zero any, read-only reference to trade-bot) exporting `evaluateH3MakerCostShock` and `computeMakerToxicityHaircut` + deterministic unit tests.',
     },
   ];
