@@ -20,6 +20,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { lintCycle, appendLintRecord } = require('./poly-quant-linter.cjs');
+const { computeDynamicPostureLimits } = require('./poly-risk-guard.cjs');
 const { writeHudSnapshot, emitTerminalTabTitle, readHudPortfolioSnapshot } = require('../hud/poly-hud-writer.cjs');
 
 function readCyclePacketQuiet(maxBytes = 65536, minMtimeMs = 0) {
@@ -49,7 +50,9 @@ function resolvePaths(overrides = {}) {
   })().replace(/[^a-zA-Z0-9._-]/g, '_');
 
   const stateDir = path.resolve(
-    overrides.stateDir || process.env.POLYKIT_STATE_DIR || path.join(os.tmpdir(), `polykit-metal-${username}`),
+    overrides.stateDir ||
+      process.env.POLYKIT_STATE_DIR ||
+      path.join(os.homedir(), '.local', 'share', 'polykit-metal', 'state'),
   );
   const handoffPath = path.resolve(
     overrides.handoffPath || process.env.POLY_HANDOFF_PATH || path.join(repoRoot, 'data', 'poly-next-input.json'),
@@ -572,9 +575,13 @@ function main() {
   }
 
   const nextCycleSeq = (handoff?.sessionSeq ?? 0) + 1;
-  const portfolioSnap = readHudPortfolioSnapshot(paths.dbPath, 3) || {};
+  const portfolioSnap = readHudPortfolioSnapshot(paths.dbPath, 3);
+  const posturePatch = portfolioSnap
+    ? { posture: computeDynamicPostureLimits(portfolioSnap.dailyPnl, portfolioSnap.openMtm, 50, 0.05, 50, null).mode }
+    : {};
   const hudAfter = writeHudSnapshot(paths.stateDir, {
-    ...portfolioSnap,
+    ...(portfolioSnap || {}),
+    ...posturePatch,
     seq: nextCycleSeq,
     relayCount: nextRelayCount,
     maxRelays: MAX_RELAYS_PER_SESSION,

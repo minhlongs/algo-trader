@@ -46,7 +46,9 @@ function resolvePaths() {
     repoRoot = path.dirname(path.resolve(__dirname, common));
   } catch { /* fallback */ }
   const user = (() => { try { return (os.userInfo().username || 'op').replace(/[^a-zA-Z0-9._-]/g, '_'); } catch { return 'op'; } })();
-  const stateDir = path.join(os.tmpdir(), `polykit-metal-${user}`);
+  const stateDir = path.resolve(
+    process.env.POLYKIT_STATE_DIR || path.join(os.homedir(), '.local', 'share', 'polykit-metal', 'state'),
+  );
   const codeStateDir = path.join(os.tmpdir(), `qwen-code-${user}`);
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const st = fs.lstatSync(stateDir);

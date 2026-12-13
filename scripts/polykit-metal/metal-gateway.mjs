@@ -133,17 +133,20 @@ export function createMetalGatewayServer(opts = {}) {
   const startLockPath = opts.startLockPath || '';
   const stateDir = opts.stateDir || (pauseAllPath ? path.dirname(pauseAllPath) : '');
   const wakeCommand = opts.wakeCommand || null; // optional { bin, args, env }
+  const gatewayVersion = (() => {
+    try { return String(Math.trunc(fs.statSync(fileURLToPath(import.meta.url)).mtimeMs)); } catch { return 'unknown'; }
+  })();
   let lastGwHudFlushMs = 0;
 
-  const flushGwHudThrottled = () => {
+  const flushGwHudThrottled = (force = false) => {
     if (!stateDir) return;
     const now = Date.now();
-    if (now - lastGwHudFlushMs < 10_000) return;
+    if (!force && now - lastGwHudFlushMs < 10_000) return;
     lastGwHudFlushMs = now;
     try {
       const denom = gwMetrics.inputTokens + gwMetrics.cacheReadTokens;
       const kvStr = denom > 0 ? `${((gwMetrics.cacheReadTokens / denom) * 100).toFixed(1)}%` : '--';
-      const errs = gwMetrics.status503 + gwMetrics.status504;
+      const errs = gwMetrics.status429 + gwMetrics.status503 + gwMetrics.status504 + gwMetrics.idleKills;
       const line = `KV ${kvStr} | req ${gwMetrics.messagesTotal}${errs > 0 ? ` | err ${errs}` : ''}\n`;
       const target = path.join(stateDir, 'gw-hud.txt');
       const tmp = `${target}.${process.pid}.tmp`;
@@ -258,6 +261,7 @@ export function createMetalGatewayServer(opts = {}) {
       const body = JSON.stringify({
         status: backendUp ? 'ok' : isGatewayOnlyProbe ? 'ok' : 'loading',
         gateway: 'up',
+        gatewayVersion,
         backend: backendUp ? 'up' : 'down',
       });
       clientRes.writeHead(statusCode, {
@@ -337,6 +341,7 @@ export function createMetalGatewayServer(opts = {}) {
     const isMessagesRoute = reqUrl.startsWith('/v1/messages');
     if (isMessagesRoute && activeMessageRequests >= maxConcurrentMessages) {
       gwMetrics.status429 += 1;
+      flushGwHudThrottled(true);
       console.error(
         `[metal-gateway] 429 concurrency cap (${activeMessageRequests}/${maxConcurrentMessages}) on ${reqUrl}`,
       );
@@ -415,6 +420,7 @@ export function createMetalGatewayServer(opts = {}) {
               if (idleTimer) clearTimeout(idleTimer);
               idleTimer = setTimeout(() => {
                 gwMetrics.idleKills += 1;
+                flushGwHudThrottled(true);
                 console.error(
                   `[metal-gateway] SSE idle timeout (${sseIdleTimeoutMs}ms) killing stalled stream on ${reqUrl}`,
                 );
@@ -447,6 +453,7 @@ export function createMetalGatewayServer(opts = {}) {
 
         ttfbTimer = setTimeout(() => {
           gwMetrics.status504 += 1;
+          flushGwHudThrottled(true);
           console.error(
             `[metal-gateway] 504 first-token timeout (${upstreamTtfbTimeoutMs}ms) on ${reqUrl}`,
           );

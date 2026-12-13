@@ -250,7 +250,9 @@ describe('polykit-metal portable Apple Silicon package', () => {
       // 1. Gateway health is UP (200) while combined /health reports 503 while backend is down
       const gwHealth = await fetch(`http://127.0.0.1:${gwPort}/gateway/health`);
       expect(gwHealth.status).toBe(200);
-      expect(await gwHealth.json()).toEqual({ status: 'ok', gateway: 'up', backend: 'down' });
+      expect(await gwHealth.json()).toEqual(
+        expect.objectContaining({ status: 'ok', gateway: 'up', backend: 'down', gatewayVersion: expect.any(String) }),
+      );
 
       const preHealth = await fetch(`http://127.0.0.1:${gwPort}/health`);
       expect(preHealth.status).toBe(503);

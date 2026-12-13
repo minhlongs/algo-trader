@@ -152,10 +152,9 @@ export function renderTopHudFrame({ stateDir, repoRoot, dbPath, columns = 92 } =
 }
 
 function defaultStateDir() {
-  if (process.env.POLYKIT_STATE_DIR) return process.env.POLYKIT_STATE_DIR;
-  let user = 'op';
-  try { user = (os.userInfo().username || 'op').replace(/[^a-zA-Z0-9._-]/g, '_'); } catch { /* ignore */ }
-  return path.join(os.tmpdir(), `polykit-metal-${user}`);
+  return path.resolve(
+    process.env.POLYKIT_STATE_DIR || path.join(os.homedir(), '.local', 'share', 'polykit-metal', 'state'),
+  );
 }
 
 export function runTopHudCli(argv = process.argv.slice(2)) {
