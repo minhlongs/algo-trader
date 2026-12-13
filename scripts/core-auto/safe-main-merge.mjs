@@ -121,6 +121,7 @@ export function runSafeMainMerge({
   stageOnly = /^(1|true|yes)$/i.test(String(process.env.QWEN_CODE_NO_LIVE_MERGE || '').trim()),
   buildCommand = null,
 } = {}) {
+  const effectiveStageOnly = Boolean(stageOnly) || fs.existsSync(path.join(leaseRootDir, 'stage-only'));
   const lockDir = path.join(leaseRootDir, 'main-merge.lock');
   const releaseLock = acquireMainMergeLock(lockDir, slot);
   try {
@@ -202,10 +203,13 @@ export function runSafeMainMerge({
       return { ok: false, code: 'BRANCH_HEAD_MISMATCH', message: `Branch ${branch} does not match worktree HEAD.` };
     }
 
-    // Gate 1: Blast-radius diff cap (allowlist + file/LOC caps)
+    // Gate 1: Blast-radius diff cap (allowlist + file/LOC caps).
+    // In stageOnly (24/7 staging) mode, evaluate per-wave diff (HEAD~1..HEAD) so multi-wave
+    // staging on qwen4/core-auto does not falsely trip the cumulative 600-LOC cap before Neon review.
     let blast = { ok: true, filesChanged: 0, linesChanged: 0, changedFiles: [] };
     if (!skipBlastRadius) {
-      blast = checkBlastRadiusGate(worktreePath);
+      const hasParent = effectiveStageOnly && runGit(worktreePath, ['rev-parse', '--verify', 'HEAD~1']).status === 0;
+      blast = checkBlastRadiusGate(worktreePath, hasParent ? { baseRef: 'HEAD~1' } : {});
       if (!blast.ok) return blast;
     }
 
@@ -224,7 +228,7 @@ export function runSafeMainMerge({
     }
 
     const prevMainSha = runGit(mainRoot, ['rev-parse', '--verify', 'HEAD']).stdout.trim();
-    if (stageOnly) {
+    if (effectiveStageOnly) {
       const stagedSha = execFileSync('git', ['-C', worktreePath, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
       releaseSlotLease({ leaseRootDir, slot });
       const auditPath = appendOvernightAudit(mainRoot, {
