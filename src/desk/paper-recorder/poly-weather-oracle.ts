@@ -14,6 +14,7 @@
  */
 
 import type { RawGammaEvent, RawGammaMarket } from './poly-western-alpha';
+import { assertSidePriceParity } from './poly-side-price-parity';
 
 export type TempUnit = 'C' | 'F';
 export type WeatherEdgeKind = 'DETERMINISTIC_METAR_FLOOR' | 'ENSEMBLE_CDF';
@@ -422,7 +423,9 @@ export function computeWeatherBucketProbability(params: {
   };
 }
 
-function parseYesPrice(m: RawGammaMarket): number | null {
+function parseOutcomePrices(
+  m: RawGammaMarket,
+): { readonly yesPrice: number; readonly noPrice: number } | null {
   let prices: unknown[] = [];
   if (Array.isArray(m.outcomePrices)) {
     prices = m.outcomePrices;
@@ -436,6 +439,7 @@ function parseYesPrice(m: RawGammaMarket): number | null {
   }
 
   let yesIdx = 0;
+  let noIdx = 1;
   let outcomes: unknown[] = [];
   if (Array.isArray(m.outcomes)) {
     outcomes = m.outcomes;
@@ -448,13 +452,22 @@ function parseYesPrice(m: RawGammaMarket): number | null {
     }
   }
   if (outcomes.length > 0) {
-    const found = outcomes.findIndex((o) => String(o).trim().toLowerCase() === 'yes');
-    if (found >= 0) yesIdx = found;
+    const foundYes = outcomes.findIndex((o) => String(o).trim().toLowerCase() === 'yes');
+    if (foundYes >= 0) yesIdx = foundYes;
+    const foundNo = outcomes.findIndex((o) => String(o).trim().toLowerCase() === 'no');
+    if (foundNo >= 0) {
+      noIdx = foundNo;
+    } else {
+      noIdx = yesIdx === 0 ? 1 : 0;
+    }
   }
 
   const pYes = parseStrictFiniteNumber(prices[yesIdx]);
   if (pYes === null || pYes <= 0 || pYes >= 1) return null;
-  return pYes;
+  const rawNo = parseStrictFiniteNumber(prices[noIdx]);
+  const pNo = rawNo !== null && rawNo > 0 && rawNo < 1 ? rawNo : round4(1 - pYes);
+  if (pNo <= 0 || pNo >= 1) return null;
+  return { yesPrice: pYes, noPrice: pNo };
 }
 
 async function defaultWeatherEventsFetcher(fetchImpl: typeof fetch): Promise<WeatherGammaEvent[]> {
@@ -758,8 +771,9 @@ export async function runWeatherMetarAlphaScan(
       const liquidityUsd = parseStrictFiniteNumber(m.liquidity) ?? 0;
       if (liquidityUsd < minLiquidityUsd) continue;
 
-      const marketYesPrice = parseYesPrice(m);
-      if (marketYesPrice === null) continue;
+      const parsedPrices = parseOutcomePrices(m);
+      if (parsedPrices === null) continue;
+      const { yesPrice: marketYesPrice, noPrice: marketNoPrice } = parsedPrices;
 
       const bucket = parseTemperatureBucket(m.groupItemTitle?.trim() || m.question || '');
       if (!bucket || bucket.unit !== meta.unit) continue;
@@ -772,12 +786,23 @@ export async function runWeatherMetarAlphaScan(
       });
 
       const yesEdgeBps = Math.round((probYes - marketYesPrice) * 10_000);
-      const recommendedSide: 'YES' | 'NO' = yesEdgeBps >= 0 ? 'YES' : 'NO';
-      const edgeBps = Math.abs(yesEdgeBps);
+      const noEdgeBps = Math.round((1 - probYes - marketNoPrice) * 10_000);
+      const recommendedSide: 'YES' | 'NO' = yesEdgeBps >= noEdgeBps ? 'YES' : 'NO';
+      const edgeBps = recommendedSide === 'YES' ? yesEdgeBps : noEdgeBps;
       if (edgeBps < minEdgeBps) continue;
 
       // Guard already-settled extreme markets (<0.015 or >0.985) unless deterministic METAR floor >= 200bps
-      const entryPrice = recommendedSide === 'YES' ? marketYesPrice : 1 - marketYesPrice;
+      const entryPrice = recommendedSide === 'YES' ? marketYesPrice : marketNoPrice;
+      try {
+        assertSidePriceParity({
+          side: recommendedSide,
+          entryPrice,
+          yesBestAsk: marketYesPrice,
+          noBestAsk: marketNoPrice,
+        });
+      } catch {
+        continue;
+      }
       const isExtremeSettled = entryPrice >= 0.985 || entryPrice <= 0.015;
       if (isExtremeSettled && !(edgeKind === 'DETERMINISTIC_METAR_FLOOR' && edgeBps >= 200)) {
         continue;

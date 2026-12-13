@@ -30,6 +30,8 @@ export function isCalibrationHoldPosition(t: { strategy?: string | null; size_us
   );
 }
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
+import { isBarrierOwnedTrade } from './poly-barrier-vol-anchor';
+import { detectInvertedExitAnomaly } from './poly-side-price-parity';
 import {
   computeBestBid,
   computeOrderbookVwap,
@@ -559,6 +561,10 @@ export async function runTournamentTick(
   };
 }
 
+export const MIN_STOP_LOSS_HOLD_MS = 30 * 60_000;
+export const EXTREME_SL_CLV_BPS = -1200;
+export const EXTREME_SL_LOSS_RATIO = -0.25;
+
 /** Close an open paper trade early at live CLOB bestBid net of dynamic taker fee. */
 export async function closeTradeEarlyLive(
   store: SqlitePaperStore,
@@ -566,6 +572,8 @@ export async function closeTradeEarlyLive(
   opts: {
     reason: string;
     now?: number;
+    caller?: string;
+    allowCalibrationHoldOverride?: boolean;
     clobMarketFetcher?: (conditionId: string) => Promise<ClobMarketMeta | null>;
     clobBookFetcher?: (tokenId: string) => Promise<{ bids?: RawBookLevel[]; asks?: RawBookLevel[] } | null>;
   },
@@ -578,6 +586,14 @@ export async function closeTradeEarlyLive(
   // Mirrors the guard ordering in runTournamentTick (skip-before-mark).
   if (!(row.entry_price > 0) || !(row.size_usd > 0)) {
     throw new Error(`Invalid stored ledger entry_price/size_usd for "${tradeId}"`);
+  }
+  if (
+    (row.strategy ?? '').trim().toLowerCase() === 'calibration-hold' &&
+    !opts.allowCalibrationHoldOverride
+  ) {
+    throw new Error(
+      `Early close blocked for "${tradeId}": strategy "calibration-hold" trades must run to 0/1 settlement for Brier calibration`,
+    );
   }
 
   const fetchMarket = opts.clobMarketFetcher ?? defaultClobMarketFetcher;
@@ -596,12 +612,59 @@ export async function closeTradeEarlyLive(
     throw new Error(`No live CLOB bid liquidity available to exit ${tradeId}`);
   }
 
+  let bestAsk: number | null = null;
+  for (const lvl of book?.asks ?? []) {
+    const p = Number(lvl?.price);
+    if (Number.isFinite(p) && p > 0 && (bestAsk === null || p < bestAsk)) {
+      bestAsk = p;
+    }
+  }
+  const mid = bestAsk !== null ? (bestBid + bestAsk) / 2 : bestBid;
+  const clvBps = Math.round((mid - row.entry_price) * 10_000);
+
   const cat = classifyMarketCategory(`${meta.question ?? ''} ${row.theme ?? ''}`);
   const feeRate = calcTakerFee(cat, bestBid);
   const exitPrice = round4(Math.max(0.001, bestBid * (1 - feeRate)));
   const shares = row.size_usd / row.entry_price;
   const pnl = round2(shares * exitPrice - row.size_usd);
   const closedAt = opts.now ?? Date.now();
+  const holdMs = closedAt - row.created_at;
+
+  const invertedExit = detectInvertedExitAnomaly({
+    entryPrice: row.entry_price,
+    exitPrice,
+    holdMs,
+    clvBps,
+  });
+  if (invertedExit.isAnomaly) {
+    throw new Error(
+      `Inverted exit price anomaly blocked for "${tradeId}": ${invertedExit.reason}`,
+    );
+  }
+
+  const reasonNorm = (opts.reason ?? '').trim().toLowerCase();
+  if (reasonNorm === 'stop-loss') {
+    const lossRatio = pnl / row.size_usd;
+    const isExtremeAdverse =
+      clvBps <= EXTREME_SL_CLV_BPS && lossRatio <= EXTREME_SL_LOSS_RATIO;
+    if (
+      isBarrierOwnedTrade(row) &&
+      (opts.caller ?? '').trim().toLowerCase() === 'qwen-poly' &&
+      !isExtremeAdverse
+    ) {
+      throw new Error(
+        `Barrier-owned trade "${tradeId}" cannot be panic-closed via stop-loss by qwen-poly without extreme adverse override`,
+      );
+    }
+    if (holdMs < MIN_STOP_LOSS_HOLD_MS) {
+      if (!isExtremeAdverse) {
+        const heldMin = (holdMs / 60_000).toFixed(1);
+        throw new Error(
+          `Stop-loss blocked for "${tradeId}": held ${heldMin}m < ${MIN_STOP_LOSS_HOLD_MS / 60_000}m minimum hold (clv=${clvBps}bps, lossRatio=${(lossRatio * 100).toFixed(1)}%). Extreme override requires clv <= ${EXTREME_SL_CLV_BPS}bps AND loss <= ${(EXTREME_SL_LOSS_RATIO * 100).toFixed(0)}%.`,
+        );
+      }
+    }
+  }
 
   const ok = store.closeEarly(tradeId, {
     exitPrice,

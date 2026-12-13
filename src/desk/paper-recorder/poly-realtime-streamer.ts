@@ -21,6 +21,11 @@ import WebSocket from 'ws';
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
 import { logger } from '../../shared/utils/logger';
 import {
+  computeAnchoredAnnualizedVol,
+  isEligibleBarrierTenor,
+  type AnchoredVolInput,
+} from './poly-barrier-vol-anchor';
+import {
   computeBestBid,
   computeOrderbookVwap,
   inferMarketTheme,
@@ -52,6 +57,7 @@ import {
   type StrategyLeaderboardEntry,
 } from './strategy-tournament';
 import { evaluateLongshotCalibrationGuard, formatLongshotCalibrationLine } from './poly-longshot-guard';
+import { checkPostStopLossCooldown } from './poly-post-sl-cooldown-guard';
 
 export const POLY_WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws/market';
 export const BINANCE_WS_URL =
@@ -610,12 +616,15 @@ export function computeCryptoBarrierProbYes(
   spec: CryptoBarrierSpec,
   spotPrice: number,
   sigma1m: number,
+  volAnchor?: Omit<AnchoredVolInput, 'sigma1m'>,
 ): number | null {
   if (!(spotPrice > 0) || !(spec.strike > 0) || !(sigma1m > 0) || !(spec.hoursLeft > 0)) {
     return null;
   }
 
-  const annualVol = Math.min(1.5, Math.max(0.35, sigma1m * Math.sqrt(525_600)));
+  const annualVol = volAnchor
+    ? computeAnchoredAnnualizedVol({ sigma1m, ...volAnchor }).annualVol
+    : Math.min(1.5, Math.max(0.35, sigma1m * Math.sqrt(525_600)));
   const sigmaT = annualVol * Math.sqrt(spec.hoursLeft / 8_760);
   if (!(sigmaT > 0.002)) return null;
 
@@ -791,6 +800,17 @@ export async function attemptLiveOrderbookEntry(
         reason: `duplicate barrier strike ${candidateBarrierSig} already open (PM-04 theme-cap lockout guard)`,
       };
     }
+    const postSlCooldown = checkPostStopLossCooldown(store.getDb(), {
+      marketId: candidate.conditionId,
+      barrierSig: candidateBarrierSig ?? undefined,
+      nowMs: now,
+    });
+    if (postSlCooldown.blocked) {
+      return {
+        entered: false,
+        reason: postSlCooldown.reason ?? 'post-stop-loss 24h cooldown active',
+      };
+    }
     if (store.countOpen() >= maxOpen) {
       return { entered: false, reason: `max active open (${maxOpen}) reached` };
     }
@@ -938,12 +958,22 @@ export async function attemptLiveOrderbookEntry(
   // (exempt verified oracle signals backed by METAR/Kalshi).
   // TODO: When METAR/Weather oracle is wired into entry candidates, callers MUST set
   // hasPrimarySourceOracle=true for oracle-backed signals to bypass the haircut.
+  const preTradeMid =
+    finalVwap.bestBid !== null &&
+    finalVwap.bestAsk !== null &&
+    finalVwap.bestBid > 0 &&
+    finalVwap.bestAsk > 0 &&
+    finalVwap.bestAsk < 1 &&
+    finalVwap.bestBid <= finalVwap.bestAsk
+      ? (finalVwap.bestBid + finalVwap.bestAsk) / 2
+      : undefined;
   const longshotGuard = evaluateLongshotCalibrationGuard({
     side,
     entryPrice: finalVwap.effectiveCostWithFee,
     rawNetEdge: netEdge,
     executionStyle: 'TAKER',
     hasPrimarySourceOracle: candidate.hasPrimarySourceOracle === true,
+    referenceMid: preTradeMid,
   });
   if (!longshotGuard.allowTaker) {
     return {
@@ -1748,11 +1778,12 @@ export class PolyRealtimeStreamer {
 
   private async evaluateBarrierBot(tm: TrackedMarket, now: number): Promise<void> {
     if (!tm.barrierSpec) return;
+    if (!isEligibleBarrierTenor(tm.barrierSpec.hoursLeft).eligible) return;
     const spot = this.spotPrices[tm.barrierSpec.asset];
     const sig = this.sigma1m[tm.barrierSpec.asset];
     if (!(spot > 0) || !(sig > 0)) return;
 
-    const pYes = computeCryptoBarrierProbYes(tm.barrierSpec, spot, sig);
+    const pYes = computeCryptoBarrierProbYes(tm.barrierSpec, spot, sig, { studentTDof: 5 });
     if (pYes === null) {
       this.enqueueBrainTask({
         conditionId: tm.conditionId,

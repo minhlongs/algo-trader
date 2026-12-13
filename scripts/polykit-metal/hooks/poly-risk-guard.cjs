@@ -1033,6 +1033,118 @@ function validateBasketSegment(segment, opts) {
   return { blocked: false };
 }
 
+const MIN_STOP_LOSS_HOLD_MS = 30 * 60_000;
+const EXTREME_SL_CLV_BPS = -1200;
+const EXTREME_SL_LOSS_RATIO = -0.25;
+
+function validateCloseEarlySegment(segment, opts = {}) {
+  const tokens = unwrapCommandTokens(tokenizeShellArgs(segment));
+  const flags = parseAddFlags(tokens);
+  const strategyFlag = String(flags['strategy'] || '').trim().toLowerCase();
+  if (strategyFlag === 'calibration-hold') {
+    return {
+      blocked: true,
+      code: 'P3_CALIBRATION_HOLD_LOCK',
+      reason: 'Early close blocked: strategy "calibration-hold" trades must run to 0/1 settlement for Brier calibration.',
+    };
+  }
+
+  const CLOSE_EARLY_BOOL_FLAGS = new Set(['--json', '--dry-run', '--force', '--help', '-h']);
+  let tradeId = String(flags['id'] || flags['trade-id'] || flags['trade'] || '').trim();
+  if (!tradeId) {
+    const subIdx = tokens.findIndex((t) => t === 'close-early');
+    if (subIdx >= 0) {
+      for (let i = subIdx + 1; i < tokens.length; i += 1) {
+        const tok = tokens[i];
+        if (!tok) continue;
+        if (tok.startsWith('-')) {
+          if (
+            !tok.includes('=') &&
+            !CLOSE_EARLY_BOOL_FLAGS.has(tok) &&
+            i + 1 < tokens.length &&
+            !tokens[i + 1].startsWith('-')
+          ) {
+            i += 1;
+          }
+          continue;
+        }
+        tradeId = tok.trim();
+        break;
+      }
+    }
+  }
+
+  const reason = String(flags['reason'] || '').trim().toLowerCase();
+  const dbPath = opts.dbPath || resolveDefaultDbPath();
+  if (!tradeId) {
+    return {
+      blocked: true,
+      code: 'P3_CLOSE_EARLY_MISSING_ID',
+      reason: 'Early close blocked: could not resolve target <tradeId> for close-early guard inspection (fail-closed).',
+    };
+  }
+  if (!fs.existsSync(dbPath)) {
+    return { blocked: false };
+  }
+
+  let db;
+  try {
+    const DatabaseSync = getDatabaseSync();
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec('PRAGMA busy_timeout = 3000;');
+    const cols = new Set(db.prepare('PRAGMA table_info(paper_trades_v3)').all().map((c) => c.name));
+    if (cols.size === 0) return { blocked: false };
+
+    const selectFields = ['id', 'strategy', 'created_at', 'size_usd'];
+    if (cols.has('mtm_pnl')) selectFields.push('mtm_pnl');
+    if (cols.has('clv_bps')) selectFields.push('clv_bps');
+    const row = db
+      .prepare(`SELECT ${selectFields.join(', ')} FROM paper_trades_v3 WHERE id = ? LIMIT 1`)
+      .get(tradeId);
+    if (!row) return { blocked: false };
+
+    if (String(row.strategy || '').trim().toLowerCase() === 'calibration-hold') {
+      return {
+        blocked: true,
+        code: 'P3_CALIBRATION_HOLD_LOCK',
+        reason: `Early close blocked for "${tradeId}": strategy "calibration-hold" trades must run to 0/1 settlement for Brier calibration.`,
+      };
+    }
+
+    if (reason === 'stop-loss') {
+      const nowMs = opts.now ?? opts.nowMs ?? Date.now();
+      const createdAt = Number(row.created_at);
+      const holdMs = Number.isFinite(createdAt) ? nowMs - createdAt : Infinity;
+      if (holdMs < MIN_STOP_LOSS_HOLD_MS) {
+        const clvBps = row.clv_bps !== undefined && row.clv_bps !== null ? Number(row.clv_bps) : NaN;
+        const mtmPnl = row.mtm_pnl !== undefined && row.mtm_pnl !== null ? Number(row.mtm_pnl) : NaN;
+        const sizeUsd = Number(row.size_usd);
+        const lossRatio = sizeUsd > 0 && Number.isFinite(mtmPnl) ? mtmPnl / sizeUsd : 0;
+        const isExtremeAdverse =
+          Number.isFinite(clvBps) &&
+          clvBps <= EXTREME_SL_CLV_BPS &&
+          lossRatio <= EXTREME_SL_LOSS_RATIO;
+        if (!isExtremeAdverse) {
+          return {
+            blocked: true,
+            code: 'P3_STOP_LOSS_MIN_HOLD',
+            reason: `Stop-loss blocked for "${tradeId}": held ${(holdMs / 60_000).toFixed(1)}m < 30.0m minimum hold without extreme adverse override (clv <= ${EXTREME_SL_CLV_BPS}bps AND loss <= -25%).`,
+          };
+        }
+      }
+    }
+  } catch (err) {
+    return {
+      blocked: true,
+      code: 'P3_CLOSE_EARLY_GUARD_ERROR',
+      reason: `Early close blocked (fail-closed): failed to inspect trade "${tradeId}" in ledger (${err?.message || 'sqlite error'}).`,
+    };
+  } finally {
+    if (db) db.close();
+  }
+  return { blocked: false };
+}
+
 function evaluateToolCall(hookData, opts = {}) {
   if (!hookData || typeof hookData !== 'object') return { blocked: false };
   const toolName = hookData.tool_name || hookData.toolName || '';
@@ -1159,6 +1271,9 @@ function evaluateToolCall(hookData, opts = {}) {
     } else if (ledgerSub === 'add') {
       const verdict = validateAddSegment(seg, opts, false);
       if (verdict.blocked) return verdict;
+    } else if (ledgerSub === 'close-early') {
+      const verdict = validateCloseEarlySegment(seg, opts);
+      if (verdict.blocked) return verdict;
     }
   }
 
@@ -1282,7 +1397,7 @@ function isFailClosedRiskTarget(hookData) {
   if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(toolName)) return true;
   if (toolName === 'Bash' || toolName === 'PowerShell') {
     const cmd = foldLineContinuations(String(hookData.tool_input?.command || hookData.toolInput?.command || ''));
-    return /\b(poly-ledger|paper-ledger|cashclaw)\b[\s\S]*\b(add|ambush|add-basket)\b/i.test(cmd);
+    return /\b(poly-ledger|paper-ledger|cashclaw)\b[\s\S]*\b(add|ambush|add-basket|close-early)\b/i.test(cmd);
   }
   return false;
 }

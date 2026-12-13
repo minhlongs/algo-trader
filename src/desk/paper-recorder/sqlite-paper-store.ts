@@ -253,6 +253,11 @@ export class SqlitePaperStore {
     this.migrateColumns();
   }
 
+  /** Expose underlying SQLite handle for read-only guard/postmortem queries. */
+  getDb(): DatabaseSync {
+    return this.db;
+  }
+
   /** Idempotent non-destructive migration for PolyKit calibration & risk columns. */
   private migrateColumns(): void {
     const info = this.db

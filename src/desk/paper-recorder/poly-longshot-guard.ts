@@ -10,6 +10,8 @@
 export type LongshotBand =
   | 'EXTREME_LONGSHOT_YES'
   | 'RETAIL_LONGSHOT_YES'
+  | 'EXTREME_LONGSHOT_NO'
+  | 'RETAIL_LONGSHOT_NO'
   | 'MID_RANGE'
   | 'FAVORITE_NO_CALIBRATED'
   | 'FAVORITE_YES';
@@ -29,6 +31,13 @@ export interface LongshotGuardInput {
   readonly executionStyle?: 'TAKER' | 'MAKER';
   /** True only when backed by a hard external physical/cross-venue oracle (e.g. METAR, Kalshi). */
   readonly hasPrimarySourceOracle?: boolean;
+  /**
+   * PM-LIVE-CALIBRATION: prevailing mid price (bid+ask)/2 at entry time. When provided,
+   * the guard enforces a hard cap on how far the entry price can sit above the mid —
+   * a wide-spread sweep that fills 1000bps above mid would pass the price-band check
+   * (MID_RANGE, ALLOW) but book a -1000bps CLV at fill, dragging meanCLV negative.
+   */
+  readonly referenceMid?: number;
 }
 
 export interface LongshotGuardResult {
@@ -44,7 +53,11 @@ const EXTREME_YES_THRESHOLD = 0.15;
 const RETAIL_YES_THRESHOLD = 0.25;
 const EXTREME_HAIRCUT_BPS = 500;
 const RETAIL_HAIRCUT_BPS = 300;
-const LONGSHOT_MIN_ADJUSTED_EDGE = 0.08;
+/**
+ * PM-LIVE-CALIBRATION: hard cap on entry-vs-mid cost (bps), derived from the desk's OWN
+ * execution boundaries rather than tuned on the ledger (anti-overfit).
+ */
+export const MAX_ENTRY_VS_MID_BPS = 350;
 
 function round4(n: number): number {
   const r = Math.round(n * 10_000) / 10_000;
@@ -61,6 +74,14 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
   if (!Number.isFinite(input.rawNetEdge)) {
     throw new RangeError(`rawNetEdge must be finite, received ${String(input.rawNetEdge)}`);
   }
+  if (
+    input.referenceMid !== undefined &&
+    (!Number.isFinite(input.referenceMid) || input.referenceMid <= 0 || input.referenceMid >= 1)
+  ) {
+    throw new RangeError(
+      `referenceMid must be strictly inside (0, 1) when provided, received ${String(input.referenceMid)}`,
+    );
+  }
 
   const executionStyle = input.executionStyle ?? 'TAKER';
   const hasOracle = input.hasPrimarySourceOracle === true;
@@ -68,11 +89,13 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
   let band: LongshotBand = 'MID_RANGE';
   let haircutBps = 0;
 
-  if (input.side === 'YES' && input.entryPrice < EXTREME_YES_THRESHOLD) {
-    band = 'EXTREME_LONGSHOT_YES';
+  // PM-LIVE-CALIBRATION: favorite-longshot bias is a property of PRICE, not side.
+  // Mirror longshot bands onto NO side; NO favorites (>=0.70) stay uncalibrated by design.
+  if (input.entryPrice < EXTREME_YES_THRESHOLD) {
+    band = input.side === 'YES' ? 'EXTREME_LONGSHOT_YES' : 'EXTREME_LONGSHOT_NO';
     haircutBps = hasOracle ? 0 : EXTREME_HAIRCUT_BPS;
-  } else if (input.side === 'YES' && input.entryPrice < RETAIL_YES_THRESHOLD) {
-    band = 'RETAIL_LONGSHOT_YES';
+  } else if (input.entryPrice < RETAIL_YES_THRESHOLD) {
+    band = input.side === 'YES' ? 'RETAIL_LONGSHOT_YES' : 'RETAIL_LONGSHOT_NO';
     haircutBps = hasOracle ? 0 : RETAIL_HAIRCUT_BPS;
   } else if (input.side === 'NO' && input.entryPrice >= 0.7) {
     band = 'FAVORITE_NO_CALIBRATED';
@@ -83,6 +106,21 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
   }
 
   const adjustedNetEdge = round4(input.rawNetEdge - haircutBps / 10_000);
+
+  // PM-LIVE-CALIBRATION: entry-vs-mid execution cost cap (applies on both sides, not bypassed by oracle).
+  if (input.referenceMid !== undefined) {
+    const entryVsMidBps = Math.round((input.entryPrice - input.referenceMid) * 10_000);
+    if (entryVsMidBps > MAX_ENTRY_VS_MID_BPS) {
+      return {
+        band,
+        action: 'SKIP_NEGATIVE_EDGE',
+        haircutBps,
+        adjustedNetEdge,
+        allowTaker: false,
+        reason: `Taker ${input.side}@${input.entryPrice.toFixed(3)} booked ${entryVsMidBps}bps above prevailing mid ${input.referenceMid.toFixed(3)} (> ${MAX_ENTRY_VS_MID_BPS}bps cap; wide-spread sweep worse than close price)`,
+      };
+    }
+  }
 
   if (adjustedNetEdge <= 0) {
     return {
@@ -95,35 +133,32 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
     };
   }
 
-  const takerPermitted =
-    hasOracle ||
-    (band !== 'EXTREME_LONGSHOT_YES' &&
-      !(band === 'RETAIL_LONGSHOT_YES' && adjustedNetEdge < LONGSHOT_MIN_ADJUSTED_EDGE));
+  const isExtremeLongshot = band === 'EXTREME_LONGSHOT_YES' || band === 'EXTREME_LONGSHOT_NO';
+  const isRetailLongshot = band === 'RETAIL_LONGSHOT_YES' || band === 'RETAIL_LONGSHOT_NO';
+  const isSub25Entry = input.entryPrice < RETAIL_YES_THRESHOLD;
 
-  if (band === 'EXTREME_LONGSHOT_YES' && executionStyle === 'TAKER' && !hasOracle) {
+  // P0-A: No taker entries below 0.25 on either YES or NO side (Maker-only or reject).
+  const takerPermitted = !isSub25Entry;
+
+  if (isExtremeLongshot && executionStyle === 'TAKER') {
     return {
       band,
       action: 'BLOCK_TAKER_LONGSHOT',
       haircutBps,
       adjustedNetEdge,
       allowTaker: false,
-      reason: `Taker YES@${input.entryPrice.toFixed(3)} (<0.15) blocked without primary-source oracle; use passive Maker Ambush or skip`,
+      reason: `Taker ${input.side}@${input.entryPrice.toFixed(3)} (<0.15) blocked; use passive Maker Ambush or skip`,
     };
   }
 
-  if (
-    band === 'RETAIL_LONGSHOT_YES' &&
-    executionStyle === 'TAKER' &&
-    !hasOracle &&
-    adjustedNetEdge < LONGSHOT_MIN_ADJUSTED_EDGE
-  ) {
+  if (isRetailLongshot && executionStyle === 'TAKER') {
     return {
       band,
       action: 'PASSIVE_MAKER_ONLY',
       haircutBps,
       adjustedNetEdge,
       allowTaker: false,
-      reason: `Taker YES@${input.entryPrice.toFixed(3)} (<0.25) adjusted edge ${(adjustedNetEdge * 100).toFixed(1)}% < 8.0% hurdle; route to passive Maker`,
+      reason: `Taker ${input.side}@${input.entryPrice.toFixed(3)} (<0.25) blocked (maker-only below 0.25); route to passive Maker`,
     };
   }
 
@@ -134,7 +169,7 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
     adjustedNetEdge,
     allowTaker: takerPermitted,
     reason: hasOracle
-      ? `Primary-source oracle exempts ${band} (netEdge=+${Math.round(adjustedNetEdge * 10_000)}bps)`
+      ? `Primary-source oracle exempts ${band} haircut (netEdge=+${Math.round(adjustedNetEdge * 10_000)}bps${!takerPermitted ? ', maker-only' : ''})`
       : `Cleared ${band} calibration check (haircut=${haircutBps}bps, adjEdge=+${Math.round(adjustedNetEdge * 10_000)}bps${!takerPermitted ? ', maker-only' : ''})`,
   };
 }

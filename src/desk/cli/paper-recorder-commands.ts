@@ -11,6 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Command } from 'commander';
 import { logger } from '../../shared/utils/logger';
 import {
@@ -113,6 +114,10 @@ import {
 } from '../paper-recorder/poly-binh-phap-ambush';
 import { executeKyChinhBasket } from '../paper-recorder/poly-binh-phap-basket';
 import type { BasketLegInput } from '../paper-recorder/poly-binh-phap-types';
+import {
+  evaluateSoloGraduationGates,
+  formatSoloPostMortemTable,
+} from '../paper-recorder/poly-solo-graduation-gates';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -2526,6 +2531,52 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         fail((err as Error).message);
       } finally {
         store.close();
+      }
+    });
+
+  // ── paper-ledger solo-postmortem (7 Hard Graduation Gates — read-only) ──────
+
+  ledgerCmd
+    .command('solo-postmortem')
+    .description('Evaluate 7 Solo High Quant graduation gates and export anonymized telemetry (read-only)')
+    .option('--db <path>', 'Path to SQLite paper-trades.db (default: local ledger)')
+    .option('--since-ms <ts>', 'Only evaluate active trades created at or after epoch ms')
+    .option('--out <path>', 'Optional file path to write anonymized JSON report')
+    .option('--json', 'Machine-readable JSON output')
+    .action((opts: { db?: string; sinceMs?: string; out?: string; json?: boolean }) => {
+      const dbPath = opts.db ? path.resolve(opts.db) : getPaperDbPath();
+      if (!fs.existsSync(dbPath)) fail(`Paper ledger DB not found at ${dbPath}`);
+      let sinceMs: number | undefined;
+      if (opts.sinceMs !== undefined) {
+        sinceMs = Number(opts.sinceMs);
+        if (!Number.isFinite(sinceMs) || sinceMs < 0) {
+          fail(`--since-ms must be a non-negative epoch ms (got "${opts.sinceMs}")`);
+        }
+      }
+      let codeSha = 'unknown';
+      try {
+        codeSha = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim() || 'unknown';
+      } catch {
+        // non-fatal outside git repo
+      }
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const report = evaluateSoloGraduationGates(db, { sinceMs, codeSha });
+        if (opts.out) {
+          const outPath = path.resolve(opts.out);
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          fs.writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+        }
+        if (opts.json) {
+          process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+        } else {
+          process.stdout.write(formatSoloPostMortemTable(report));
+        }
+      } finally {
+        db.close();
       }
     });
 
