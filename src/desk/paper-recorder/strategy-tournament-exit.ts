@@ -139,6 +139,10 @@ export async function closeTradeEarlyLive(
     pnl,
     reason: opts.reason.trim() || 'manual-early-exit',
     closedAt,
+    // PM-LIVE-V5TIE: persist the realized closing line measured from the same
+    // mid the guards above just used, so the ledger stops carrying the stale
+    // last-MTM-tick value after an early exit.
+    mid,
   });
   if (!ok) throw new Error(`Failed to close trade "${tradeId}"`);
 

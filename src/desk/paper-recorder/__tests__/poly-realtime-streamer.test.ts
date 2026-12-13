@@ -82,6 +82,12 @@ import {
   evaluateLongshotCalibrationGuard,
   formatLongshotCalibrationLine,
 } from '../poly-longshot-guard';
+// PM-LIVE-V5TIE: the CLI stop-loss path and its 30-minute hold guard, exercised by
+// the stale-CLV regression block at the end of this file.
+import {
+  closeTradeEarlyLive,
+  MIN_STOP_LOSS_HOLD_MS,
+} from '../strategy-tournament';
 
 describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
   let tmpDir: string;
@@ -346,6 +352,71 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(closed.status).toBe('closed');
     expect(closed.exit_reason).toBe('auto-tp-95c');
     expect(closed.pnl).toBeGreaterThan(35);
+    // PM-LIVE-V5TIE: `executeVerifiedEarlyExit` closes the row directly,
+    // bypassing closeTradeEarlyLive, so it must stamp the realized closing line
+    // itself. Book: bestBid 0.97 / bestAsk 0.98 -> mid 0.975, entry 0.50 ->
+    // (0.975 - 0.50) * 10_000 = +4750 bps.
+    expect(closed.clv_bps).toBe(4750);
+  });
+
+  it('stamps realized CLV on the thesis-broken-reaudit exit path (one-sided book falls back to bid)', async () => {
+    // This path closes the row without going through closeTradeEarlyLive, so a
+    // regression there would silently reintroduce the stale-CLV bug on
+    // re-audit exits. Pin it with a bid-only book, which exercises the
+    // documented bestBid fallback for the mid.
+    store.record({
+      id: 'ws-reaudit-1',
+      marketId: '0xraudt',
+      side: 'NO',
+      sizeUsd: 40,
+      entryPrice: 0.4681,
+      strategy: 'catalyst-news-lag',
+      source: 'qwen',
+      confidence: 0.72,
+      estProb: 0.55,
+      theme: 'weather',
+      mode: 'active',
+      createdAt: t0,
+    });
+
+    const bidOnlyBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<string, { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }>();
+      for (const id of ids) m.set(id, { bids: [{ price: '0.41', size: '500' }], asks: [] });
+      return m;
+    };
+
+    const streamer = new PolyRealtimeStreamer(store, { batchBooksFetcher: bidOnlyBooks });
+    streamer.registerTrackedMarket(
+      {
+        conditionId: '0xraudt',
+        question: 'Will the rain/snow front reach this metro area tonight?',
+        description: 'METAR ensemble vs market implied.',
+        yesPrice: 0.55,
+        noPrice: 0.45,
+        volume24hr: 50_000,
+        liquidity: 20_000,
+        endDateIso: new Date(t0 + 24 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-ra-y',
+        noTokenId: 'tok-ra-n',
+      },
+      t0,
+    );
+
+    // Drive the verified early-exit path directly: bid-only book, no ask side.
+    await (streamer as unknown as {
+      executeVerifiedEarlyExit(t: unknown, tm: unknown, reason: string, now: number): Promise<void>;
+    }).executeVerifiedEarlyExit(
+      store.get('ws-reaudit-1')!,
+      { question: 'Will the rain/snow front reach this metro area tonight?', theme: 'weather', noTokenId: 'tok-ra-n' },
+      'thesis-broken-reaudit',
+      t0 + 5_000,
+    );
+
+    const closed = store.get('ws-reaudit-1')!;
+    expect(closed.status).toBe('closed');
+    expect(closed.exit_reason).toBe('thesis-broken-reaudit');
+    // No ask observed -> mid falls back to the bid: (0.41 - 0.4681) * 10_000 = -581 bps.
+    expect(closed.clv_bps).toBe(-581);
   });
 
   it('arms poly_fair_values cleanly via armMarketFairValue without any LLM call', async () => {
@@ -2639,5 +2710,301 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
       brainQueue.some((t) => t.tradeId === 'muoci-ctrl' && t.priority === 0 && t.reason.includes('stop-reaudit')),
     ).toBe(true);
     expect(store.list({ status: 'open' }).map((t) => t.id)).toContain('muoci-calib');
+  });
+});
+
+// ─── PM-LIVE-V5TIE: Stale CLV on Early Exit (replay paper-1797152710478-v5tie) ───
+// Trade paper-1797152710478-v5tie (catalyst-news-lag, side=NO, entry=0.4681,
+// exit=0.4086, reason=stop-loss, pnl=-$5.08) recorded clv_bps = -481 while its
+// realized closing-line move was (0.4086 - 0.4681) * 10_000 = -595 bps.
+//
+// Root cause: `clv_bps` was written only by `updateTradeMtm`, whose UPDATE is
+// `WHERE status = 'open'`. `closeEarly` stamped mtm_price/mtm_pnl but never
+// clv_bps, so the column froze at the last pre-close MTM tick. 78 of 85 closed
+// stop-loss rows in the live ledger were stale by this mechanism. Every downstream
+// consumer (post-mortem finding gate, devil A/B avgClvBps, experiment ledger,
+// cockpit) reads that column, so the stale mark understated loss severity and
+// mis-ranked the arm.
+//
+// Fix: `closeEarly` accepts an optional `mid` — the book mid the exit was priced
+// from — and re-stamps clv_bps from the row's own entry_price when one is
+// supplied. It is deliberately NOT derived from `exitPrice` inside the UPDATE:
+// the bandit's Zombie-Resurrection promotion gate counts a CLV *sample* only for
+// rows with a finite clv_bps, so synthesizing one would fabricate promotion
+// evidence for trades that were never marked. Rows closed without an observed
+// mid keep their existing value.
+describe('PM-LIVE-V5TIE Stale-CLV-on-Early-Exit Regression', () => {
+  let tmpDir: string;
+  let dbPath: string;
+  let store: SqlitePaperStore;
+  const t0 = Date.UTC(2026, 11, 13, 9, 0, 0);
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-v5tie-clv-test-'));
+    dbPath = path.join(tmpDir, 'paper-trades.db');
+    store = new SqlitePaperStore(dbPath);
+  });
+
+  afterEach(() => {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Record the v5tie position exactly as the live ledger held it at entry. */
+  const recordV5tie = (opts: { entryPrice?: number; id?: string } = {}) => {
+    store.record({
+      id: opts.id ?? 'paper-1797152710478-v5tie',
+      marketId: '0xv5tie',
+      side: 'NO',
+      sizeUsd: 40,
+      entryPrice: opts.entryPrice ?? 0.4681,
+      strategy: 'catalyst-news-lag',
+      source: 'qwen',
+      confidence: 0.72,
+      estProb: 0.55,
+      thesis: '[qwen-cal] METAR ensemble 7.3C vs mkt 0.55 YES, rain/snow front tonight',
+      theme: 'weather',
+      mode: 'active',
+      createdAt: t0,
+    });
+  };
+
+  it('re-stamps clv_bps to the realized closing-line move on early exit (replay v5tie)', () => {
+    recordV5tie();
+    // Simulate the pre-close MTM tick that froze the stale mark at -481 bps.
+    store.updateTradeMtm('paper-1797152710478-v5tie', {
+      mtmPrice: 0.42,
+      mtmPnl: -4.1,
+      clvBps: -481,
+      updatedAt: t0 + 60_000,
+    });
+    expect(store.get('paper-1797152710478-v5tie')?.clv_bps).toBe(-481);
+
+    // Close at the live mid the exit was priced from (fill was the bid, 0.4086).
+    const ok = store.closeEarly('paper-1797152710478-v5tie', {
+      exitPrice: 0.4086,
+      pnl: -5.08,
+      reason: 'stop-loss',
+      closedAt: t0 + 120_000,
+      mid: 0.4086,
+    });
+
+    expect(ok).toBe(true);
+    const row = store.get('paper-1797152710478-v5tie')!;
+    expect(row.status).toBe('closed');
+    // Realized: (0.4086 - 0.4681) * 10_000 = -595 bps, NOT the stale -481.
+    expect(row.clv_bps).toBe(-595);
+    expect(row.clv_bps).not.toBe(-481);
+  });
+
+  it('leaves clv_bps untouched when the close path observed no mid (CLV sample floor)', () => {
+    // The bandit's resurrection gate counts CLV samples only for rows with a
+    // finite clv_bps. A close that never saw a live book must NOT synthesize one,
+    // or pruned arms get promoted on fabricated evidence.
+    recordV5tie({ id: 'v5tie-nomid' });
+    store.updateTradeMtm('v5tie-nomid', {
+      mtmPrice: 0.42,
+      mtmPnl: -4.1,
+      clvBps: -481,
+      updatedAt: t0 + 1,
+    });
+
+    store.closeEarly('v5tie-nomid', {
+      exitPrice: 0.4086,
+      pnl: -5.08,
+      reason: 'stop-loss',
+      closedAt: t0 + 2,
+    });
+
+    const row = store.get('v5tie-nomid')!;
+    expect(row.status).toBe('closed');
+    expect(row.clv_bps).toBe(-481);
+  });
+
+  it('treats a non-finite mid as unobserved rather than stamping NaN', () => {
+    recordV5tie({ id: 'v5tie-nanmid' });
+    store.closeEarly('v5tie-nanmid', {
+      exitPrice: 0.4086,
+      pnl: -5.08,
+      reason: 'stop-loss',
+      closedAt: t0 + 2,
+      mid: Number.NaN,
+    });
+    // No prior mark existed; the row must stay NULL, not become a bogus sample.
+    expect(store.get('v5tie-nanmid')?.clv_bps).toBeNull();
+  });
+
+  it('re-derives CLV for a profitable early exit (positive sign preserved)', () => {
+    store.record({
+      id: 'v5tie-profit',
+      marketId: '0xv5tie-p',
+      side: 'NO',
+      sizeUsd: 25,
+      entryPrice: 0.4,
+      strategy: 'catalyst-news-lag',
+      source: 'qwen',
+      confidence: 0.7,
+      theme: 'weather',
+      mode: 'active',
+      createdAt: t0,
+    });
+    store.updateTradeMtm('v5tie-profit', { mtmPrice: 0.41, mtmPnl: 0.6, clvBps: 100, updatedAt: t0 + 1 });
+
+    store.closeEarly('v5tie-profit', {
+      exitPrice: 0.45,
+      pnl: 3.1,
+      reason: 'auto-tp-95c',
+      closedAt: t0 + 2,
+      mid: 0.45,
+    });
+
+    // (0.45 - 0.40) * 10_000 = +500 bps.
+    expect(store.get('v5tie-profit')?.clv_bps).toBe(500);
+  });
+
+  it('leaves clv_bps untouched when entry_price is non-positive (defensive branch)', () => {
+    // `entry_price` is `NOT NULL` in the schema and `validateTradeRecord` rejects
+    // non-positive values, so the guard in `deriveRealizedClvBps` is defensive
+    // rather than a reachable state. Reach it via a raw INSERT to pin the branch's
+    // behaviour: a non-positive entry price must NOT produce a bogus CLV, and must
+    // not erase the existing mark by binding NaN (SQLite would store that as NULL).
+    store.getDb()
+      .prepare(
+        `INSERT INTO paper_trades_v3
+           (id, market_id, side, size_usd, entry_price, strategy, source, confidence,
+            status, created_at, clv_bps, mode)
+         VALUES ('v5tie-zero-entry','0xv5tie-n','NO',10,0,'catalyst-news-lag','qwen',0.6,
+                 'open',?, -300, 'active')`,
+      )
+      .run(t0);
+
+    store.closeEarly('v5tie-zero-entry', {
+      exitPrice: 0.3,
+      pnl: -2,
+      reason: 'stop-loss',
+      closedAt: t0 + 3,
+      mid: 0.3,
+    });
+
+    const row = store.get('v5tie-zero-entry')!;
+    expect(row.status).toBe('closed');
+    // Prior mark preserved, not overwritten with a divide-by-zero artifact or NULL.
+    expect(row.clv_bps).toBe(-300);
+  });
+
+  it('does not re-stamp clv_bps on an already-closed row (idempotent close)', () => {
+    recordV5tie({ id: 'v5tie-idem' });
+    store.closeEarly('v5tie-idem', {
+      exitPrice: 0.4086,
+      pnl: -5.08,
+      reason: 'stop-loss',
+      closedAt: t0 + 10,
+      mid: 0.4086,
+    });
+    const first = store.get('v5tie-idem')!;
+    expect(first.clv_bps).toBe(-595);
+
+    // Second close must be a no-op: the `status = 'open'` predicate rejects it.
+    const second = store.closeEarly('v5tie-idem', {
+      exitPrice: 0.1,
+      pnl: -99,
+      reason: 'stop-loss',
+      closedAt: t0 + 20,
+      mid: 0.1,
+    });
+    expect(second).toBe(false);
+    const after = store.get('v5tie-idem')!;
+    expect(after.clv_bps).toBe(-595);
+    expect(after.exit_price).toBe(0.4086);
+  });
+
+  it('persists realized CLV through closeTradeEarlyLive (the CLI stop-loss path)', async () => {
+    recordV5tie({ id: 'paper-1797152710478-v5tie-cli' });
+    store.updateTradeMtm('paper-1797152710478-v5tie-cli', {
+      mtmPrice: 0.42,
+      mtmPnl: -4.1,
+      clvBps: -481,
+      updatedAt: t0 + 1,
+    });
+
+    const res = await closeTradeEarlyLive(
+      store,
+      'paper-1797152710478-v5tie-cli',
+      {
+        reason: 'stop-loss',
+        now: t0 + MIN_STOP_LOSS_HOLD_MS,
+        clobMarketFetcher: async (cid: string) => ({
+          condition_id: cid,
+          question: 'Will the rain/snow front reach this metro area tonight?',
+          tokens: [
+            { token_id: `${cid}-yes`, outcome: 'Yes' },
+            { token_id: `${cid}-no`, outcome: 'No' },
+          ],
+        }),
+        clobBookFetcher: async () => ({
+          bids: [{ price: '0.42', size: '500' }],
+          asks: [{ price: '0.44', size: '500' }],
+        }),
+      },
+    );
+
+    expect(res.trade.status).toBe('closed');
+    // closeTradeEarlyLive computes clvBps from the book mid for its own guards
+    // (inverted-exit anomaly, barrier-owned, 30m hold) but historically never
+    // persisted it. It now hands that same mid to closeEarly.
+    // Book: bid 0.42 / ask 0.44 -> mid 0.43 -> (0.43 - 0.4681) * 10_000 = -381.
+    expect(res.trade.clv_bps).toBe(-381);
+    expect(res.trade.clv_bps).not.toBe(-481);
+  });
+
+  it('keeps the post-mortem finding gate honest: realized CLV is never understated', () => {
+    // The PM-LIVE finding gate fires on `clv <= -350`. A stale mark that understates
+    // the move can hide a severe loss from that gate, so assert the persisted value
+    // always equals the realized move for every close path shape.
+    const cases = [
+      { id: 'gate-1', entryPrice: 0.4681, exitPrice: 0.4086, expected: -595 },
+      { id: 'gate-2', entryPrice: 0.0614, exitPrice: 0.0267, expected: -347 },
+      { id: 'gate-3', entryPrice: 0.7048, exitPrice: 0.7255, expected: 207 },
+    ];
+    for (const c of cases) {
+      store.record({
+        id: c.id,
+        marketId: `0x${c.id}`,
+        side: 'NO',
+        sizeUsd: 20,
+        entryPrice: c.entryPrice,
+        strategy: 'catalyst-news-lag',
+        source: 'qwen',
+        confidence: 0.7,
+        theme: 'weather',
+        mode: 'active',
+        createdAt: t0,
+      });
+      store.closeEarly(c.id, {
+        exitPrice: c.exitPrice,
+        pnl: -1,
+        reason: 'stop-loss',
+        closedAt: t0 + 5,
+        mid: c.exitPrice,
+      });
+      expect(store.get(c.id)?.clv_bps).toBe(c.expected);
+    }
+  });
+
+  it('measures CLV against the mid, not the post-fee fill price', () => {
+    // CLV is a signal-quality metric ("did we exit at a better line than fair
+    // value at that moment?"). Folding the taker fee into it would confound
+    // execution cost with line quality, so a bid/ask spread must still yield the
+    // mid-based value.
+    recordV5tie({ id: 'v5tie-spread' });
+    store.closeEarly('v5tie-spread', {
+      exitPrice: 0.4086, // bid, net of fee
+      pnl: -5.08,
+      reason: 'stop-loss',
+      closedAt: t0 + 5,
+      mid: 0.4186, // mid of the observed book
+    });
+    // (0.4186 - 0.4681) * 10_000 = -495, NOT the -595 the fill price would give.
+    expect(store.get('v5tie-spread')?.clv_bps).toBe(-495);
   });
 });

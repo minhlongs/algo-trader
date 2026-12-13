@@ -124,7 +124,19 @@ export async function runTournamentTick(
     const mode = (t.mode ?? 'active') as 'active' | 'shadow';
 
     if (opts.autoExit && !isCalibrationHoldPosition(t) && rawBid !== null && liqPrice >= 0.95) {
-      if (store.closeEarly(t.id, { exitPrice: liqPrice, pnl: mtmPnl, reason: 'auto-tp-95c', closedAt: now })) {
+      if (
+        store.closeEarly(t.id, {
+          exitPrice: liqPrice,
+          pnl: mtmPnl,
+          reason: 'auto-tp-95c',
+          closedAt: now,
+          // PM-LIVE-V5TIE: `clvBps` above was computed from this same `mid` and
+          // handed to updateTradeMtm, but that write is gated to status='open'
+          // and this close flips the row — pass the mid so the closed row keeps
+          // the realized closing line instead of freezing the pre-close tick.
+          mid,
+        })
+      ) {
         autoExited++;
         exitAlerts.push({
           tradeId: t.id,
