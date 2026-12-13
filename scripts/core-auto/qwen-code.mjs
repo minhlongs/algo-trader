@@ -644,7 +644,7 @@ export function materializeAgentKitHome(cfg, endpoint) {
     hooks: {
       PreToolUse: [
         {
-          matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell',
+          matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Agent|Task',
           hooks: [{ type: 'command', command: cmdSafety }],
         },
       ],

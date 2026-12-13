@@ -105,7 +105,9 @@ test('core-safety-guard blocks writes/mutations to trade-bot and multi-asset-oos
   // Read-only inspection of trade-bot via Bash MUST remain allowed
   assert.equal(runGuard({ tool_name: 'Bash', tool_input: { command: 'cat /Users/macbook/trade-bot/README.md' } }).status, 0);
   assert.equal(runGuard({ tool_name: 'Bash', tool_input: { command: 'git -C /Users/macbook/trade-bot status --short' } }).status, 0);
-  // Forbidden project agents blocked; quant agents allowed
+  // Forbidden project agents blocked; quant agents allowed; PreToolUse matcher covers Agent|Task
+  const qwenCodeSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts/core-auto/qwen-code.mjs'), 'utf8');
+  assert.match(qwenCodeSrc, /PreToolUse:\s*\[\s*\{\s*matcher:\s*'[^']*\bAgent\b[^']*\bTask\b'/);
   assert.equal(runGuard({ tool_name: 'Agent', tool_input: { subagent_type: 'trading-executor' } }).status, 2);
   assert.equal(runGuard({ tool_name: 'Task', tool_input: { subagent_type: 'git-manager' } }).status, 2);
   assert.equal(runGuard({ tool_name: 'Agent', tool_input: { subagent_type: 'quant-engineer' } }).status, 0);
