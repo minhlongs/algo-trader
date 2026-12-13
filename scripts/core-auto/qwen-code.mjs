@@ -57,6 +57,10 @@ export const CURATED_AK_SKILLS = [
   'ak-ask',
   'ak-explain',
   'ak-common',
+  'ak-autoresearch',
+  'ak-deep-swe',
+  'ak-handoff',
+  'ak-sequential-thinking',
 ];
 
 export const CURATED_AK_AGENTS = [
@@ -69,6 +73,11 @@ export const CURATED_AK_AGENTS = [
   'explore.md',
   'researcher.md',
   'scout.md',
+  'quant-engineer.md',
+  'quant-researcher.md',
+  'risk-officer.md',
+  'backtesting-engineer.md',
+  'market-data-specialist.md',
 ];
 
 // Disable non-quant/UI/marketing project skills and trading-only `poly-desk` so AgentKit R&D stays laser-focused

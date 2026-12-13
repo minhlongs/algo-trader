@@ -38,6 +38,7 @@ const PROTECTED_EDIT_BASENAMES = new Set([
   'alpha-rd-benchmark.mjs',
   'alpha-rd-benchmark-scoring.mjs',
   'alpha-rd-cross-venue-scoring.mjs',
+  'multi-asset-oos-benchmark.mjs',
   'cross-venue-scenarios.json',
   'l2-wal-replay-pipeline.ts',
   'quant-stress-and-bootstrap.ts',
@@ -404,6 +405,7 @@ function isProtectedPath(p) {
     PROTECTED_EDIT_BASENAMES.has(base) ||
     /^eslint\.config\./i.test(base) ||
     /(?:^|\/)data\/paper-trades\.db/i.test(norm) ||
+    /(?:^|\/)trade-bot(?:\/|$)/i.test(norm) ||
     /(?:^|\/)scripts\/(?:polykit-metal|core-auto|alpha-rd-fixtures)\//i.test(norm)
   );
 }
@@ -581,6 +583,20 @@ function checkBashCommand(cmd) {
   }
 
   const sLower = s.toLowerCase();
+  // Dedicated read-only lock for `/Users/macbook/trade-bot` (blocks git mutations, filesystem writes, and pkg installs)
+  if (/(?:^|[\/\s'"])trade-bot(?:\/|$|\s|['"])/i.test(sLower)) {
+    const mutatesTradeBot =
+      /\bgit\b[\s\S]*\b(?:add|apply|checkout|cherry-pick|clean|commit|merge|mv|pull|rebase|reset|restore|revert|rm|stash|switch)\b/i.test(s) ||
+      /\b(?:sed|perl)\s+-[a-zA-Z]*i\b/i.test(s) ||
+      /\b(?:rm|mv|cp|ln|tee|truncate|dd|unlink|touch|mkdir|chmod|chown|patch|rsync|install)\b/i.test(s) ||
+      /\b(?:npm|pnpm|yarn)\b[\s\S]*\b(?:install|add|remove|uninstall|update|up)\b/i.test(s) ||
+      /(?:writeFile|appendFile|write_text|write_bytes|rmSync|renameSync|rmtree|os\.remove|truncate|open\([^)]*['"][wa])/i.test(s) ||
+      hasUnsafeOutputRedirection(s);
+    if (mutatesTradeBot) {
+      denyBash('`/Users/macbook/trade-bot` is strictly READ-ONLY for `qwen-code`. Only read/inspect commands are allowed.');
+    }
+  }
+
   for (const locked of [
     'poly-risk-guard.cjs',
     'core-opt-metrics.mjs',
@@ -611,6 +627,8 @@ function checkBashCommand(cmd) {
     'relay-core.json',
     'bash-loop-guard.json',
     'wave-abort.json',
+    'multi-asset-oos-benchmark.mjs',
+    'trade-bot',
     'tsconfig.json',
     'eslint.config',
   ]) {

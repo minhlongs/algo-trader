@@ -12,8 +12,9 @@ const FROZEN_BENCHMARK_FILES = [
   'scripts/alpha-rd-cross-venue-scoring.mjs',
   'scripts/alpha-rd-fixtures/scenarios.json',
   'scripts/alpha-rd-fixtures/cross-venue-scenarios.json',
+  'scripts/multi-asset-oos-benchmark.mjs',
 ];
-const DEFAULT_ALLOW_PREFIXES = ['src/desk/paper-recorder/', 'tests/', 'docs/'];
+const DEFAULT_ALLOW_PREFIXES = ['src/desk/paper-recorder/', 'src/desk/multi-asset/', 'tests/', 'docs/'];
 const TEST_FILE_RE = /^(?:tests\/|.*\/__tests__\/).*\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 
 export function parseBoundedInt(raw, fallback, minVal) {

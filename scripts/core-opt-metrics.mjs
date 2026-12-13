@@ -788,6 +788,37 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
   // Live qwen-poly -> qwen-code closed-loop triggers (PM-LIVE-LINTER, PM-LIVE-DEVIL-AB, PM-LIVE-MULTI-ASSET, PM-LIVE-CALIBRATION)
   if (opts.includeLiveTriggers !== false) {
     const mainRoot = resolveMainRepoRoot(cwd);
+    let safeUser = 'op';
+    try {
+      safeUser = (os.userInfo().username || 'op').replace(/[^a-zA-Z0-9._-]/g, '_');
+    } catch { /* fallback to 'op' in minimal containers */ }
+    const leaseDir =
+      process.env.QWEN_CODE_LEASE_DIR ||
+      process.env.QWEN_CODE_STATE_DIR ||
+      path.join(os.tmpdir(), `qwen-code-${safeUser}`);
+    const stageOnly =
+      /^(1|true|yes)$/i.test(String(process.env.QWEN_CODE_NO_LIVE_MERGE || '').trim()) ||
+      fs.existsSync(path.join(leaseDir, 'stage-only'));
+    const recentStagedMissionIds = new Set();
+    let lastHandoff = null;
+    if (stageOnly) {
+      try {
+        const logOut = execFileSync('git', ['-C', cwd, 'log', '--format=%B', 'main..HEAD'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          timeout: 5_000,
+        });
+        for (const m of logOut.matchAll(/\b(PM-LIVE-[A-Z0-9-]+)\b/g)) {
+          recentStagedMissionIds.add(m[1]);
+        }
+      } catch { /* non-fatal outside git repo */ }
+      try {
+        const handoffPath = process.env.CORE_HANDOFF_PATH || path.join(mainRoot, 'data', 'core-next-input.json');
+        if (fs.existsSync(handoffPath)) {
+          lastHandoff = JSON.parse(fs.readFileSync(handoffPath, 'utf8'));
+        }
+      } catch { /* non-fatal */ }
+    }
     findings.push(
       ...evaluateLivePolyLogTriggers({
         cwd,
@@ -795,6 +826,9 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
         postmortem,
         dbPath: opts.dbPath || process.env.PAPER_TRADES_DB || path.join(mainRoot, 'data', 'paper-trades.db'),
         nowMs,
+        stageOnly,
+        recentStagedMissionIds,
+        lastHandoff,
       }),
     );
   }
