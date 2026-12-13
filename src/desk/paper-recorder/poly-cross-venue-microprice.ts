@@ -33,18 +33,34 @@ export function computeVenueMicroprice(
   bidSizeUsd?: number | null,
   askSizeUsd?: number | null,
 ): MicropriceQuoteResult {
-  const safeBid = clamp(bid, 0.005, 0.995);
-  const safeAsk = clamp(Math.max(ask, safeBid), 0.005, 0.995);
+  // Fail-closed NaN guard: clamp(NaN, ...) = NaN (Math.min/max propagate NaN), which would
+  // leak null/NaN microYes & spread into the transfer engine's edge math. NaN price → 0.5
+  // neutral anchor on BOTH sides (symmetric: a missing ask must not ride the bid at full weight).
+  const safeBid = clamp(Number.isFinite(bid) ? bid : 0.5, 0.005, 0.995);
+  // Crossed book (ask < bid) collapses to ask == bid (spread 0) — preserves the
+  // pre-existing conservative repair; only the NaN-ask anchor changed (0.5, not bid).
+  const safeAsk = clamp(Math.max(Number.isFinite(ask) ? ask : 0.5, safeBid), 0.005, 0.995);
   const spread = r4(safeAsk - safeBid);
-  const qBid = Number.isFinite(Number(bidSizeUsd)) && Number(bidSizeUsd) > 0 ? Number(bidSizeUsd) : 0;
-  const qAsk = Number.isFinite(Number(askSizeUsd)) && Number(askSizeUsd) > 0 ? Number(askSizeUsd) : 0;
+  // Clamp sizes at coercion: huge finite sizes (1e308) overflow the micro numerator
+  // (bid*qAsk + ask*qBid → Infinity; Infinity/Infinity → NaN) and the depth sum.
+  const sizeCap = Number.MAX_SAFE_INTEGER;
+  const qBid =
+    Number.isFinite(Number(bidSizeUsd)) && Number(bidSizeUsd) > 0
+      ? Math.min(Number(bidSizeUsd), sizeCap)
+      : 0;
+  const qAsk =
+    Number.isFinite(Number(askSizeUsd)) && Number(askSizeUsd) > 0
+      ? Math.min(Number(askSizeUsd), sizeCap)
+      : 0;
 
   if (qBid > 0 && qAsk > 0) {
     const micro = (safeBid * qAsk + safeAsk * qBid) / (qBid + qAsk);
     return {
       microYes: r4(clamp(micro, safeBid, safeAsk)),
       spread,
-      depthUsd: qBid + qAsk,
+      // Sizes are pre-clamped to sizeCap, but the sum can still overflow to Infinity;
+      // floor the reported depth at Number.MAX_SAFE_INTEGER (JSON-safe).
+      depthUsd: Math.min(qBid + qAsk, sizeCap),
       spreadPenaltyBps: 0,
       usedFallbackMid: false,
     };
@@ -53,7 +69,7 @@ export function computeVenueMicroprice(
   return {
     microYes: r4((safeBid + safeAsk) / 2),
     spread,
-    depthUsd: Math.max(100, qBid + qAsk),
+    depthUsd: Math.min(Math.max(100, qBid + qAsk), sizeCap),
     spreadPenaltyBps: Math.round(spread * 5_000),
     usedFallbackMid: true,
   };
@@ -82,7 +98,10 @@ export function computeCompositeFairValue(
     return { fairProbYes: null, maxBasisBufferBps: 0, weightedVelocityBpsPerMin: 0, totalSpreadPenaltyBps: 0 };
   }
 
-  const halfLifeMs = Math.max(5_000, opts.halfLifeMs ?? 30_000);
+  // Math.max(5000, NaN) = NaN → every freshness factor NaN → all weights NaN → fairProbYes null.
+  // Non-finite halfLifeMs falls back to the 30s default (fail-open on config, never on data).
+  const requestedHalfLife = opts.halfLifeMs ?? 30_000;
+  const halfLifeMs = Math.max(5_000, Number.isFinite(requestedHalfLife) ? requestedHalfLife : 30_000);
   let wSum = 0;
   let probWeighted = 0;
   let velWeighted = 0;
@@ -103,7 +122,12 @@ export function computeCompositeFairValue(
     probWeighted += weight * mp.microYes;
     velWeighted += weight * safeVel;
     penaltyWeighted += weight * mp.spreadPenaltyBps;
-    maxBasisBufferBps = Math.max(maxBasisBufferBps, verdict.basisBufferBps);
+    // NaN basisBuffer would poison the running max (Math.max propagates NaN → JSON null),
+    // silently disabling the basis-buffer safety floor downstream. Non-finite → 0.
+    maxBasisBufferBps = Math.max(
+      maxBasisBufferBps,
+      Number.isFinite(verdict.basisBufferBps) ? verdict.basisBufferBps : 0,
+    );
   }
 
   if (wSum <= 0) {
@@ -128,13 +152,23 @@ export function computeMicrostructureToxicity(
   refVelocityBpsPerMin: number,
   opts: { vetoThreshold?: number } = {},
 ): MicrostructureToxicityReport {
-  const vetoThreshold = opts.vetoThreshold ?? 0.65;
+  // NaN threshold made `score >= NaN` always false → veto silently disabled. Non-finite → default.
+  const requestedThreshold = opts.vetoThreshold ?? 0.65;
+  const vetoThreshold = Number.isFinite(requestedThreshold) ? requestedThreshold : 0.65;
   const rawObi = Number.isFinite(target.yesObi4c) ? target.yesObi4c : 0;
   const rawVel = Number.isFinite(refVelocityBpsPerMin) ? refVelocityBpsPerMin : 0;
   const sideObi = side === 'YES' ? rawObi : -rawObi;
   const sideRefVel = side === 'YES' ? rawVel : -rawVel;
-  const spread = Math.max(0, target.yesAsk - target.yesBid);
-  const depth = target.yesBidSizeUsd + target.yesAskSizeUsd;
+  // NaN/Infinity spread or size would poison the thin-wide trigger (NaN comparisons false →
+  // trigger silently skipped; Infinity depth → phantom-safe). Non-finite spread → 0 disables
+  // the spread leg (spread > 0.04 false); non-finite/negative sizes → 0 keep depth < 400 true,
+  // so a corrupted book with a valid wide spread still fires the trigger fail-closed.
+  const spread = Number.isFinite(target.yesAsk) && Number.isFinite(target.yesBid)
+    ? Math.max(0, target.yesAsk - target.yesBid)
+    : 0;
+  const depth =
+    (Number.isFinite(target.yesBidSizeUsd) ? Math.max(0, target.yesBidSizeUsd) : 0) +
+    (Number.isFinite(target.yesAskSizeUsd) ? Math.max(0, target.yesAskSizeUsd) : 0);
 
   let score = 0;
   const reasons: string[] = [];
