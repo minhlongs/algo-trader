@@ -127,7 +127,7 @@ test('colab-max-speed-server.sh emits tier-accurate flags for G4 96GB (8-slot VR
     const stubBin = path.join(tmpDir, 'llama-server');
     fs.writeFileSync(
       stubBin,
-      '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo "--load-mode --lazy-mode --fit --kv-unified-per-slot --cache-ram --cache-idle-slots --no-cache-idle-slots --spec-type --cache-type-k-draft --cache-type-v-draft --reasoning-preserve --reasoning-budget --threads --threads-batch --poll"; exit 0; fi\nprintf "%s\n" "$*"\n',
+      '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo "--load-mode --lazy-mode --fit --kv-unified-per-slot --cache-ram --cache-idle-slots --no-cache-idle-slots --spec-type --cache-type-k-draft --cache-type-v-draft --reasoning-preserve --reasoning-budget --threads --threads-batch --poll --ctx-checkpoints --checkpoint-min-step"; exit 0; fi\nprintf "%s\n" "$*"\n',
       { mode: 0o755 },
     );
     const runTier = (vramMb) => {
@@ -141,24 +141,58 @@ test('colab-max-speed-server.sh emits tier-accurate flags for G4 96GB (8-slot VR
     const g4 = runTier(97887);
     assert.match(g4, /--parallel 8/);
     assert.match(g4, /--ctx-size 1048576/);
+    assert.match(g4, /--kv-unified-per-slot 393216/);
+    assert.match(g4, /--batch-size 2048 --ubatch-size 512/);
     assert.match(g4, /--cache-type-k q8_0 --cache-type-v q8_0/);
+    assert.match(g4, /--cache-ram 0/);
     assert.match(g4, /--no-cache-idle-slots/);
     assert.match(g4, /--slot-prompt-similarity 0\.5/);
+    assert.match(g4, /--ctx-checkpoints 16 --checkpoint-min-step 4096/);
     assert.match(g4, /--reasoning-preserve/);
     assert.match(g4, /--poll 0/);
+    assert.doesNotMatch(g4, /--cache-reuse/);
 
     const h100 = runTier(81559);
     assert.match(h100, /--parallel 5/);
     assert.match(h100, /--ctx-size 655360/);
+    assert.match(h100, /--kv-unified-per-slot 262144/);
+    assert.match(h100, /--batch-size 2048 --ubatch-size 512/);
+    assert.match(h100, /--cache-ram 0/);
     assert.match(h100, /--no-cache-idle-slots/);
+    assert.match(h100, /--ctx-checkpoints 16 --checkpoint-min-step 4096/);
     assert.match(h100, /--reasoning-preserve/);
+
+    const a100 = runTier(40960);
+    assert.match(a100, /--parallel 3/);
+    assert.match(a100, /--ctx-size 262144/);
+    assert.match(a100, /--kv-unified-per-slot 131072/);
+    assert.match(a100, /--batch-size 2048 --ubatch-size 512/);
+    assert.match(a100, /--ctx-checkpoints 12 --checkpoint-min-step 4096/);
+    assert.match(a100, /--reasoning-preserve/);
 
     const l4 = runTier(23034);
     assert.match(l4, /--parallel 3/);
     assert.match(l4, /--ctx-size 131072/);
+    assert.match(l4, /--kv-unified-per-slot 131072/);
     assert.match(l4, /--cache-type-k q4_0 --cache-type-v q4_0/);
     assert.match(l4, /--slot-prompt-similarity 0\.5/);
+    assert.match(l4, /--ctx-checkpoints 12 --checkpoint-min-step 4096/);
     assert.match(l4, /--reasoning-preserve/);
+
+    // Overriding CTX_SIZE below default PER_SLOT_CTX must clamp PER_SLOT_CTX <= CTX_SIZE
+    const clamped = spawnSync('bash', [shPath], {
+      env: { ...process.env, LLAMA_BIN: stubBin, MODEL_PATH: '/tmp/fake.gguf', VRAM_MB: '97887', CTX_SIZE: '262144', CTX_CHECKPOINTS: '08', ENABLE_TUNNEL: '0' },
+      encoding: 'utf8',
+    });
+    assert.equal(clamped.status, 0, `clamped G4 run failed: ${clamped.stderr}`);
+    assert.match(clamped.stdout, /--kv-unified-per-slot 262144/);
+    assert.match(clamped.stdout, /--ctx-checkpoints 8/);
+
+    const badCp = spawnSync('bash', [shPath], {
+      env: { ...process.env, LLAMA_BIN: stubBin, MODEL_PATH: '/tmp/fake.gguf', VRAM_MB: '97887', CTX_CHECKPOINTS: '-1', ENABLE_TUNNEL: '0' },
+      encoding: 'utf8',
+    });
+    assert.equal(badCp.status, 2);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
