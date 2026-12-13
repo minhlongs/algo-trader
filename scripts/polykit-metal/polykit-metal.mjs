@@ -1649,34 +1649,58 @@ export function pruneOldTranscripts(claudeHome, keepCount = 20) {
   return removed;
 }
 
-async function cmdUi(cfg, openTerminal = false, headless = false) {
+async function cmdUi(cfg, openTerminal = false, headless = false, noHud = false) {
   await cmdStart(cfg, false);
   const apiToken = resolveActiveApiToken(cfg, true);
   materializeRuntimeFiles(cfg, apiToken);
 
   if (openTerminal) {
     const cmdLine = `${shQuote(cfg.polykitBin)} ui`;
-    const osa = [
+    const hudLine = `${shQuote(cfg.polykitBin)} hud`;
+    const hudAlreadyRunning =
+      !noHud && spawnSync('pgrep', ['-f', 'poly-top-hud\\.mjs'], { stdio: 'ignore', timeout: 2000 }).status === 0;
+    const spawnHud = !noHud && !hudAlreadyRunning;
+    const osaLines = [
       'tell application "Terminal"',
+      '  set hudWinId to ""',
+      ...(spawnHud
+        ? [
+            `  set hudTab to do script ${JSON.stringify(hudLine)}`,
+            '  delay 0.4',
+            '  repeat with w in windows',
+            '    try',
+            '      repeat with t in tabs of w',
+            '        if tty of t is (tty of hudTab) then',
+            '          set bounds of w to {40, 45, 980, 285}',
+            '          set hudWinId to (id of w as text)',
+            '        end if',
+            '      end repeat',
+            '    end try',
+            '  end repeat',
+          ]
+        : []),
       `  set newTab to do script ${JSON.stringify(cmdLine)}`,
-      '  delay 1.0',
+      '  delay 0.8',
       '  repeat with w in windows',
-      '    repeat with t in tabs of w',
-      '      if tty of t is (tty of newTab) then',
-      '        return "TERMINAL_WINDOW_ID=" & (id of w as text) & " TTY=" & (tty of newTab)',
-      '      end if',
-      '    end repeat',
+      '    try',
+      '      repeat with t in tabs of w',
+      '        if tty of t is (tty of newTab) then',
+      ...(spawnHud ? ['          set bounds of w to {40, 290, 980, 960}'] : []),
+      '          return "TERMINAL_WINDOW_ID=" & (id of w as text) & " HUD_WINDOW_ID=" & hudWinId & " TTY=" & (tty of newTab)',
+      '        end if',
+      '      end repeat',
+      '    end try',
       '  end repeat',
       '  return "TTY=" & (tty of newTab)',
       'end tell',
-    ].join('\n');
+    ];
     try {
-      const out = execFileSync('osascript', ['-e', osa], { encoding: 'utf8' }).trim();
-      console.log(`[polykit-metal] Opened macOS Terminal tab -> ${out}`);
+      const out = execFileSync('osascript', ['-e', osaLines.join('\n')], { encoding: 'utf8' }).trim();
+      console.log(`[polykit-metal] Opened macOS Terminal 2-tier desk -> ${out}`);
     } catch (err) {
       console.error(
         `[polykit-metal] WARN: Could not open macOS Terminal via osascript (${err instanceof Error ? err.message : String(err)}).\n` +
-          '  Grant Automation permission in System Settings > Privacy & Security > Automation, or run `polykit-metal ui` directly in this tab.',
+          '  Grant Automation permission in System Settings > Privacy & Security > Automation, or run `polykit-metal hud` (top) + `polykit-metal ui` (bottom).',
       );
       process.exitCode = 1;
     }
@@ -1830,6 +1854,15 @@ async function cmdUi(cfg, openTerminal = false, headless = false) {
       } catch { headlessFd = null; }
     }
     let res;
+    if (!headless) {
+      const seqLabel = Number(readHandoffSafe(handoffPath)?.sessionSeq || 0);
+      process.stdout.write(
+        `\x1b[1;36m+========================================================================+\x1b[0m\n` +
+          `\x1b[1;36m|\x1b[0m \x1b[1mPOLYKIT v4 METAL DESK\x1b[0m  Seq #${seqLabel} | Model: Qwen4-35B-A3B | Paper Mode\n` +
+          `\x1b[1;36m|\x1b[0m \x1b[2mTip: run \`polykit-metal hud\` in a top split pane for live 10-row HUD\x1b[0m\n` +
+          `\x1b[1;36m+========================================================================+\x1b[0m\n`,
+      );
+    }
     try {
       res = spawnSync(runBin, runArgs, {
         cwd: cfg.deskWorkspace,
@@ -1940,8 +1973,14 @@ async function main() {
       await cmdBench(cfg);
       break;
     case 'ui':
-      await cmdUi(cfg, argv.includes('--open-terminal'), argv.includes('--headless'));
+      await cmdUi(cfg, argv.includes('--open-terminal'), argv.includes('--headless'), argv.includes('--no-hud'));
       break;
+    case 'hud': {
+      const hudScript = path.join(cfg.repoRoot, 'scripts', 'polykit-metal', 'hud', 'poly-top-hud.mjs');
+      const hudArgs = ['--no-warnings', hudScript, '--repo', cfg.repoRoot, '--state-dir', cfg.stateDir, ...argv.slice(1)];
+      const r = spawnSync(process.execPath, hudArgs, { stdio: 'inherit' });
+      process.exit(r.status ?? 0);
+    }
     case 'harness-manifest': {
       const hooksDir = path.dirname(cfg.riskGuardHookPath);
       const manifest = computeHarnessManifest(cfg.harnessDir, hooksDir);
@@ -1962,7 +2001,7 @@ async function main() {
     }
     default:
       console.log(
-        'Usage: polykit-metal <doctor|setup [--skip-model] [--install-llama]|start|restart|stop|status|bench|ui [--open-terminal]|harness-manifest [--write]>',
+        'Usage: polykit-metal <doctor|setup [--skip-model] [--install-llama]|start|restart|stop|status|bench|ui [--open-terminal] [--no-hud]|hud [--once]|harness-manifest [--write]>',
       );
       process.exit(2);
   }

@@ -2,7 +2,7 @@
   "version": 1,
   "files": {
     "hooks/poly-context-firewall.cjs": "199ddd844683dae567ad48ede7c62a2e2db4c31ee85aff0fc9386cfaa2fc6aab",
-    "hooks/poly-metal-relay.cjs": "039729915718bbb8ae6d7d2fa9b731acfe614819ddfcd30c363a3b24be0bc359",
+    "hooks/poly-metal-relay.cjs": "928317f0a3a23517cea8ab33e9154c07710e441c8724a715a8d1693302a43127",
     "hooks/poly-quant-linter.cjs": "a25f5f913bf5126bdce0c7d44741c50b6d37a2c0936101a65dce11ab2873c05f",
     "hooks/poly-risk-guard.cjs": "50d0b0326383d36a4e88a0db1fef5ad69bf4bb1526fc95d9dd50caad4d4e55df",
     "hooks/poly-session-brief.cjs": "c9052b7be51641bbe114459b7fefb45a32e3bc53758933c1bd74811f70cb5f21",
