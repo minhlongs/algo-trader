@@ -69,7 +69,7 @@ export const DAILY_RESOLVING_CALIBRATION_FLOOR_USD = 2_500;
  */
 export function resolveStarvationMode(consecutiveZeroTradeTurns: number | undefined): boolean {
   const streak = Number.isFinite(consecutiveZeroTradeTurns) ? Number(consecutiveZeroTradeTurns) : 0;
-  return streak >= 15;
+  return streak >= L4_ZERO_STREAK_THRESHOLD;
 }
 
 /**

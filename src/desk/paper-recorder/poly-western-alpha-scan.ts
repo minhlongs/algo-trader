@@ -5,6 +5,7 @@
  */
 
 import { readPolySessionHandoff } from './poly-realtime-streamer';
+import { L4_ZERO_STREAK_THRESHOLD } from './poly-realtime-streamer-starvation';
 import type { SqlitePaperStore } from './sqlite-paper-store';
 import { defaultEventsFetcher } from './poly-western-alpha-fetchers';
 import { scanHighVelocityEndgame } from './poly-western-alpha-endgame';
@@ -42,7 +43,7 @@ export async function runWesternAlphaScan(
   // wave 169); engines then apply their deeper daily-resolving discovery
   // relaxation so the pipeline keeps feeding candidates during prolonged
   // zero-trade streaks.
-  const starvationMode = (handoff?.consecutiveZeroTradeTurns ?? 0) >= 15;
+  const starvationMode = (handoff?.consecutiveZeroTradeTurns ?? 0) >= L4_ZERO_STREAK_THRESHOLD;
 
   const ctx: ScanContext = {
     now,
