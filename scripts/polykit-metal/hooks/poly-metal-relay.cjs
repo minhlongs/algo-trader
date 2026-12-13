@@ -216,8 +216,9 @@ function classifyAppleHardware(hw) {
   const ssd = hw.ssdFreeGb;
   const swapPct = hw.swapTotalMb > 0 ? hw.swapUsedMb / hw.swapTotalMb : 0;
   const cpuCount = Math.max(4, Number(hw.cpuCount) || 10);
-  const warnLoad = Number((cpuCount * 1.15).toFixed(1));
-  const critLoad = Number((cpuCount * 1.45).toFixed(1));
+  // Align with poly-supervisor-preflight.mjs: macOS loadavg inflates on I/O wait even while Metal GPU & RAM are healthy.
+  const warnLoad = Number((cpuCount * 3.0).toFixed(1));
+  const critLoad = Number((cpuCount * 5.0).toFixed(1));
 
   if (ssd != null && ssd < 8.0) {
     return { level: 'EMERGENCY_DISK', cooldownMs: 0, reasons: [`ssd=${ssd}GB<8.0GB`] };

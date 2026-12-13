@@ -18,7 +18,7 @@ import { readModuleTreeSafe } from '../../scripts/core-opt-metrics.mjs';
 import { computeMetalServerPlan } from '../../scripts/polykit-metal/hardware-profile.mjs';
 
 const require = createRequire(import.meta.url);
-const { formatCompactPoly, computeAdaptiveQuietCooldownMs } = require('../../scripts/polykit-metal/hooks/poly-metal-relay.cjs');
+const { formatCompactPoly, computeAdaptiveQuietCooldownMs, classifyAppleHardware } = require('../../scripts/polykit-metal/hooks/poly-metal-relay.cjs');
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const SAFETY_GUARD_PATH = path.join(REPO_ROOT, 'scripts/core-auto/hooks/core-safety-guard.cjs');
@@ -236,7 +236,9 @@ test('cool-fast profile trims M1 Max peak wattage/RAM and adaptive quiet cooldow
   assert.equal(cool.args[cool.args.indexOf('--parallel') + 1], '2');
   assert.equal(cool.args[cool.args.indexOf('--spec-draft-n-max') + 1], '5');
   assert.equal(cool.args[cool.args.indexOf('--reasoning-budget') + 1], '256');
-  assert.equal(cool.args.includes('--no-reasoning-preserve'), true);
+  assert.equal(cool.args[cool.args.indexOf('--slot-prompt-similarity') + 1], '0.1');
+  assert.equal(cool.args.includes('--reasoning-preserve'), true);
+  assert.equal(cool.args.includes('--no-reasoning-preserve'), false);
   assert.equal(cool.args.includes('--no-webui'), true);
 
   const maxP = computeMetalServerPlan(m1Max, { modelPath: '/tmp/m.gguf', thermalProfile: 'max' });
@@ -287,4 +289,75 @@ test('desk-watchdog keeps Slot 2 strictly opt-in via POLYKIT_CODE_SLOTS (never a
   const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts/polykit-metal/desk-watchdog.mjs'), 'utf8');
   assert.match(src, /const slot2Enabled = Boolean\(process\.env\.POLYKIT_CODE_SLOTS\?\.includes\('2'\)\);/);
   assert.doesNotMatch(src, /fs\.existsSync\(path\.join\(paths\.repoRoot,\s*'\.worktrees',\s*'qwen4-core-auto-2'\)\)/);
+});
+
+test('classifyAppleHardware ignores macOS I/O-inflated load1 below 3.0x cores while preserving VM, swap, disk, thermal brakes', () => {
+  const normalIoBurst = classifyAppleHardware({
+    cpuCount: 10,
+    vmPressure: 1,
+    swapUsedMb: 2200,
+    swapTotalMb: 3072,
+    load1: 25.0,
+    ssdFreeGb: 120,
+    thermalThrottled: false,
+  });
+  assert.equal(normalIoBurst.level, 'NORMAL');
+  assert.equal(normalIoBurst.cooldownMs, 0);
+
+  const warnLoad = classifyAppleHardware({
+    cpuCount: 10,
+    vmPressure: 1,
+    swapUsedMb: 2200,
+    swapTotalMb: 3072,
+    load1: 31.5,
+    ssdFreeGb: 120,
+    thermalThrottled: false,
+  });
+  assert.equal(warnLoad.level, 'WARN');
+  assert.equal(warnLoad.cooldownMs, 5_000);
+
+  const critLoad = classifyAppleHardware({
+    cpuCount: 10,
+    vmPressure: 1,
+    swapUsedMb: 2200,
+    swapTotalMb: 3072,
+    load1: 50.5,
+    ssdFreeGb: 120,
+    thermalThrottled: false,
+  });
+  assert.equal(critLoad.level, 'CRITICAL');
+  assert.equal(critLoad.cooldownMs, 20_000);
+
+  const realVmCrit = classifyAppleHardware({
+    cpuCount: 10,
+    vmPressure: 4,
+    swapUsedMb: 2200,
+    swapTotalMb: 3072,
+    load1: 3.0,
+    ssdFreeGb: 120,
+    thermalThrottled: false,
+  });
+  assert.equal(realVmCrit.level, 'CRITICAL');
+
+  const realTherm = classifyAppleHardware({
+    cpuCount: 10,
+    vmPressure: 1,
+    swapUsedMb: 2200,
+    swapTotalMb: 3072,
+    load1: 3.0,
+    ssdFreeGb: 120,
+    thermalThrottled: true,
+  });
+  assert.equal(realTherm.level, 'CRITICAL');
+
+  const lowDisk = classifyAppleHardware({
+    cpuCount: 10,
+    vmPressure: 1,
+    swapUsedMb: 2200,
+    swapTotalMb: 3072,
+    load1: 3.0,
+    ssdFreeGb: 7.5,
+    thermalThrottled: false,
+  });
+  assert.equal(lowDisk.level, 'EMERGENCY_DISK');
 });

@@ -158,8 +158,9 @@ export function computeMetalServerPlan(hw, opts = {}) {
     '--kv-unified',
     '--kv-unified-per-slot',
     String(perSlotCtxSize),
+    // Match llama.cpp default (0.10) so rotated sessions & Stop-hook relays reuse the warm prefix slot instead of LRU-evicting.
     '--slot-prompt-similarity',
-    '0.5',
+    '0.1',
     '--no-cache-idle-slots',
     '--cache-ram',
     '0',
@@ -206,7 +207,9 @@ export function computeMetalServerPlan(hw, opts = {}) {
     kvTypeV,
     '--reasoning-budget',
     '256',
-    '--no-reasoning-preserve',
+    // Keep bounded (<=256-tok) <think> blocks across user turns so qwen4_claude_code.jinja does not rewrite
+    // prior assistant turns on Stop-hook relays and shatter the Metal KV cache prefix.
+    '--reasoning-preserve',
     '--no-webui',
     '--metrics',
   ];

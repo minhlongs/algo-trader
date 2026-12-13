@@ -296,7 +296,7 @@ test('Fleet Go-Live P0/P1: SSRF guard, first-run boot jitter, LaunchAgent fleet 
   }
 });
 
-test('M1 Max 64GB keeps fast symmetric q8_0/q8_0 Metal kernel + similarity=0.5 + no-reasoning-preserve + MTP-5', () => {
+test('M1 Max 64GB keeps fast symmetric q8_0/q8_0 Metal kernel + similarity=0.1 + reasoning-preserve + MTP-5', () => {
   const plan64 = computeMetalServerPlan(
     { isAppleSilicon: true, platform: 'darwin', arch: 'arm64', totalRamGb: 64, pCores: 8, wiredLimitMb: 0 },
     { modelPath: '/tmp/model.gguf' },
@@ -308,8 +308,9 @@ test('M1 Max 64GB keeps fast symmetric q8_0/q8_0 Metal kernel + similarity=0.5 +
   assert.equal(plan64.kvTypeK, 'q8_0');
   assert.equal(plan64.kvTypeV, 'q8_0');
   assert.ok(plan64.args.includes('--slot-prompt-similarity'));
-  assert.ok(plan64.args.includes('0.5'));
-  assert.ok(plan64.args.includes('--no-reasoning-preserve'));
+  assert.equal(plan64.args[plan64.args.indexOf('--slot-prompt-similarity') + 1], '0.1');
+  assert.ok(plan64.args.includes('--reasoning-preserve'));
+  assert.ok(!plan64.args.includes('--no-reasoning-preserve'));
   assert.ok(plan64.args.includes('--no-cache-idle-slots'));
   assert.ok(plan64.args.includes('5'));
 
@@ -323,6 +324,7 @@ test('M1 Max 64GB keeps fast symmetric q8_0/q8_0 Metal kernel + similarity=0.5 +
   assert.equal(plan32.parallel, 2);
   assert.equal(plan32.perSlotCtxSize, 32768);
   assert.equal(plan32.kvTypeV, 'q8_0');
-  assert.ok(plan32.args.includes('--no-reasoning-preserve'));
+  assert.ok(plan32.args.includes('--reasoning-preserve'));
+  assert.ok(!plan32.args.includes('--no-reasoning-preserve'));
 });
 
