@@ -38,6 +38,29 @@ export function computeBestBid(rawBids: RawBookLevel[] = []): number | null {
   return valid.length > 0 ? Number(valid[0].price.toFixed(4)) : null;
 }
 
+/**
+ * Coerce a caller-supplied USD target to a finite, non-negative number.
+ * NaN/Infinity/negative/absent inputs (hostile CLI flags, corrupted sizing
+ * output) must never leak non-finite values into unfilledUsd/filledUsd —
+ * they collapse to 0, which routes into the empty-book branch below.
+ */
+function sanitizeTargetUsd(targetUsd: number): number {
+  const n = Number(targetUsd);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * Coerce a caller-supplied minimum edge to a finite, non-negative fraction.
+ * A NaN/negative minEdge must never produce a NaN or negative
+ * minRequiredWinProb (the CLI prints it as the pWin hurdle — a negative
+ * hurdle would green-light any price).
+ */
+function sanitizeMinEdge(minEdge: number): number {
+  const n = Number(minEdge);
+  if (!Number.isFinite(n)) return n > 0 ? 1 : 0; // Infinity -> conservative cap; NaN/negative -> 0
+  return n > 0 ? n : 0;
+}
+
 /** Walk ask levels sorted ASCENDING by price (live CLOB returns descending). */
 export function computeOrderbookVwap(
   rawAsks: RawBookLevel[] = [],
@@ -59,14 +82,15 @@ export function computeOrderbookVwap(
         )
       : 0;
   const category = opts.category ?? 'politics';
-  const minEdge = opts.minEdge ?? 0.05;
+  const minEdge = sanitizeMinEdge(opts.minEdge ?? 0.05);
 
   const asks = rawAsks
     .map((a) => ({ price: Number(a.price), size: Number(a.size) }))
     .filter((a) => Number.isFinite(a.price) && a.price > 0 && a.price < 1 && Number.isFinite(a.size) && a.size > 0)
     .sort((a, b) => a.price - b.price);
 
-  if (asks.length === 0 || !(targetUsd > 0)) {
+  const target = sanitizeTargetUsd(targetUsd);
+  if (asks.length === 0 || !(target > 0)) {
     const emptyObi = bidDepthWithin4cUsd > 0 ? 1 : 0;
     return {
       bestBid,
@@ -75,7 +99,7 @@ export function computeOrderbookVwap(
       vwapPrice: null,
       filledUsd: 0,
       filledShares: 0,
-      unfilledUsd: Math.max(0, targetUsd),
+      unfilledUsd: target,
       sufficientDepth: false,
       depthWithin4cUsd: 0,
       bidDepthWithin4cUsd,
@@ -112,7 +136,7 @@ export function computeOrderbookVwap(
     }
   }
 
-  let remainingUsd = targetUsd;
+  let remainingUsd = target;
   let filledUsd = 0;
   let filledShares = 0;
   for (const lvl of asks) {
