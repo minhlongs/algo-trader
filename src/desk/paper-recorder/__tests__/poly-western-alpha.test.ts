@@ -1715,6 +1715,115 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     expect(rep.trigger).toBe('WATCH_TIMEOUT');
   });
 
+  // ── PM-LIVE-LINTER (wave 93): skip-cap clock slide at live relay cadence ─────
+  //
+  // Residual root cause after wave 91: the starvation skip cap was anchored to
+  // the handoff FILE's `updatedAtMs`, but the live relay rewrites the file every
+  // ~1.3 min (median linter inter-arrival) and re-extends every re-skipped
+  // `skipped-low-edge` entry to now+30min on each write. The file anchor slides
+  // forward with every rewrite, so the effective cap (`updatedAtMs+10min`) is
+  // always ~9 min in the future at read time — the blanket NEVER drains at the
+  // real cadence. Wave-93 repro: a skip written at T was still active at T+11min
+  // after 8 re-skips at 1.3min cadence (streak climbed to 29, L4 fired every
+  // cycle). Fix: anchor the cap to each entry's OWN first-write clock
+  // (`writtenAtMs`), stamped once and never slid by re-skips, so every cooldown
+  // drains exactly STARVATION_SKIP_CAP_MINUTES after its first write.
+
+  it('re-skip at live relay cadence does not slide the starvation cap clock (wave 93 PM-LIVE-LINTER replay)', async () => {
+    const handoffFile = path.join(tmpDir, 'poly-next-input.json');
+    // Streak reaches the L4 threshold -> starvation active for the reader cap.
+    writeStreakHandoff(handoffFile, L4_ZERO_STREAK_THRESHOLD, now);
+
+    // First skip at `now+60s`: the entry's first-write clock is stamped here.
+    const firstSkipAt = now + 60_000;
+    const skipWrite = (atMs: number) =>
+      writePolySessionHandoff(
+        {
+          lastMode: 'watch',
+          lastSummary: 'Skipped the daily candidate on low edge',
+          tradesEnteredLastTurn: 0,
+          skipMarketIds: ['0xlive-starve-daily'],
+          skipReason: 'skipped-low-edge',
+          skipTtlMin: 30,
+          firstSafeStep: 'Keep watching',
+        },
+        handoffFile,
+        atMs,
+      );
+    skipWrite(firstSkipAt);
+
+    // Live relay cadence: quiet cycles rewrite the handoff every ~1.3 min and
+    // re-skip the SAME market. The on-disk TTL re-extends each time, but the
+    // first-write clock must NOT slide. The 8th re-skip lands at +10.67min —
+    // AFTER the +10min drain point — which is the case that re-introduced
+    // sliding under a drain-aware reset; preserve-forever keeps it drained.
+    const cadenceMs = 80_000; // 1.33 min ≈ live linter median inter-arrival
+    for (let c = 1; c <= 8; c += 1) {
+      skipWrite(firstSkipAt + c * cadenceMs);
+    }
+
+    // Raw contract: full 30-min TTL re-extended to the LAST re-skip, but the
+    // first-write clock is pinned to the original skip time and the file anchor
+    // has slid ~10.7 min past it (the wave-91 cap would key off this slid value).
+    const lastRewriteAt = firstSkipAt + 8 * cadenceMs;
+    const raw = JSON.parse(fs.readFileSync(handoffFile, 'utf8')) as {
+      skipMarkets: Record<string, { expiresAt: number; writtenAtMs?: number; reason: string }>;
+      updatedAtMs: number;
+    };
+    expect(raw.skipMarkets['0xlive-starve-daily'].expiresAt).toBe(lastRewriteAt + 30 * 60_000);
+    expect(raw.skipMarkets['0xlive-starve-daily'].writtenAtMs).toBe(firstSkipAt);
+    expect(raw.updatedAtMs).toBe(lastRewriteAt);
+
+    // Reader caps to the ENTRY's first-write clock: drained 11 min after the
+    // first skip (cap = firstSkipAt + 10min), even though the file was rewritten
+    // only 0.33 min ago. Under the wave-91 file-anchored cap this read would
+    // still show the skip active (file cap = lastRewriteAt + 10min = +20.67min),
+    // which is exactly the regression this test pins.
+    const readAt = firstSkipAt + 11 * 60_000;
+    const drained = readPolySessionHandoff(handoffFile, readAt);
+    expect(drained.skipMarkets['0xlive-starve-daily']).toBeUndefined();
+
+    // And the watch loop wakes on the daily-resolving market: candidates flow
+    // again instead of being blanketed out (the wave-90 relaxation is no longer
+    // neutralized by a permanently-active skip map).
+    const rep = await runRealtimeWatchSensor(store, {
+      timeoutSec: 5,
+      topK: 1,
+      enableNews: false,
+      noWs: true,
+      now: readAt,
+      handoffPath: handoffFile,
+      resolutionFetcher: async () => null,
+      marketFetcher: async () => liveStarvationFixture(),
+      inspectFn: async (cid) => liveInspection(cid),
+    });
+    expect(rep.trigger).toBe('UNCALIBRATED_OR_NEWS_CATALYST');
+    expect(rep.focusMarkets.map((f) => f.conditionId)).toContain('0xlive-starve-daily');
+  });
+
+  it('legacy skip entry without writtenAtMs fails open to the file anchor (wave 93 backward compat)', () => {
+    // Pre-wave-93 handoff files carry skip entries with NO `writtenAtMs` field.
+    // The reader must preserve the pre-wave-93 behavior for them: cap anchored
+    // to the FILE's `updatedAtMs` (fail-open), never crash or drain early.
+    const handoffFile = path.join(tmpDir, 'poly-next-input.json');
+    writeStreakHandoff(handoffFile, L4_ZERO_STREAK_THRESHOLD, now);
+    const fileWriteAt = now + (L4_ZERO_STREAK_THRESHOLD - 1) * 60_000;
+    const raw = JSON.parse(fs.readFileSync(handoffFile, 'utf8')) as {
+      skipMarkets?: Record<string, unknown>;
+    };
+    raw.skipMarkets = {
+      '0xlegacy-entry': { expiresAt: fileWriteAt + 30 * 60_000, reason: 'skipped-low-edge' },
+    };
+    fs.writeFileSync(handoffFile, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
+
+    // File-anchored cap: effective expiry = fileWriteAt + 10min (pre-wave-93).
+    const capped = readPolySessionHandoff(handoffFile, fileWriteAt + 5 * 60_000);
+    expect(capped.skipMarkets['0xlegacy-entry']?.expiresAt).toBe(fileWriteAt + 10 * 60_000);
+    // Drains at the file anchor + cap window, exactly as before wave 93.
+    const drained = readPolySessionHandoff(handoffFile, fileWriteAt + 11 * 60_000);
+    expect(drained.skipMarkets['0xlegacy-entry']).toBeUndefined();
+  });
+
   it('Gamma universe fetch floor drops 8k->2.5k only under starvation (fetch-level pin)', async () => {
     // Pins the engine-universe ternary that marketFetcher-injection tests bypass:
     // with NO marketFetcher, refreshMarketUniverse must call fetchLiquidBinaryMarkets

@@ -62,6 +62,12 @@ export function resolveStarvationMode(consecutiveZeroTradeTurns: number | undefi
  * read. Under an active starvation streak the entry's effective expiry is
  * capped at `writtenAtMs + STARVATION_SKIP_CAP_MINUTES` so every cooldown is
  * at most 10 minutes away from expiring regardless of when it was written.
+ *
+ * PM-LIVE-LINTER (wave 93): callers pass the entry's OWN first-write clock
+ * (`PolySkipEntry.writtenAtMs`) when present, falling back to the handoff
+ * file's `updatedAtMs` for legacy entries. Anchoring to the file write time
+ * alone never drains the blanket at the live ~1.3-min relay cadence because
+ * `updatedAtMs` slides forward on every cycle rewrite.
  * This keeps the on-disk TTL contract untouched while guaranteeing the skip
  * blanket drains within the cap window. Entries already expiring sooner keep
  * their raw expiry; entries without a known write time keep their raw expiry

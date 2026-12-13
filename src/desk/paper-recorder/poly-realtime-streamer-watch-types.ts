@@ -143,6 +143,16 @@ export type PolyRunMode = 'watch' | 'deep-tournament';
 export interface PolySkipEntry {
   expiresAt: number;
   reason: string;
+  /**
+   * PM-LIVE-LINTER (wave 93): epoch-ms of the entry's FIRST skip write. The
+   * starvation skip cap anchors to this per-entry clock instead of the handoff
+   * file's `updatedAtMs`: the live relay rewrites the file every ~1.3 min and
+   * re-extends re-skipped entries, so a file-anchored cap never drains the
+   * blanket at the real cycle cadence (wave-93 repro: skip still active 11 min
+   * after its first write). Optional + additive — entries written before wave
+   * 93 lack it and fail open to the file anchor.
+   */
+  writtenAtMs?: number;
 }
 
 export interface PolySessionHandoff {

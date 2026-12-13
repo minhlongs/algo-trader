@@ -74,9 +74,18 @@ export function readPolySessionHandoff(
     const activeSkips: Record<string, PolySkipEntry> = {};
     for (const [cid, entry] of Object.entries(rawSkips)) {
       if (!entry || typeof entry.expiresAt !== 'number') continue;
+      // PM-LIVE-LINTER (wave 93): anchor the starvation cap to the entry's OWN
+      // first-write clock when present; legacy entries (no `writtenAtMs`) fail
+      // open to the file anchor (pre-wave-93 behavior). The file anchor alone
+      // never drains the blanket at the live ~1.3-min rewrite cadence because
+      // `updatedAtMs` slides forward on every cycle.
+      const entryAnchor =
+        typeof entry.writtenAtMs === 'number' && Number.isFinite(entry.writtenAtMs)
+          ? entry.writtenAtMs
+          : writtenAtMs;
       const effectiveExpiry = cappedSkipExpiryMs(
         entry.expiresAt,
-        writtenAtMs,
+        entryAnchor,
         starvation,
         entry.reason,
       );
@@ -146,8 +155,19 @@ export function writePolySessionHandoff(
   for (const rawCid of input.skipMarketIds ?? []) {
     const cid = rawCid.trim();
     if (!cid) continue;
+    // PM-LIVE-LINTER (wave 93): stamp the entry's FIRST-write clock and never
+    // slide it. A re-skip preserves the existing `writtenAtMs` (legacy entries
+    // without one get a fresh clock), so the reader-side starvation cap stays
+    // anchored to the original skip time. The live relay rewrites the handoff
+    // every ~1.3 min and re-extends re-skipped entries; a clock that slid with
+    // each rewrite (the wave-91 file-anchored cap) meant the blanket never
+    // drained at the real cadence. Anchoring to a fixed first-write clock makes
+    // every `skipped-low-edge` cooldown drain exactly STARVATION_SKIP_CAP_MINUTES
+    // after its first write, so candidates flow again under an active streak.
+    const existing = rawPrevSkips[cid];
     mergedSkips[cid] = {
       expiresAt: nowMs + skipTtlMs,
+      writtenAtMs: existing?.writtenAtMs ?? nowMs,
       reason: (input.skipReason ?? 'skipped-low-edge').slice(0, 80),
     };
   }
