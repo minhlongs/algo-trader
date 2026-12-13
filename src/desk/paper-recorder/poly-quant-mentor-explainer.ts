@@ -46,6 +46,10 @@ export interface QuantMentorInput {
 const finiteOr = (v: unknown, fb: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? v : fb;
 
+// Fail-closed seq label: NaN/Infinity/non-number sessionSeq must never leak into output (BUG-A/BUG-B).
+const seqLabel = (v: unknown): string =>
+  typeof v === 'number' && Number.isFinite(v) ? String(v) : '?';
+
 const CODE_GLOSSARY: ReadonlyArray<[RegExp, string, string]> = [
   [/AN_BINH/i, 'AN_BINH', 'Khóa $0 vốn active mới do lỗ ngày chạm sàn (-$50); chỉ chốt lời/cắt lỗ vị thế cũ & bắn shadow $0-risk.'],
   [/TUYET_DIA/i, 'TUYET_DIA', 'Địa hình chết (rủi ro UMA/tranh chấp cao hoặc thanh khoản kiệt) — bắt buộc bỏ qua, không giao dịch.'],
@@ -102,7 +106,10 @@ export function formatCompactQuantMentorLines(input: QuantMentorInput): string[]
   const { sc, ho, dailyPnl, closed, open, brier, openMtm, posture, harvests, streak } = resolveMentorState(input);
   const gloss = decodeSignalGlossaries(`${posture.mode} ${ho.lastSummary || ''}`);
 
-  const winStr = closed > 0 && Number.isFinite(sc.winRate) ? `${(sc.winRate * 100).toFixed(1)}%` : 'n/a';
+  // Win% only when a real sample exists AND winRate is a valid fraction in [0,1] (BUG-C: 5 -> 500% leak).
+  const winOk =
+    closed > 0 && Number.isFinite(sc.winRate) && sc.winRate >= 0 && sc.winRate <= 1;
+  const winStr = winOk ? `${(sc.winRate * 100).toFixed(1)}%` : 'n/a';
   const brierStr = brier !== null ? brier.toFixed(3) : 'n/a';
   const sampleNote =
     closed < 30
@@ -120,7 +127,7 @@ export function formatCompactQuantMentorLines(input: QuantMentorInput): string[]
       : `${open} lệnh mở (MTM ${openMtm >= 0 ? '+' : ''}$${openMtm.toFixed(2)}) -> Giữ theo dõi CLV & biên edge còn lại.`;
 
   return [
-    `--- GÓC QUANT MENTOR (5 Trụ Cột | Seq #${ho.sessionSeq ?? '?'}) ---`,
+    `--- GÓC QUANT MENTOR (5 Trụ Cột | Seq #${seqLabel(ho.sessionSeq)}) ---`,
     `1. Xác suất & EV : Closed=${closed} (Win=${winStr}, Brier=${brierStr}) | ${sampleNote}`,
     `2. Vi mô sổ lệnh : ${microNote}`,
     `3. Chống Overfit : Tiến độ mẫu ${closed}/30 (quỹ 150) | zeroStreak=${streak}${streak >= 5 ? ' -> Nên bắn 1 shadow $0-risk.' : '.'}`,
@@ -139,7 +146,7 @@ export function formatDetailedQuantMentorReport(input: QuantMentorInput): string
 
   const lines: string[] = [
     '======================================================================',
-    `  GOC QUANT MENTOR (REALTIME) — Seq #${ho.sessionSeq ?? '?'} | Mode=${ho.lastMode ?? 'n/a'} | ${ho.updatedAt ?? 'live'}`,
+    `  GOC QUANT MENTOR (REALTIME) — Seq #${seqLabel(ho.sessionSeq)} | Mode=${ho.lastMode ?? 'n/a'} | ${ho.updatedAt ?? 'live'}`,
     '======================================================================',
     ...formatCompactQuantMentorLines(input).slice(1),
   ];
