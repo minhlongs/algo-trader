@@ -21,6 +21,11 @@ const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 const visLen = (s: string): number => s.replace(ANSI_RE, '').length;
 const finiteOr = (v: unknown, fb: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fb);
 
+// Fail-closed seq label (same pattern as poly-quant-mentor-explainer.ts): NaN/Infinity/non-number
+// sessionSeq must never leak raw into the TUI header (`??` only catches null/undefined).
+const seqLabel = (v: unknown): string =>
+  typeof v === 'number' && Number.isFinite(v) ? String(v) : '?';
+
 function palette(enabled: boolean) {
   if (!enabled) {
     const id = (s: string) => s;
@@ -76,7 +81,9 @@ function barGauge(ratio: number, width: number, fillFn: (s: string) => string, d
 
 function shortTradeId(id: string): string {
   const parts = String(id || '').split('-');
-  return (parts[parts.length - 1] || id).slice(0, 7);
+  // Fail-closed: ids ending in '-' produce an empty last part — never render a blank ID column.
+  const last = parts[parts.length - 1];
+  return (last || id || '?').slice(0, 7);
 }
 
 /**
@@ -101,7 +108,9 @@ export function renderBloombergQuantTerminal(
   const harvestMap = new Map(harvests.map((h) => [h.tradeId, h]));
   const streak = Math.max(0, Math.round(finiteOr(ho.consecutiveZeroTradeTurns, 0)));
   const pulse = (opts.tickIndex ?? 0) % 2 === 0 ? c.cyan('● LIVE') : c.dim('○ LIVE');
-  const hhmmss = (opts.now ?? new Date()).toTimeString().slice(0, 8);
+  // Fail-closed clock: an invalid Date (e.g. new Date('bad')) would render 'Invalid ' into the header.
+  const nowDate = opts.now instanceof Date && !Number.isNaN(opts.now.getTime()) ? opts.now : new Date();
+  const hhmmss = nowDate.toTimeString().slice(0, 8);
 
   const hRule = (l: string, r: string) => c.dim(`${l}${'─'.repeat(inner)}${r}`);
   const boxRow = (content: string) => `${c.dim('│')} ${padR(truncVis(content, inner - 2), inner - 2)} ${c.dim('│')}`;
@@ -114,7 +123,7 @@ export function renderBloombergQuantTerminal(
   const titleLeft = shortHdr
     ? `${c.hdr(' POLYKIT <GO> ')} ${postureBadge}`
     : `${c.hdr(' POLYKIT <GO> ')} ${c.amber('QUANT MENTOR')} ${postureBadge}`;
-  const titleRight = `${c.dim(`#${ho.sessionSeq ?? '?'}`)} ${pulse} ${c.dim(hhmmss)}`;
+  const titleRight = `${c.dim(`#${seqLabel(ho.sessionSeq)}`)} ${pulse} ${c.dim(hhmmss)}`;
   const headerGap = Math.max(1, inner - 2 - visLen(titleLeft) - visLen(titleRight));
 
   const pnlStr = dailyPnl >= 0 ? c.green(`+$${dailyPnl.toFixed(2)}`) : c.red(`-$${Math.abs(dailyPnl).toFixed(2)}`);
