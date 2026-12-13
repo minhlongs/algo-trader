@@ -90,19 +90,25 @@ export function normalizeDeribitImplied(
     return null;
   }
 
+  // Post-r4 re-validation: 4-decimal rounding can push yesAsk to 1.0 or collapse
+  // the book onto a crossed/zero-spread quote. Reject rather than emit an invalid book.
+  const yesBid = r4(input.yesBid);
+  const yesAsk = r4(input.yesAsk);
+  if (yesAsk >= 1 || yesAsk <= yesBid) return null;
+
   return {
     venue: 'deribit_implied',
     contractId: input.symbol,
     title: input.title,
-    yesBid: r4(input.yesBid),
-    yesAsk: r4(input.yesAsk),
-    yesBidSizeUsd: input.yesBidSizeUsd ?? null,
-    yesAskSizeUsd: input.yesAskSizeUsd ?? null,
+    yesBid,
+    yesAsk,
+    yesBidSizeUsd: Number.isFinite(input.yesBidSizeUsd as number) ? (input.yesBidSizeUsd as number) : null,
+    yesAskSizeUsd: Number.isFinite(input.yesAskSizeUsd as number) ? (input.yesAskSizeUsd as number) : null,
     observedAtMs: input.observedAtMs,
-    closeTimeMs: input.closeTimeMs,
+    closeTimeMs: Number.isFinite(input.closeTimeMs as number) ? (input.closeTimeMs as number) : null,
     oracleClass: 'EXCHANGE_INDEX',
     reliability: 0.9,
-    velocityBpsPerMin: input.velocityBpsPerMin ?? 0,
+    velocityBpsPerMin: Number.isFinite(input.velocityBpsPerMin as number) ? (input.velocityBpsPerMin as number) : 0,
   };
 }
 
@@ -135,19 +141,25 @@ export function normalizeCexBarrierImplied(
     return null;
   }
 
+  // Post-r4 re-validation (mirrors Deribit path): reject books that round to
+  // yesAsk >= 1 or collapse to a crossed/zero-spread quote.
+  const yesBid = r4(input.yesBid);
+  const yesAsk = r4(input.yesAsk);
+  if (yesAsk >= 1 || yesAsk <= yesBid) return null;
+
   return {
     venue: 'cex_barrier_implied',
     contractId: input.symbol,
     title: input.title,
-    yesBid: r4(input.yesBid),
-    yesAsk: r4(input.yesAsk),
-    yesBidSizeUsd: input.yesBidSizeUsd ?? null,
-    yesAskSizeUsd: input.yesAskSizeUsd ?? null,
+    yesBid,
+    yesAsk,
+    yesBidSizeUsd: Number.isFinite(input.yesBidSizeUsd as number) ? (input.yesBidSizeUsd as number) : null,
+    yesAskSizeUsd: Number.isFinite(input.yesAskSizeUsd as number) ? (input.yesAskSizeUsd as number) : null,
     observedAtMs: input.observedAtMs,
-    closeTimeMs: input.closeTimeMs,
+    closeTimeMs: Number.isFinite(input.closeTimeMs as number) ? (input.closeTimeMs as number) : null,
     oracleClass: 'EXCHANGE_INDEX',
     reliability: 0.85,
-    velocityBpsPerMin: input.velocityBpsPerMin ?? 0,
+    velocityBpsPerMin: Number.isFinite(input.velocityBpsPerMin as number) ? (input.velocityBpsPerMin as number) : 0,
   };
 }
 
@@ -162,10 +174,13 @@ export function normalizeImpliedRefs(
 ): VenueL2Quote[] {
   const refs: VenueL2Quote[] = [];
   for (const input of inputs) {
+    // Discriminate by field *value*, not key presence: a CEX input carrying an
+    // explicit `impliedProbYes: undefined` would misroute via `'in'` and the
+    // Deribit validator (which rejects NaN/undefined probs) would silently drop it.
     const normalized =
-      'impliedProbYes' in input
-        ? normalizeDeribitImplied(input, nowMs, maxQuoteAgeMs)
-        : normalizeCexBarrierImplied(input, nowMs, maxQuoteAgeMs);
+      Number.isFinite((input as DeribitImpliedInput).impliedProbYes)
+        ? normalizeDeribitImplied(input as DeribitImpliedInput, nowMs, maxQuoteAgeMs)
+        : normalizeCexBarrierImplied(input as CexBarrierImpliedInput, nowMs, maxQuoteAgeMs);
     if (normalized !== null) refs.push(normalized);
   }
   return refs;
