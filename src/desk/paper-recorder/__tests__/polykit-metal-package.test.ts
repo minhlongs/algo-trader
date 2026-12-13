@@ -74,7 +74,7 @@ describe('polykit-metal portable Apple Silicon package', () => {
     expect(m1Max64.ctxSize).toBe(73728);
     expect(m1Max64.ubatchSize).toBe(1024);
     expect(m1Max64.kvType).toBe('q8_0');
-    expect(m1Max64.args).toContain('--no-reasoning-preserve');
+    expect(m1Max64.args).toContain('--reasoning-preserve');
     expect(m1Max64.args).toContain('--api-key-file');
     expect(m1Max64.args).not.toContain('--lazy-mode');
 
