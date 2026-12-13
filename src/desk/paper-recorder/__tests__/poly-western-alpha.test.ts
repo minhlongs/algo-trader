@@ -31,9 +31,11 @@ import {
   DAILY_RESOLVING_CALIBRATION_FLOOR_USD,
   DAILY_RESOLVING_UNIVERSE_FLOOR_USD,
   L4_ZERO_STREAK_THRESHOLD,
+  STARVATION_SKIP_CAP_MINUTES,
   compareUniverseStarvationPriority,
   compareWatchStarvationPriority,
   isDailyResolvingMarket,
+  resolveSkipReliefActive,
   resolveStarvationMode,
 } from '../poly-realtime-streamer-starvation';
 import { rankWatchMarkets } from '../poly-realtime-streamer-engine-watch-rank';
@@ -2190,5 +2192,333 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     const strict = await runWindow(path.join(tmpDir, 'w108-strict.json'));
     expect(strict.trigger).toBe('UNCALIBRATED_OR_NEWS_CATALYST');
     expect(strict.focusMarkets[0]?.conditionId).toBe('0xlive-w108-nondaily');
+  });
+});
+
+// ─── PM-LIVE-LINTER (wave 109): skipped-low-edge drain-cap latch ─────────────
+//
+// Root cause of the residual L4_ZERO_STREAK hits after waves 90/91/93/107/108.
+// The wave-91 drain cap is gated on the INSTANTANEOUS streak
+// (`resolveStarvationMode(streak) >= 20`) with ZERO hysteresis, so the relief
+// chatters OFF the moment a single trade lands. The live handoff proves the
+// oscillation: all 55 of its skip entries carry `reason: 'skipped-low-edge'` —
+// exactly the reason the cap drains — while the streak sits at 16, just UNDER
+// the threshold of 20. With the cap disengaged those skips keep their full
+// 30-minute TTL, the blanket re-blocks the whole candidate pool, no entry can
+// fire, and the streak climbs back past 20. The relief was gated on the very
+// signal it exists to cure. Fix: the writer latches the relief for one
+// STARVATION_SKIP_CAP_MINUTES window past the last streak-active write, so a
+// recovered desk keeps its candidates flowing instead of re-blanketing itself.
+// Strictly a relief EXTENSION — no edge floor, UMA trap or longshot guard is
+// touched, and risk-based skips keep their full TTL either way.
+
+describe('PM-LIVE-LINTER wave 109: skipped-low-edge drain-cap latch', () => {
+  let tmpDir: string;
+  const now = Date.parse('2026-12-13T09:00:00.000Z');
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-w109-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const CAP_MS = STARVATION_SKIP_CAP_MINUTES * 60_000;
+
+  /** Drive the streak to `target` consecutive zero-trade turns, one write per minute. */
+  const driveStreak = (file: string, target: number): void => {
+    for (let i = 0; i < target; i += 1) {
+      writePolySessionHandoff(
+        {
+          lastMode: 'watch',
+          lastSummary: `Zero-trade turn ${i + 1}`,
+          tradesEnteredLastTurn: 0,
+          firstSafeStep: 'Keep watching',
+        },
+        file,
+        now + i * 60_000,
+      );
+    }
+  };
+
+  it('resolveSkipReliefActive latches only while the stamped window is open', () => {
+    // Active streak short-circuits to true regardless of the latch.
+    expect(resolveSkipReliefActive(true, undefined, now)).toBe(true);
+    expect(resolveSkipReliefActive(true, now - 10 * CAP_MS, now)).toBe(true);
+    // No latch at all -> pre-wave-109 behavior (gate is the streak alone).
+    expect(resolveSkipReliefActive(false, undefined, now)).toBe(false);
+    // Latch open -> relief stays engaged past the streak reset.
+    expect(resolveSkipReliefActive(false, now + 1, now)).toBe(true);
+    // Latch exactly at `now` is expired (strictly-greater boundary).
+    expect(resolveSkipReliefActive(false, now, now)).toBe(false);
+    expect(resolveSkipReliefActive(false, now - 1, now)).toBe(false);
+    // EVERGREEN-INVARIANT: non-finite latches fail closed to "not latched".
+    expect(resolveSkipReliefActive(false, Number.NaN, now)).toBe(false);
+    expect(resolveSkipReliefActive(false, Number.POSITIVE_INFINITY, now)).toBe(false);
+    expect(resolveSkipReliefActive(false, Number.NEGATIVE_INFINITY, now)).toBe(false);
+  });
+
+  it('writer stamps the latch on every streak-active write and carries it forward', () => {
+    const file = path.join(tmpDir, 'latch.json');
+    driveStreak(file, L4_ZERO_STREAK_THRESHOLD);
+
+    // Last streak-active write landed at now + (threshold-1) min, so the latch
+    // covers one full cap-window past it.
+    const starved = readPolySessionHandoff(file, now);
+    expect(starved.consecutiveZeroTradeTurns).toBe(L4_ZERO_STREAK_THRESHOLD);
+    expect(starved.skipReliefUntilMs).toBe(now + (L4_ZERO_STREAK_THRESHOLD - 1) * 60_000 + CAP_MS);
+
+    // A quiet write BELOW the threshold must NOT extend the latch — it carries
+    // the prior window forward unchanged (no sliding-clock regression).
+    const quiet = writePolySessionHandoff(
+      {
+        lastMode: 'watch',
+        lastSummary: 'Quiet turn, streak reset by a trade',
+        tradesEnteredLastTurn: 1,
+        firstSafeStep: 'Keep watching',
+      },
+      file,
+      now + L4_ZERO_STREAK_THRESHOLD * 60_000,
+    );
+    expect(quiet.consecutiveZeroTradeTurns).toBe(0);
+    expect(quiet.skipReliefUntilMs).toBe(now + (L4_ZERO_STREAK_THRESHOLD - 1) * 60_000 + CAP_MS);
+  });
+
+  it('drain cap survives the first trade after a starvation run (wave 109 oscillation replay)', () => {
+    const file = path.join(tmpDir, 'oscillation.json');
+    driveStreak(file, L4_ZERO_STREAK_THRESHOLD);
+
+    // A `skipped-low-edge` cooldown written one minute past the streak run, at
+    // the live 30-minute TTL.
+    const skipAt = now + L4_ZERO_STREAK_THRESHOLD * 60_000;
+    const cid = '0xlive-w109-daily';
+    writePolySessionHandoff(
+      {
+        lastMode: 'watch',
+        lastSummary: 'Skipped the daily candidate on low edge',
+        tradesEnteredLastTurn: 0,
+        skipMarketIds: [cid],
+        skipReason: 'skipped-low-edge',
+        skipTtlMin: 30,
+        firstSafeStep: 'Keep watching',
+      },
+      file,
+      skipAt,
+    );
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      skipMarkets: Record<string, { expiresAt: number; reason: string }>;
+    };
+    expect(raw.skipMarkets[cid].expiresAt).toBe(skipAt + 30 * 60_000);
+
+    // THE REGRESSION: a single trade lands, resetting the streak to 0. Pre-wave-
+    // 109 the cap would switch OFF here and the skip would snap back to its raw
+    // 30-minute TTL, re-blanketing the candidate pool. The latch keeps it capped.
+    const tradedAt = skipAt + 60_000;
+    const traded = writePolySessionHandoff(
+      {
+        lastMode: 'watch',
+        lastSummary: 'Entered the daily candidate',
+        tradesEnteredLastTurn: 1,
+        firstSafeStep: 'Keep watching',
+      },
+      file,
+      tradedAt,
+    );
+    expect(traded.consecutiveZeroTradeTurns).toBe(0);
+
+    // 4 minutes after the trade the streak is still 0, but the latch is open:
+    // the skip is capped to writtenAt + 10min, NOT the raw 30min expiry.
+    const capped = readPolySessionHandoff(file, tradedAt + 4 * 60_000);
+    expect(capped.consecutiveZeroTradeTurns).toBe(0);
+    expect(capped.skipMarkets[cid]?.expiresAt).toBe(skipAt + CAP_MS);
+    expect(capped.skipMarkets[cid]?.expiresAt).toBeLessThan(raw.skipMarkets[cid].expiresAt);
+
+    // Once the latch window closes the cap disengages and the raw TTL applies
+    // again — the relief is a bounded extension, never a permanent override.
+    // This skip write is itself streak-active (streak 21 >= 20) so it re-stamped
+    // the latch to skipAt + CAP_MS; reading exactly at that boundary releases.
+    const released = readPolySessionHandoff(file, skipAt + 10 * 60_000);
+    expect(released.skipMarkets[cid]?.expiresAt).toBe(raw.skipMarkets[cid].expiresAt);
+  });
+
+  it('drained low-edge skips do not resurrect when the latch closes (review M1)', () => {
+    const file = path.join(tmpDir, 'resurrect.json');
+    const drained = '0xlive-w109-drained';
+    const risk = '0xlive-w109-risk';
+    // The blanket must be written EARLIER in the streak than its last write, or
+    // the drain time (writtenAt + CAP) and the latch expiry (last streak-active
+    // write + CAP) coincide and there is no window to observe. Here the blanket
+    // lands at streak 20 (now+19min) while the streak keeps running to 25
+    // (now+24min), so the latch stays open until now+34min — five minutes past
+    // the entry's now+29min drain.
+    const blanketAt = now + 19 * 60_000;
+    for (let i = 0; i < 25; i += 1) {
+      const at = now + i * 60_000;
+      const isBlanket = at === blanketAt;
+      writePolySessionHandoff(
+        {
+          lastMode: 'watch',
+          lastSummary: `Zero-trade turn ${i + 1}`,
+          tradesEnteredLastTurn: 0,
+          ...(isBlanket ? { skipMarketIds: [drained, risk], skipTtlMin: 30 } : {}),
+          skipReason: isBlanket ? 'skipped-low-edge' : undefined,
+          firstSafeStep: 'Keep watching',
+        },
+        file,
+        at,
+      );
+    }
+    // Re-tag the risk entry so it keeps a full TTL through the prune.
+    const seeded = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      skipMarkets: Record<string, { reason: string; writtenAtMs: number }>;
+    };
+    seeded.skipMarkets[risk] = { ...seeded.skipMarkets[drained], reason: 'skipped-uma-trap' };
+    fs.writeFileSync(file, `${JSON.stringify(seeded, null, 2)}\n`, 'utf8');
+
+    // A trade lands 1 minute after the entry drained. The latch is still open
+    // (until now+34min), so the writer must NOT carry the drained entry forward
+    // — otherwise it resurrects at its raw 30-minute TTL the instant the latch
+    // closes and re-blocks the pool a second time per oscillation cycle.
+    const afterDrain = blanketAt + 11 * 60_000;
+    const written = writePolySessionHandoff(
+      {
+        lastMode: 'watch',
+        lastSummary: 'Entered a trade after the blanket drained',
+        tradesEnteredLastTurn: 1,
+        firstSafeStep: 'Keep watching',
+      },
+      file,
+      afterDrain,
+    );
+    expect(written.skipMarkets[drained]).toBeUndefined();
+    // The risk-based skip survives the prune untouched.
+    expect(written.skipMarkets[risk]?.reason).toBe('skipped-uma-trap');
+    expect(written.skipMarkets[risk]?.expiresAt).toBe(blanketAt + 30 * 60_000);
+
+    // And it stays gone well past the latch window — no resurrection.
+    const late = readPolySessionHandoff(file, afterDrain + 30 * 60_000);
+    expect(late.skipMarkets[drained]).toBeUndefined();
+
+    // A non-relieved desk never prunes: with no streak and no latch the drained
+    // low-edge entry keeps its raw on-disk TTL (pre-wave-109 contract).
+    const legacyFile = path.join(tmpDir, 'resurrect-legacy.json');
+    fs.writeFileSync(
+      legacyFile,
+      `${JSON.stringify({
+        updatedAt: new Date(blanketAt).toISOString(),
+        updatedAtMs: blanketAt,
+        sessionSeq: 4,
+        lastMode: 'watch',
+        lastSummary: 'Quiet desk, no streak',
+        tradesEnteredLastTurn: 0,
+        consecutiveZeroTradeTurns: 2,
+        recommendedNextMode: 'watch',
+        watchPositions: [],
+        skipMarkets: {
+          [drained]: {
+            expiresAt: blanketAt + 30 * 60_000,
+            writtenAtMs: blanketAt,
+            reason: 'skipped-low-edge',
+          },
+        },
+        firstSafeStep: 'Keep watching',
+      })}\n`,
+      'utf8',
+    );
+    const kept = writePolySessionHandoff(
+      {
+        lastMode: 'watch',
+        lastSummary: 'Quiet turn on a non-starved desk',
+        tradesEnteredLastTurn: 0,
+        firstSafeStep: 'Keep watching',
+      },
+      legacyFile,
+      afterDrain,
+    );
+    expect(kept.skipMarkets[drained]?.expiresAt).toBe(blanketAt + 30 * 60_000);
+  });
+
+  it('latched relief never shortens a risk-based skip', () => {
+    const file = path.join(tmpDir, 'risk-skip.json');
+    driveStreak(file, L4_ZERO_STREAK_THRESHOLD);
+    const skipAt = now + L4_ZERO_STREAK_THRESHOLD * 60_000;
+    const cid = '0xlive-w109-uma';
+    writePolySessionHandoff(
+      {
+        lastMode: 'watch',
+        lastSummary: 'UMA trap veto',
+        tradesEnteredLastTurn: 0,
+        skipMarketIds: [cid],
+        skipReason: 'skipped-uma-trap',
+        skipTtlMin: 30,
+        firstSafeStep: 'Keep watching',
+      },
+      file,
+      skipAt,
+    );
+    // Streak is active AND the latch is open — a risk skip keeps its full TTL.
+    const read = readPolySessionHandoff(file, skipAt + 60_000);
+    expect(read.skipMarkets[cid]?.expiresAt).toBe(skipAt + 30 * 60_000);
+  });
+
+  it('legacy handoff without a latch keeps byte-identical pre-wave-109 behavior', () => {
+    const file = path.join(tmpDir, 'legacy.json');
+    const skipAt = now;
+    const cid = '0xlive-w109-legacy';
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify(
+        {
+          updatedAt: new Date(skipAt).toISOString(),
+          updatedAtMs: skipAt,
+          sessionSeq: 7,
+          lastMode: 'watch',
+          lastSummary: 'Legacy handoff written before the wave-109 latch existed',
+          tradesEnteredLastTurn: 0,
+          consecutiveZeroTradeTurns: 3,
+          recommendedNextMode: 'watch',
+          watchPositions: [],
+          skipMarkets: {
+            [cid]: { expiresAt: skipAt + 30 * 60_000, reason: 'skipped-low-edge' },
+          },
+          firstSafeStep: 'Keep watching',
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    );
+
+    // Streak 3 < 20 and no latch: the raw TTL is untouched.
+    const read = readPolySessionHandoff(file, skipAt + 60_000);
+    expect(read.skipReliefUntilMs).toBeUndefined();
+    expect(read.skipMarkets[cid]?.expiresAt).toBe(skipAt + 30 * 60_000);
+
+    // A non-finite latch on disk fails closed the same way.
+    const poison = path.join(tmpDir, 'legacy-nan.json');
+    fs.writeFileSync(
+      poison,
+      `${JSON.stringify({
+        updatedAt: new Date(skipAt).toISOString(),
+        updatedAtMs: skipAt,
+        sessionSeq: 7,
+        lastMode: 'watch',
+        lastSummary: 'Legacy handoff with a corrupt latch',
+        tradesEnteredLastTurn: 0,
+        consecutiveZeroTradeTurns: 3,
+        skipReliefUntilMs: Number.NaN,
+        recommendedNextMode: 'watch',
+        watchPositions: [],
+        skipMarkets: {
+          [cid]: { expiresAt: skipAt + 30 * 60_000, reason: 'skipped-low-edge' },
+        },
+        firstSafeStep: 'Keep watching',
+      })}\n`,
+      'utf8',
+    );
+    const poisoned = readPolySessionHandoff(poison, skipAt + 60_000);
+    expect(poisoned.skipReliefUntilMs).toBeUndefined();
+    expect(poisoned.skipMarkets[cid]?.expiresAt).toBe(skipAt + 30 * 60_000);
   });
 });
