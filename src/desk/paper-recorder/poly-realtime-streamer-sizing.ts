@@ -34,6 +34,62 @@ export function armMinEdgeFloor(strategyArm: string, baseMinEdge: number): numbe
 }
 
 /**
+ * PM-LIVE-F5P2J: fraction of an arm's own edge floor added on top when a signal sits at
+ * the bare `minConfidence` bar, ramping linearly to 0 as confidence -> 1.
+ *
+ * Expressed as a SCALE-FREE RATIO of the arm floor (not an absolute bps constant) so it
+ * inherits each arm's existing calibration instead of re-tuning it: catalyst-news-lag
+ * 6.0% -> 9.0% at minimum confidence, macro-consensus-arb 7.0% -> 10.5%, etc.
+ */
+export const CONFIDENCE_EDGE_PREMIUM_AT_MIN = 0.5;
+
+/**
+ * PM-LIVE-F5P2J: confidence-scaled edge premium, in probability units (0.03 = 300bps).
+ *
+ * ROOT CAUSE of `paper-1797180954467-f5p2j` (catalyst-news-lag, NO @ 0.497, stop-loss,
+ * pnl -$2.90, clv -370bps): `attemptLiveOrderbookEntry` validates `candidate.confidence`
+ * against `minConfidence` and then THROWS IT AWAY — it never influences `requiredEdge` or
+ * `targetUsd`. Every other risk dimension in that gate is scaled by a measured quantity
+ * (bandit kelly -> stake, horizon guard -> edge haircut, war posture -> minNetEdge,
+ * subjective wording -> 9% floor); the single most direct measure of signal quality was the
+ * only one with no effect on the bar. The trade carried a marginal-conviction signal (its
+ * thesis recorded "3/5 spies", the minimum Sun-Tzu threshold for a taker) plus only 230bps
+ * of margin over the 6.0% arm floor, and the entire 830bps modelled edge was consumed by
+ * adverse CLV before the exit ladder could act on it: PM-05 early-warning sits at -500bps
+ * and `MIN_STOP_LOSS_HOLD_MS` (30m) forbids a stop-loss earlier unless the move is already
+ * extreme (-1200bps CLV AND -25% loss ratio).
+ *
+ * STRUCTURAL MISMATCH: the entry edge floor (600bps) was SMALLER than the adverse CLV the
+ * exit ladder forces a position to absorb before any exit is permitted. A signal at the
+ * bare confidence bar has, by construction, the largest model-error budget, so it must
+ * demand proportionally more edge to compensate.
+ *
+ * Shape: linear ramp on normalized confidence over [minConfidence, 1].
+ *   premium(armFloor, minConfidence) = armFloor * CONFIDENCE_EDGE_PREMIUM_AT_MIN  (max)
+ *   premium(armFloor, 1)             = 0                                          (no-op)
+ * Monotonically tightening for every confidence >= minConfidence; never loosens.
+ *
+ * FAIL-CLOSED: a non-finite confidence (unreachable from the live gate, which rejects it
+ * earlier) yields the MAXIMUM premium rather than 0, so a corrupted signal can never buy
+ * its way past a raised bar.
+ */
+export function computeConfidenceEdgePremium(
+  armFloor: number,
+  confidence: number,
+  minConfidence: number,
+): number {
+  if (!Number.isFinite(armFloor) || armFloor <= 0) return 0;
+  const lo = Number.isFinite(minConfidence) ? minConfidence : 0.6;
+  const span = 1 - lo;
+  if (!(span > 0)) return armFloor * CONFIDENCE_EDGE_PREMIUM_AT_MIN;
+  const maxPremium = armFloor * CONFIDENCE_EDGE_PREMIUM_AT_MIN;
+  if (!Number.isFinite(confidence)) return maxPremium;
+  const normalized = clamp(0, 1, (confidence - lo) / span);
+  const premium = maxPremium * (1 - normalized);
+  return Number.isFinite(premium) && premium > 0 ? premium : 0;
+}
+
+/**
  * PM-03 + PM-LIVE-EEAM1 + PM-LIVE-R9N34 stake sizing for an ACTIVE entry.
  * Computes full Kelly from (pWin - entryPrice) / (1 - entryPrice), applies the
  * short/mid/long-horizon barrier edge haircut to the Kelly when the guard flags it,

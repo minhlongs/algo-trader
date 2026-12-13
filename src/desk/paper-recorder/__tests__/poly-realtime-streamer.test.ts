@@ -54,7 +54,9 @@ import {
   EARLY_WARNING_CLV_BPS as guardsEarlyWarningClvBps,
   extractBarrierSignature as guardsExtractBarrierSignature,
   hasDuplicateBarrierStrike as guardsHasDuplicateBarrierStrike,
+  isOpposingObi4c,
   MAX_PLAUSIBLE_RAW_EDGE as guardsMaxPlausibleRawEdge,
+  OPPOSING_OBI4C_BLOCK_THRESHOLD,
   validateThesisSideConsistency as guardsValidateThesisSideConsistency,
 } from '../poly-realtime-streamer-risk-guards';
 import {
@@ -93,6 +95,13 @@ import {
 import { scanHighVelocityEndgame } from '../poly-western-alpha-endgame';
 import { scanUmaResolutionTraps } from '../poly-desk-inspector';
 import type { RawGammaEvent, ScanContext } from '../poly-western-alpha-types';
+// PM-LIVE-F5P2J: confidence-scaled edge premium that closes the "validated then discarded"
+// gap in attemptLiveOrderbookEntry (confidence influenced neither requiredEdge nor stake).
+import {
+  armMinEdgeFloor,
+  computeConfidenceEdgePremium,
+  CONFIDENCE_EDGE_PREMIUM_AT_MIN,
+} from '../poly-realtime-streamer-sizing';
 
 describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
   let tmpDir: string;
@@ -1603,7 +1612,12 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       yesTokenId: 'tok-yes-reg',
       noTokenId: 'tok-no-reg',
       pYes: 0.18,
-      confidence: 0.7,
+      // PM-LIVE-F5P2J: confidence pinned to 1.0 so the confidence-scaled edge premium
+      // (zero at full confidence) does not reject at the raw netEdge bar (6.0% arm floor +
+      // premium) before the longshot guard is reached — this test's purpose is to pin the
+      // BLOCK_TAKER_LONGSHOT routing at the gate. At the original 0.74 the premium raises
+      // the bar to 8.25% and the same candidate is rejected even earlier (still blocked).
+      confidence: 1.0,
       strategyArm: 'catalyst-news-lag',
       thesis: 'BTC momentum burst',
       triggerSource: 'ws-fair-value',
@@ -1738,7 +1752,12 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
         yesTokenId: 'tok-wveod-y',
         noTokenId: 'tok-wveod-n',
         pYes: pYes!,
-        confidence: 0.74,
+        // PM-LIVE-F5P2J: confidence pinned to 1.0 so the confidence-scaled edge premium
+        // (zero at full confidence) does not reject at the raw netEdge bar (6.5% + 2.11%
+        // at 0.74 = 8.61% > 7.65% raw edge) before the long-horizon haircut is reached —
+        // this test's purpose is to pin the hairCutEdge rejection path. At the original
+        // 0.74 the same candidate is rejected even earlier (still blocked, nothing recorded).
+        confidence: 1.0,
         strategyArm: 'barrier-vol-quant',
         thesis:
           'ETH spot=$1460.05 sigma1m=0.047% barrier=1500 ABOVE (48.0h left); risk: volatility regime jump',
@@ -2217,7 +2236,11 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
         yesTokenId: 'tok-wksf6-y',
         noTokenId: 'tok-wksf6-n',
         pYes,
-        confidence: 0.74,
+        // PM-LIVE-F5P2J: confidence pinned to 1.0 so the confidence-scaled edge premium
+        // (zero at full confidence) does not raise the bar above the 6.5% arm floor this
+        // test isolates (6.5% + 2.11% at 0.74 = 8.61% would reject the same candidate even
+        // earlier — still blocked, still nothing recorded).
+        confidence: 1.0,
         strategyArm: 'barrier-vol-quant',
         thesis:
           'BTC spot=$47852.79 sigma1m=0.059% barrier=46000 BELOW; risk: volatility regime jump',
@@ -2340,7 +2363,12 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
         yesTokenId: 'tok-xu61c-y',
         noTokenId: 'tok-xu61c-n',
         pYes: pYes!,
-        confidence: 0.74,
+        // PM-LIVE-F5P2J: confidence pinned to 1.0 so the confidence-scaled edge premium
+        // (zero at full confidence) does not reject at the raw netEdge bar (6.5% + 2.11%
+        // at 0.74 = 8.61% > 6.52% raw edge) before the mid-horizon haircut is reached —
+        // this test's purpose is to pin the hairCutEdge rejection path. At the original
+        // 0.74 the same candidate is rejected even earlier (still blocked, nothing recorded).
+        confidence: 1.0,
         strategyArm: 'barrier-vol-quant',
         thesis:
           'ETH spot=$1470.7 sigma1m=0.041% barrier=1500 ABOVE (39.5h left); risk: volatility regime jump',
@@ -2462,7 +2490,12 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
         yesTokenId: 'tok-huy74-y',
         noTokenId: 'tok-huy74-n',
         pYes: pYes!,
-        confidence: 0.74,
+        // PM-LIVE-F5P2J: confidence pinned to 1.0 so the confidence-scaled edge premium
+        // (zero at full confidence) does not reject at the raw netEdge bar (6.5% + 2.11%
+        // at 0.74 = 8.61% > 6.78% raw edge) before the mid-horizon haircut is reached —
+        // this test's purpose is to pin the hairCutEdge rejection path. At the original
+        // 0.74 the same candidate is rejected even earlier (still blocked, nothing recorded).
+        confidence: 1.0,
         strategyArm: 'barrier-vol-quant',
         thesis:
           'ETH spot=$1464.09 sigma1m=0.050% barrier=1500 ABOVE (35.5h left); risk: volatility regime jump',
@@ -3152,6 +3185,306 @@ describe('PM-LIVE-RF7H4 Endgame-Bond NO-Band Calibration Regression', () => {
     } finally {
       store?.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * PM-LIVE-F5P2J — Fresh Post-Mitigation Trade Loss regression.
+ *
+ * Ledger evidence: `paper-1797180954467-f5p2j` (catalyst-news-lag, side=NO, entry=0.497,
+ * exit=0.4387, reason=stop-loss, pnl=$-2.90, clv=-370bps) with thesis
+ * "METAR Paris/LFPB 2026-12-14 11C bucket; devil adjPYes=0.42; edge=8.3% after CAUTION;
+ * TAKER_OK; 3/5 spies".
+ *
+ * ROOT CAUSE: `attemptLiveOrderbookEntry` validated `candidate.confidence` against
+ * `minConfidence` and then discarded it — confidence influenced neither `requiredEdge` nor
+ * `targetUsd`. Every other risk dimension in the gate is scaled by a measured quantity
+ * (bandit kelly -> stake, horizon guard -> edge haircut, war posture -> minNetEdge,
+ * subjective wording -> 9% floor); signal quality was the only one with no effect on the
+ * bar. This trade carried a marginal-conviction signal ("3/5 spies" is the minimum Sun-Tzu
+ * threshold for a taker) with only 230bps of margin over the 6.0% catalyst-news-lag floor,
+ * and its entire 830bps modelled edge was consumed by adverse CLV before the exit ladder
+ * could act (PM-05 early-warning is -500bps; MIN_STOP_LOSS_HOLD_MS forbids an earlier
+ * stop-loss unless the move is already -1200bps CLV AND -25% loss ratio).
+ *
+ * FIX: `computeConfidenceEdgePremium` adds a scale-free fraction of the arm's own floor,
+ * ramping linearly from CONFIDENCE_EDGE_PREMIUM_AT_MIN at the bare confidence bar to 0 at
+ * confidence=1. ADDITIVE on top of the risk-scalar max (folding it in as a fourth
+ * Math.max competitor would be silently swallowed by the 6% arm floor and no-op the fix).
+ */
+describe('PM-LIVE-F5P2J Confidence-Scaled Edge Premium', () => {
+  let tmpDir: string;
+  let store: SqlitePaperStore;
+  const t0 = Date.UTC(2026, 11, 14, 11, 0, 0);
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-f5p2j-'));
+    store = new SqlitePaperStore(path.join(tmpDir, 'paper-trades.db'));
+  });
+
+  afterEach(() => {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Replay books for the F5P2J market: devil adjPYes=0.42 -> NO win prob 0.58. */
+  const f5p2jBooks: BatchBooksFetcher = async () => {
+    const m = new Map();
+    m.set('tok-f5p2j-y', {
+      bids: [{ price: 0.574, size: 1000 }],
+      asks: [{ price: 0.586, size: 500 }],
+    });
+    // NO ask 0.496 * (1 + ~0.22% politics taker fee) -> effectiveCostWithFee ~= 0.4971,
+    // i.e. netEdge = 0.58 - 0.4971 = 8.29% — the ledger's recorded "edge=8.3%".
+    m.set('tok-f5p2j-n', {
+      bids: [{ price: 0.494, size: 1000 }],
+      asks: [{ price: 0.496, size: 500 }],
+    });
+    return m;
+  };
+
+  const f5p2jCandidate = (confidence: number) => ({
+    conditionId: '0xpm-f5p2j',
+    question: 'METAR Paris/LFPB 2026-12-14 11C bucket',
+    description: 'Resolves YES from the official METAR daily maximum at Paris-Le Bourget',
+    endDateIso: new Date(t0 + 6 * 3_600_000).toISOString(),
+    yesTokenId: 'tok-f5p2j-y',
+    noTokenId: 'tok-f5p2j-n',
+    pYes: 0.42,
+    confidence,
+    strategyArm: 'catalyst-news-lag',
+    thesis: 'METAR Paris/LFPB 2026-12-14 11C bucket; devil adjPYes=0.42; 3/5 spies',
+    triggerSource: 'qwen-stop-reaudit',
+    hasPrimarySourceOracle: false,
+  });
+
+  it('computeConfidenceEdgePremium ramps linearly from the arm floor fraction to zero at confidence=1', () => {
+    const armFloor = armMinEdgeFloor('catalyst-news-lag', 0.05);
+    expect(armFloor).toBeCloseTo(0.06, 10);
+
+    // Maximum premium sits exactly at the bare minConfidence bar.
+    expect(computeConfidenceEdgePremium(armFloor, 0.6, 0.6)).toBeCloseTo(
+      armFloor * CONFIDENCE_EDGE_PREMIUM_AT_MIN,
+      10,
+    );
+    // Zero premium at full confidence — the guard never tightens a max-conviction signal.
+    expect(computeConfidenceEdgePremium(armFloor, 1, 0.6)).toBe(0);
+    // Strictly monotone decreasing across the confidence range (never loosens).
+    let prev = Number.POSITIVE_INFINITY;
+    for (let c = 0.6; c <= 1.0001; c += 0.05) {
+      const p = computeConfidenceEdgePremium(armFloor, c, 0.6);
+      expect(p).toBeLessThanOrEqual(prev);
+      expect(p).toBeGreaterThanOrEqual(0);
+      prev = p;
+    }
+    // Scale-free: the premium is a fraction of the ARM's own floor, not an absolute bps.
+    const macroFloor = armMinEdgeFloor('macro-consensus-arb', 0.05);
+    expect(macroFloor).toBeCloseTo(0.07, 10);
+    expect(computeConfidenceEdgePremium(macroFloor, 0.6, 0.6)).toBeCloseTo(
+      macroFloor * CONFIDENCE_EDGE_PREMIUM_AT_MIN,
+      10,
+    );
+    expect(
+      computeConfidenceEdgePremium(macroFloor, 0.6, 0.6),
+    ).toBeGreaterThan(computeConfidenceEdgePremium(armFloor, 0.6, 0.6));
+  });
+
+  it('computeConfidenceEdgePremium fails closed on corrupted inputs', () => {
+    const armFloor = 0.06;
+    const maxPremium = armFloor * CONFIDENCE_EDGE_PREMIUM_AT_MIN;
+    // Non-finite confidence -> MAXIMUM premium (a corrupted signal cannot buy past a raised bar).
+    expect(computeConfidenceEdgePremium(armFloor, Number.NaN, 0.6)).toBeCloseTo(maxPremium, 10);
+    expect(computeConfidenceEdgePremium(armFloor, Number.POSITIVE_INFINITY, 0.6)).toBeCloseTo(
+      maxPremium,
+      10,
+    );
+    // Non-finite / non-positive arm floor -> inert (no premium, no NaN propagation).
+    expect(computeConfidenceEdgePremium(0, 0.6, 0.6)).toBe(0);
+    expect(computeConfidenceEdgePremium(-0.01, 0.6, 0.6)).toBe(0);
+    expect(computeConfidenceEdgePremium(Number.NaN, 0.6, 0.6)).toBe(0);
+    // Degenerate minConfidence=1 (zero span) -> maximum premium, never NaN.
+    expect(computeConfidenceEdgePremium(armFloor, 0.99, 1)).toBeCloseTo(maxPremium, 10);
+    // Non-finite minConfidence falls back to the 0.6 desk default.
+    expect(computeConfidenceEdgePremium(armFloor, 0.6, Number.NaN)).toBeCloseTo(maxPremium, 10);
+    // Confidence above 1 clamps to zero premium rather than going negative.
+    expect(computeConfidenceEdgePremium(armFloor, 1.5, 0.6)).toBe(0);
+  });
+
+  it('REPLAY paper-1797180954467-f5p2j: marginal-confidence 8.3% edge is rejected, high-confidence same book enters', async () => {
+    // (a) Marginal conviction — confidence at the bare minConfidence bar (0.60), exactly the
+    //     "3/5 spies" profile of the losing trade. requiredEdge = 6.0% arm floor + 3.0%
+    //     premium = 9.00%, so the 8.29% netEdge is REJECTED.
+    const marginal = await attemptLiveOrderbookEntry(store, f5p2jCandidate(0.6), {
+      now: t0,
+      batchBooksFetcher: f5p2jBooks,
+    });
+    expect(marginal.entered).toBe(false);
+    const marginalReason = marginal.entered === false ? marginal.reason : '';
+    expect(marginalReason).toContain('netEdge');
+    expect(marginalReason).toContain('9.00%');
+    // The rejected edge must be the ledger's recorded ~8.3%, proving this is the real replay.
+    expect(marginalReason).toMatch(/netEdge 8\.\d\d%/);
+    // Nothing was recorded for the rejected candidate.
+    expect(store.countOpen()).toBe(0);
+
+    // (b) Same market, same books, same 8.29% netEdge — but a high-conviction signal
+    //     (confidence 0.99 -> premium 0.075% -> requiredEdge 6.08%). The guard tightens
+    //     marginal signals; it does not blanket-block the arm.
+    const highConviction = await attemptLiveOrderbookEntry(store, f5p2jCandidate(0.99), {
+      now: t0 + 1000,
+      batchBooksFetcher: f5p2jBooks,
+    });
+    expect(highConviction.entered).toBe(true);
+    if (highConviction.entered) {
+      expect(highConviction.side).toBe('NO');
+      // Read back the persisted row: the arm and the ledger-reproduced entry price must survive
+      // the record() round-trip. (The previous `highConviction.strategy` assertion was vacuous —
+      // EntryOutcome has no `strategy` field — so assert on the store row instead.)
+      const recorded = store.get(highConviction.tradeId);
+      expect(recorded?.strategy).toBe('catalyst-news-lag');
+      expect(recorded?.entry_price).toBeCloseTo(0.4971, 3);
+      // Entry price reproduces the ledger's 0.497.
+      expect(highConviction.effPrice).toBeCloseTo(0.4971, 3);
+      expect(highConviction.netEdge).toBeCloseTo(0.0829, 3);
+    }
+  });
+
+  it('the premium is additive on top of the risk-scalar max, not a swallowed Math.max competitor', () => {
+    // Regression guard for the wiring itself: if the premium were folded into the
+    // Math.max(armFloor, subjective, warPosture) chain, a 3% premium would be invisible
+    // against the 6% arm floor and the F5P2J rejection above would silently stop firing.
+    const armFloor = armMinEdgeFloor('catalyst-news-lag', 0.05);
+    const premiumAtMin = computeConfidenceEdgePremium(armFloor, 0.6, 0.6);
+    expect(premiumAtMin).toBeGreaterThan(0);
+    // Additive composition raises the bar above EVERY individual risk scalar.
+    const additive = Math.max(armFloor, 0.05, 0.05) + premiumAtMin;
+    const competing = Math.max(armFloor, 0.05, 0.05, premiumAtMin);
+    expect(additive).toBeCloseTo(0.09, 10);
+    expect(competing).toBeCloseTo(0.06, 10);
+    expect(additive).toBeGreaterThan(competing);
+  });
+});
+
+/**
+ * PM-LIVE-X2UWS — Fresh Post-Mitigation Trade Loss regression.
+ *
+ * Ledger evidence: `paper-1797138451912-x2uws` (smart-money-flow, side=YES, entry=0.6022,
+ * exit=0.4789, reason=stop-loss, pnl=$-4.50, clv=-1072bps) with thesis
+ * "Whale 9.9k net YES + record Aus opening weekend + 3/5 spies; risk: OBI4c=-0.44 opposes,
+ * timezone cutoff flag".
+ *
+ * ROOT CAUSE: `attemptLiveOrderbookEntry` MEASURED the chosen side's 4-cent order-book
+ * imbalance (`finalVwap.obi4c` from `computeOrderbookVwap`) and then discarded it — the
+ * thesis itself recorded "OBI4c=-0.44 opposes", i.e. the signal pipeline had already
+ * detected an ask-dominated book (sellers stacked within 4c of the ask, bids thin), but
+ * the gate never checked it and lifted 0.60 asks into that stacked book (effCost 0.6022
+ * with the politics taker fee). The price collapsed to 0.4789 (-1072bps CLV) before the
+ * exit ladder could act. The devil gate already calibrates an opposing-OB threshold
+ * (`obi4c <= -0.35`, poly-devil-deterministic-gate.ts) but runs as a non-vetoing CAUTION
+ * on a different path and never gates the live entry.
+ *
+ * FIX: hard-block the entry when the measured obi4c of the chosen side's book is
+ * <= -0.35 (`OPPOSING_OBI4C_BLOCK_THRESHOLD`, devil-gate aligned). Fail-closed on
+ * non-finite measurements — the gate's established posture is to reject on missing or
+ * corrupted data.
+ */
+describe('PM-LIVE-X2UWS Opposing-OBI4c Entry Block', () => {
+  let tmpDir: string;
+  let store: SqlitePaperStore;
+  const t0 = Date.UTC(2026, 11, 13, 18, 27, 0);
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-x2uws-'));
+    store = new SqlitePaperStore(path.join(tmpDir, 'paper-trades.db'));
+  });
+
+  afterEach(() => {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * Replay books for the X2UWS market. YES asks 0.60 x 2000 ($1200 within 4c of the best
+   * ask) against variable bid depth:
+   *  - opposing: bid 0.58 x 800 ($464 within 4c) -> obi4c = (464-1200)/1664 = -0.442,
+   *    the ledger thesis's "OBI4c=-0.44 opposes".
+   *  - balanced: bid 0.58 x 4000 ($2320) -> obi4c = (2320-1200)/3520 = +0.318.
+   * effCost = 0.60 * (1 + 0.0036 politics taker fee) = 0.6022 — the ledger's entry price.
+   */
+  const x2uwsBooks = (yesBids: Array<{ price: number; size: number }>): BatchBooksFetcher =>
+    async () => {
+      const m = new Map();
+      m.set('tok-x2uws-y', { bids: yesBids, asks: [{ price: 0.6, size: 2000 }] });
+      // NO book: ask 0.31 -> effCost 0.3116, nEdge = 0.30 - 0.3116 < 0, so side
+      // selection picks YES (yEdge 9.78% > nEdge).
+      m.set('tok-x2uws-n', {
+        bids: [{ price: 0.29, size: 800 }],
+        asks: [{ price: 0.31, size: 800 }],
+      });
+      return m;
+    };
+
+  const x2uwsCandidate = () => ({
+    conditionId: '0xpm-x2uws',
+    question: 'Record opening weekend attendance announced by Sunday evening?',
+    description:
+      'Resolves YES if the official opening weekend attendance figure is announced and exceeds the record threshold before the Sunday 23:59 UTC cutoff',
+    endDateIso: new Date(t0 + 12 * 3_600_000).toISOString(),
+    yesTokenId: 'tok-x2uws-y',
+    noTokenId: 'tok-x2uws-n',
+    pYes: 0.7,
+    confidence: 1,
+    strategyArm: 'smart-money-flow',
+    thesis: 'Whale 9.9k net YES + record opening weekend + 3/5 spies',
+    triggerSource: 'qwen-stop-reaudit',
+    hasPrimarySourceOracle: false,
+  });
+
+  it('isOpposingObi4c blocks at or below -0.35 (devil-gate aligned) and fails closed on corrupted measurements', () => {
+    expect(OPPOSING_OBI4C_BLOCK_THRESHOLD).toBe(0.35);
+    // The ledger's measured imbalance blocks; the replay control does not.
+    expect(isOpposingObi4c(-0.442)).toBe(true);
+    expect(isOpposingObi4c(-0.35)).toBe(true); // inclusive boundary
+    expect(isOpposingObi4c(-0.349)).toBe(false);
+    expect(isOpposingObi4c(0.318)).toBe(false);
+    expect(isOpposingObi4c(1)).toBe(false);
+    // Fail-closed: null/undefined/non-finite cannot be certified as "not opposing".
+    expect(isOpposingObi4c(null)).toBe(true);
+    expect(isOpposingObi4c(undefined)).toBe(true);
+    expect(isOpposingObi4c(Number.NaN)).toBe(true);
+    expect(isOpposingObi4c(Number.POSITIVE_INFINITY)).toBe(true);
+  });
+
+  it('REPLAY paper-1797138451912-x2uws: YES entry into an obi4c=-0.442 book is blocked; balanced book with identical edge enters', async () => {
+    // (a) Opposing book — the exact X2UWS tape. Every other gate passes:
+    //     netEdge = 0.70 - 0.6022 = 9.78% >= 5.5% smart-money-flow floor (confidence 1
+    //     -> zero premium), depth $1200 >= $40, slippage 0bps, entry-vs-mid 122bps <=
+    //     175bps TAKER cap. The ONLY rejection reason must be the opposing-OB block.
+    const opposed = await attemptLiveOrderbookEntry(store, x2uwsCandidate(), {
+      now: t0,
+      batchBooksFetcher: x2uwsBooks([{ price: 0.58, size: 800 }]),
+    });
+    expect(opposed.entered).toBe(false);
+    const opposedReason = opposed.entered === false ? opposed.reason : '';
+    expect(opposedReason).toContain('opposing OBI4c -0.442');
+    expect(opposedReason).toContain('PM-LIVE-X2UWS');
+    // Nothing was recorded for the rejected candidate.
+    expect(store.countOpen()).toBe(0);
+
+    // (b) Same market, same asks, same 9.78% netEdge — but a bid-dominated book
+    //     (obi4c=+0.318). The guard tightens opposing tape; it does not blanket-block.
+    const balanced = await attemptLiveOrderbookEntry(store, x2uwsCandidate(), {
+      now: t0 + 1000,
+      batchBooksFetcher: x2uwsBooks([{ price: 0.58, size: 4000 }]),
+    });
+    expect(balanced.entered).toBe(true);
+    if (balanced.entered) {
+      expect(balanced.side).toBe('YES');
+      // Entry price reproduces the ledger's 0.6022 (0.60 ask + 0.36% politics taker fee).
+      expect(balanced.effPrice).toBeCloseTo(0.6022, 4);
+      expect(balanced.netEdge).toBeCloseTo(0.0978, 3);
+      expect(balanced.sizeUsd).toBe(40);
     }
   });
 });

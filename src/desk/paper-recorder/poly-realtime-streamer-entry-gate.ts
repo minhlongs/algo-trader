@@ -24,10 +24,16 @@ import { resolveShortHorizonBarrierGuard, round4 } from './poly-realtime-streame
 import {
   extractBarrierSignature,
   hasDuplicateBarrierStrike,
+  isOpposingObi4c,
   MAX_PLAUSIBLE_RAW_EDGE,
+  OPPOSING_OBI4C_BLOCK_THRESHOLD,
   validateThesisSideConsistency,
 } from './poly-realtime-streamer-risk-guards';
-import { armMinEdgeFloor, computeActiveSizingUsd } from './poly-realtime-streamer-sizing';
+import {
+  armMinEdgeFloor,
+  computeActiveSizingUsd,
+  computeConfidenceEdgePremium,
+} from './poly-realtime-streamer-sizing';
 import { computeWarPosture } from './poly-binh-phap-engine';
 import type { WarPostureState } from './poly-binh-phap-types';
 import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
@@ -182,11 +188,19 @@ export async function attemptLiveOrderbookEntry(
 
   const uma = scanUmaResolutionTraps(candidate.question, candidate.description, candidate.endDateIso, now);
   const hasSubjective = uma.flags.some((f) => f.code === 'SUBJECTIVE_WORDING');
-  const requiredEdge = Math.max(
-    armMinEdgeFloor(armName, baseMinEdge),
-    hasSubjective ? 0.09 : baseMinEdge,
-    warPosture ? warPosture.minNetEdge : baseMinEdge,
-  );
+  const armEdgeFloor = armMinEdgeFloor(armName, baseMinEdge);
+  // PM-LIVE-F5P2J: confidence-scaled edge premium, ADDITIVE on top of the risk-scalar max.
+  // It must NOT be folded into the Math.max below: the arm floor (6.0% for catalyst-news-lag)
+  // already exceeds any sane absolute premium, so a fourth competitor would be silently
+  // swallowed and the guard would be a no-op. Additive keeps the tightening monotone for
+  // every arm and every confidence >= minConfidence.
+  const confidencePremium = computeConfidenceEdgePremium(armEdgeFloor, candidate.confidence, minConf);
+  const requiredEdge =
+    Math.max(
+      armEdgeFloor,
+      hasSubjective ? 0.09 : baseMinEdge,
+      warPosture ? warPosture.minNetEdge : baseMinEdge,
+    ) + confidencePremium;
   const effectiveMaxTradeUsd = Math.min(
     maxTradeUsd,
     warPosture ? warPosture.maxStakeUsd : maxTradeUsd,
@@ -250,6 +264,22 @@ export async function attemptLiveOrderbookEntry(
   }
   if (finalVwap.effectiveCostWithFee <= 0.01 || finalVwap.effectiveCostWithFee >= 0.96) {
     return { entered: false, reason: `effPrice ${finalVwap.effectiveCostWithFee} out of range` };
+  }
+  // PM-LIVE-X2UWS: hard-block entries into a strongly opposing 4c order book. The gate
+  // already MEASURES finalVwap.obi4c (ask depth within 4c of the best ask vs bid depth
+  // within 4c of the best bid) but previously discarded it — `paper-1797138451912-x2uws`
+  // lifted 0.60 asks into an obi4c=-0.442 stacked book (its own thesis recorded "OBI4c=-0.44
+  // opposes") and stopped at -1072bps CLV. Threshold aligned with the devil gate's
+  // calibrated opposing-OB level (-0.35); fail-closed on non-finite measurements.
+  // POSTURE (code-review MEDIUM-1, confirmed intentional): mode-AGNOSTIC — applies to shadow
+  // entries too, consistent with the netEdge/depth/slippage/longshot/thesis guard family.
+  // Shadow must measure how an arm performs UNDER the current gate (same tape-quality filter
+  // bandit promotion consumes), not under a hypothetical looser gate.
+  if (isOpposingObi4c(finalVwap.obi4c)) {
+    return {
+      entered: false,
+      reason: `opposing OBI4c ${finalVwap.obi4c} <= -${OPPOSING_OBI4C_BLOCK_THRESHOLD} (ask-dominated book against ${side} entry; PM-LIVE-X2UWS opposing-tape block)`,
+    };
   }
   // Gen-5 deterministic directive: barrier-vol-quant YES entries require entryPrice >= 0.30
   if (armName === 'barrier-vol-quant' && side === 'YES' && finalVwap.effectiveCostWithFee < 0.3) {

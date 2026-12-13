@@ -79,6 +79,41 @@ export function hasDuplicateBarrierStrike(
 export const MAX_PLAUSIBLE_RAW_EDGE = 0.35;
 
 /**
+ * PM-LIVE-X2UWS guard: 4-cent order-book imbalance (obi4c) at or below which the live tape
+ * is considered STRONGLY OPPOSED to the entry side. Aligned with the devil gate's
+ * calibrated opposing-OB threshold (`obi4c <= -0.35`, poly-devil-deterministic-gate.ts)
+ * so the hard entry gate and the advisory gate agree on what "opposing book" means.
+ */
+export const OPPOSING_OBI4C_BLOCK_THRESHOLD = 0.35;
+
+/**
+ * PM-LIVE-X2UWS: true when the measured obi4c of the chosen side's book indicates strong
+ * opposing pressure — ask depth within 4c of the best ask dominates bid depth within 4c of
+ * the best bid (obi4c = (bidDepth4c - askDepth4c) / (bidDepth4c + askDepth4c), see
+ * `computeOrderbookVwap` in poly-desk-inspector.ts).
+ *
+ * ROOT CAUSE of `paper-1797138451912-x2uws` (smart-money-flow, YES @ 0.6022, stop-loss,
+ * pnl -$4.50, clv -1072bps): the entry gate MEASURED `finalVwap.obi4c` and then discarded
+ * it — the recorded thesis itself said "risk: OBI4c=-0.44 opposes", i.e. the signal
+ * pipeline had already detected an ask-dominated book (sellers stacked within 4c of the
+ * ask, bids thin), yet the gate lifted 0.60 asks into that stacked book anyway and the
+ * price collapsed to 0.4789 before the exit ladder could act. The devil gate calibrates
+ * the same -0.35 threshold but runs as a non-vetoing CAUTION on a different path and
+ * never gates the live entry.
+ *
+ * FAIL-CLOSED: a null/undefined/non-finite measurement blocks the entry. This mirrors the
+ * gate's established posture of rejecting on missing or corrupted data (prelim ask
+ * missing, unreachable books, insufficient depth all reject) — an uncertifiable imbalance
+ * cannot be certified as "not opposing". Unreachable from the live path today
+ * (`computeOrderbookVwap` always returns a finite obi4c when asks exist, and a corrupted
+ * book fails the sufficientDepth check first), so this branch is defense-in-depth only.
+ */
+export function isOpposingObi4c(obi4c: number | null | undefined): boolean {
+  if (obi4c === null || obi4c === undefined || !Number.isFinite(obi4c)) return true;
+  return obi4c <= -OPPOSING_OBI4C_BLOCK_THRESHOLD;
+}
+
+/**
  * Detect thesis/side probability inversions. Returns a rejection reason when the thesis
  * text explicitly claims edge on the NO/hold side but the caller has passed a high pYes
  * against a low-priced YES market (the exact `44hzt` BoE inversion pattern).
