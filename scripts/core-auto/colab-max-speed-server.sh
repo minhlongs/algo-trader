@@ -4,7 +4,7 @@
 # Key speedups over default llama-server:
 #   1. MTP Speculative Decoding (--spec-type draft-mtp --spec-draft-n-max 3) -> +1.8x-2.6x decode tok/s
 #   2. FlashAttention + quantized KV Cache (--flash-attn on --kv-unified) -> +35% prefill, -45% VRAM
-#   3. Large CUDA batch/ubatch + prefix cache reuse (--cache-reuse 256 --reasoning-preserve)
+#   3. Balanced 2048/512 batch/ubatch + hybrid DeltaNet checkpoints (--ctx-checkpoints --reasoning-preserve)
 #   4. Bounded thinking budget (--reasoning-budget) to preserve deep reasoning while cutting infinite <think> loops
 #   5. Auto-detects VRAM via nvidia-smi (G4/H100: 100% VRAM q8_0/q8_0; L4: q4_0/q4_0 + CPU token_embd)
 #   6. Optional Cloudflare Tunnel with --protocol http2 for jitter-free SSE token streaming
@@ -75,31 +75,35 @@ GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | awk 
 GPU_NAME="${GPU_NAME:-Unknown GPU}"
 
 if (( VRAM_MB >= 92160 )); then
-  # G4 96GB (97887 MiB): 100% VRAM-resident 8-slot unified KV (1.04M ctx = 8x131k, q8_0/q8_0),
-  # --no-cache-idle-slots avoids GPU->RAM thrash; 48 GiB RAM overflow handles >8 burst sessions.
+  # G4 96GB (97887 MiB): 100% VRAM-resident 8-slot unified KV (1.04M shared pool, q8_0/q8_0).
+  # PER_SLOT_CTX=393216 costs 0 extra VRAM inside the unified pool and avoids 400s on long sessions so clients
+  # receive real usage and self-compact cleanly. CACHE_RAM=0 removes synchronous 1.57 GiB RAM eviction stalls.
+  # 2048/512 batch/ubatch prevents 500ms prefill HoL decode starvation on concurrent tabs.
   CTX_SIZE="${CTX_SIZE:-1048576}"
-  PER_SLOT_CTX="${PER_SLOT_CTX:-131072}"
+  PER_SLOT_CTX="${PER_SLOT_CTX:-393216}"
   PARALLEL="${PARALLEL:-8}"
   KV_TYPE_K="${KV_TYPE_K:-q8_0}"
   KV_TYPE_V="${KV_TYPE_V:-q8_0}"
-  BATCH_SIZE="${BATCH_SIZE:-4096}"
-  UBATCH_SIZE="${UBATCH_SIZE:-1024}"
+  BATCH_SIZE="${BATCH_SIZE:-2048}"
+  UBATCH_SIZE="${UBATCH_SIZE:-512}"
   CPU_EMBD="${CPU_EMBD:-0}"
-  CACHE_RAM="${CACHE_RAM:-49152}"
+  CACHE_RAM="${CACHE_RAM:-0}"
   CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-0}"
+  CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-16}"
   DEFAULT_RBUDGET=2048
 elif (( VRAM_MB >= 66560 )); then
-  # H100 80GB (81559 MiB): 100% VRAM-resident 5-slot unified KV (655k ctx = 5x131k, q8_0/q8_0), no idle thrash.
+  # H100 80GB (81559 MiB): 100% VRAM-resident 5-slot unified KV (655k shared pool, q8_0/q8_0), 0 RAM thrash.
   CTX_SIZE="${CTX_SIZE:-655360}"
-  PER_SLOT_CTX="${PER_SLOT_CTX:-131072}"
+  PER_SLOT_CTX="${PER_SLOT_CTX:-262144}"
   PARALLEL="${PARALLEL:-5}"
   KV_TYPE_K="${KV_TYPE_K:-q8_0}"
   KV_TYPE_V="${KV_TYPE_V:-q8_0}"
-  BATCH_SIZE="${BATCH_SIZE:-4096}"
-  UBATCH_SIZE="${UBATCH_SIZE:-1024}"
+  BATCH_SIZE="${BATCH_SIZE:-2048}"
+  UBATCH_SIZE="${UBATCH_SIZE:-512}"
   CPU_EMBD="${CPU_EMBD:-0}"
-  CACHE_RAM="${CACHE_RAM:-32768}"
+  CACHE_RAM="${CACHE_RAM:-0}"
   CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-0}"
+  CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-16}"
   DEFAULT_RBUDGET=2048
 elif (( VRAM_MB >= 35840 )); then
   # A100 40GB: Engram token embd in CPU RAM + 3 concurrent slots
@@ -113,6 +117,7 @@ elif (( VRAM_MB >= 35840 )); then
   CPU_EMBD="${CPU_EMBD:-1}"
   CACHE_RAM="${CACHE_RAM:-16384}"
   CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-1}"
+  CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-12}"
   DEFAULT_RBUDGET=1536
 else
   # L4 24GB: q4_0/q4_0 KV + CPU token_embd fits 3 warm slots inside 131k unified pool with CUDA headroom.
@@ -126,6 +131,7 @@ else
   CPU_EMBD="${CPU_EMBD:-1}"
   CACHE_RAM="${CACHE_RAM:-8192}"
   CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-1}"
+  CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-12}"
   DEFAULT_RBUDGET=1536
 fi
 
@@ -151,6 +157,24 @@ if [[ "${CACHE_IDLE_SLOTS}" != "0" && "${CACHE_IDLE_SLOTS}" != "1" ]]; then
   echo "[colab-max-speed] ERROR: invalid CACHE_IDLE_SLOTS='${CACHE_IDLE_SLOTS}' (expected 0 or 1)" >&2
   exit 2
 fi
+if ! [[ "${CTX_SIZE}" =~ ^[0-9]+$ ]] || (( 10#${CTX_SIZE} <= 0 )); then
+  echo "[colab-max-speed] ERROR: invalid CTX_SIZE='${CTX_SIZE}' (expected integer > 0)" >&2
+  exit 2
+fi
+CTX_SIZE="$(( 10#${CTX_SIZE} ))"
+if ! [[ "${PER_SLOT_CTX}" =~ ^[0-9]+$ ]] || (( 10#${PER_SLOT_CTX} <= 0 )); then
+  echo "[colab-max-speed] ERROR: invalid PER_SLOT_CTX='${PER_SLOT_CTX}' (expected integer > 0)" >&2
+  exit 2
+fi
+PER_SLOT_CTX="$(( 10#${PER_SLOT_CTX} ))"
+if (( PER_SLOT_CTX > CTX_SIZE )); then
+  PER_SLOT_CTX="${CTX_SIZE}"
+fi
+if ! [[ "${CTX_CHECKPOINTS}" =~ ^[0-9]+$ ]]; then
+  echo "[colab-max-speed] ERROR: invalid CTX_CHECKPOINTS='${CTX_CHECKPOINTS}' (expected integer >= 0)" >&2
+  exit 2
+fi
+CTX_CHECKPOINTS="$(( 10#${CTX_CHECKPOINTS} ))"
 # Clamp CACHE_RAM against host /proc/meminfo so small-RAM hosts never OOM
 if [[ -r /proc/meminfo ]]; then
   HOST_RAM_MB="$(awk '/^MemTotal:/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
@@ -178,7 +202,7 @@ has_flag() {
   grep -Eq "(^|[[:space:]])$1([[:space:],=]|$)" <<< "${HELP_OUT}"
 }
 
-echo "[colab-max-speed] GPU=${GPU_NAME} (${VRAM_MB} MB VRAM) | ctx=${CTX_SIZE} | parallel=${PARALLEL} | kv=${KV_TYPE_K}/${KV_TYPE_V} | batch=${BATCH_SIZE}/${UBATCH_SIZE} | cpu_embd=${CPU_EMBD} | rbudget=${REASONING_BUDGET}"
+echo "[colab-max-speed] GPU=${GPU_NAME} (${VRAM_MB} MB VRAM) | ctx=${CTX_SIZE} per_slot=${PER_SLOT_CTX} cram=${CACHE_RAM} ctx_cp=${CTX_CHECKPOINTS} | parallel=${PARALLEL} | kv=${KV_TYPE_K}/${KV_TYPE_V} | batch=${BATCH_SIZE}/${UBATCH_SIZE} | cpu_embd=${CPU_EMBD} | rbudget=${REASONING_BUDGET}"
 
 ARGS=(
   --model "${MODEL_PATH}"
@@ -190,7 +214,6 @@ ARGS=(
   --kv-unified
   --cont-batching
   --slot-prompt-similarity 0.5
-  --cache-reuse 256
   -ngl 99
   --flash-attn on
   --cache-type-k "${KV_TYPE_K}"
@@ -234,6 +257,8 @@ if has_flag "--spec-type"; then
   has_flag "--cache-type-k-draft" && ARGS+=(--cache-type-k-draft "${KV_TYPE_K}")
   has_flag "--cache-type-v-draft" && ARGS+=(--cache-type-v-draft "${KV_TYPE_V}")
 fi
+has_flag "--ctx-checkpoints" && ARGS+=(--ctx-checkpoints "${CTX_CHECKPOINTS}")
+has_flag "--checkpoint-min-step" && ARGS+=(--checkpoint-min-step 4096)
 has_flag "--reasoning-preserve" && ARGS+=(--reasoning-preserve)
 has_flag "--reasoning-budget" && ARGS+=(--reasoning-budget "${REASONING_BUDGET}")
 
