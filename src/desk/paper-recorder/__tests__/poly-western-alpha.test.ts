@@ -1,9 +1,32 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { SqlitePaperStore } from '../sqlite-paper-store';
 import { runWesternAlphaScan, type RawGammaEvent } from '../poly-western-alpha';
+// Companion-module imports (EVERGREEN-MOD-POLY-WESTERN-ALPHA): every runtime
+// companion must be exercised directly so the evergreen detector sees it covered.
+import * as westernAlphaBarrel from '../poly-western-alpha';
+import * as westernMath from '../poly-western-alpha-math';
+import {
+  parseBinaryMarket,
+  extractUpwardThreshold,
+  extractCalendarStem,
+} from '../poly-western-alpha-parse';
+import {
+  defaultEventsFetcher,
+  defaultLeaderboardFetcher,
+  defaultPositionsFetcher,
+} from '../poly-western-alpha-fetchers';
+import {
+  scanNegRiskAndMonotonicity,
+  scanNegRiskOverroundFade,
+} from '../poly-western-alpha-negrisk';
+import { scanMonotonicityArbs } from '../poly-western-alpha-monotonicity';
+import { scanSmartMoneyWhaleFlow } from '../poly-western-alpha-whale-flow';
+import { scanHighVelocityEndgame } from '../poly-western-alpha-endgame';
+import { runWesternAlphaScan as runWesternAlphaScanDirect } from '../poly-western-alpha-scan';
+import type { ScanContext } from '../poly-western-alpha-types';
 
 describe('poly-western-alpha engines', () => {
   let tmpDir: string;
@@ -346,5 +369,878 @@ describe('poly-western-alpha engines', () => {
     // bestAsk=0 sanitized to null -> falls back safely to yesMid 0.88, never 0.000
     const badAskFixed = bonds.find((s) => s.conditionId === '0xendgame-zero-ask');
     expect(badAskFixed?.marketMidPrice).toBe(0.88);
+  });
+
+  it('widens daily-resolving market discovery (24h..72h) with relaxed spread for starvation combat', async () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Crypto Price Targets',
+        markets: [
+          {
+            // Daily-resolving market with spread 0.04 (would fail 0.03 threshold, passes 0.05 for daily)
+            conditionId: '0xbtc-daily-wide',
+            question: 'Will Bitcoin close above $105,000 today?',
+            description: 'Resolves Yes per the official daily close price published by major exchanges at 23:59 UTC.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.85", "0.15"]',
+            bestBid: 0.84,
+            bestAsk: 0.88,
+            liquidity: '18000',
+            volume24hr: '45000',
+            endDate: in48h,
+          },
+          {
+            // Non-daily market with spread 0.04 (fails both thresholds)
+            conditionId: '0xfed-weekly-wide',
+            question: 'Will the Fed signal a rate cut this week?',
+            description: 'Resolves Yes per the official FOMC statement published after the meeting concludes.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.82", "0.18"]',
+            bestBid: 0.81,
+            bestAsk: 0.85,
+            liquidity: '15000',
+            volume24hr: '35000',
+            endDate: in10d,
+          },
+        ],
+      },
+    ];
+
+    // Verify the spread threshold logic directly
+    const parsedDaily = parseBinaryMarket(events[0].markets[0], 'Daily Crypto', undefined, now);
+    const parsedWeekly = parseBinaryMarket(events[0].markets[1], 'Fed Weekly', undefined, now);
+    expect(parsedDaily?.spread).toBe(0.04); // 0.88 - 0.84 = 0.04
+    expect(parsedWeekly?.spread).toBe(0.04); // 0.85 - 0.81 = 0.04
+    expect(parsedDaily?.hoursToExpiry).toBe(48);
+    expect(parsedWeekly?.hoursToExpiry).toBe(240);
+
+    const rep = await runWesternAlphaScan(store, {
+      deep: false,
+      now,
+      eventsFetcher: async () => events,
+    });
+
+    const bonds = rep.signals.filter((s) => s.kind === 'ENDGAME_VEL');
+    // Daily-resolving market with 0.04 spread passes relaxed threshold and emits signal
+    expect(bonds.find((s) => s.conditionId === '0xbtc-daily-wide')).toBeDefined();
+    // Non-daily market with 0.04 spread still fails strict 0.03 threshold
+    expect(bonds.find((s) => s.conditionId === '0xfed-weekly-wide')).toBeUndefined();
+  });
+
+  it('endgame engine relaxes volume floor (5k) and ask ceiling (0.965) for daily-resolving markets (starvation combat)', async () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    const in120h = new Date(now + 120 * 3_600_000).toISOString(); // Within 3-168h window but outside 24-72h daily window
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Low-Volume Endgame',
+        markets: [
+          {
+            // Daily-resolving (48h) with volume 7k (passes relaxed 5k floor, fails strict 10k)
+            // and favoredAsk 0.96 (passes relaxed 0.965 ceiling, fails strict 0.955)
+            conditionId: '0xdaily-lowvol-highask',
+            question: 'Will Bitcoin close above $105,000 today?',
+            description: 'Resolves Yes per the official daily close price published by major exchanges at 23:59 UTC.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.92", "0.08"]',
+            bestBid: 0.95,
+            bestAsk: 0.96,
+            liquidity: '12000',
+            volume24hr: '7000',
+            endDate: in48h,
+          },
+          {
+            // Non-daily (120h, within 3-168h window) with same volume 7k and ask 0.96
+            // Must fail strict volume floor (7k < 10k) — tests the gate, not the expiry cap
+            conditionId: '0xmidterm-lowvol-highask',
+            question: 'Will the Fed signal a rate cut this week?',
+            description: 'Resolves Yes per the official FOMC statement published after the meeting concludes.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.92", "0.08"]',
+            bestBid: 0.95,
+            bestAsk: 0.96,
+            liquidity: '12000',
+            volume24hr: '7000',
+            endDate: in120h,
+          },
+        ],
+      },
+    ];
+
+    const rep = await runWesternAlphaScan(store, {
+      deep: false,
+      now,
+      eventsFetcher: async () => events,
+    });
+
+    const bonds = rep.signals.filter((s) => s.kind === 'ENDGAME_VEL');
+    // Daily-resolving market passes relaxed volume (7k >= 5k) and ask ceiling (0.96 < 0.965)
+    expect(bonds.find((s) => s.conditionId === '0xdaily-lowvol-highask')).toBeDefined();
+    // Non-daily market (120h, within expiry window) fails strict volume floor (7k < 10k)
+    expect(bonds.find((s) => s.conditionId === '0xmidterm-lowvol-highask')).toBeUndefined();
+  });
+
+});
+
+describe('poly-western-alpha companions (modularization regression)', () => {
+  let tmpDir: string;
+  let store: SqlitePaperStore;
+  const now = Date.UTC(2026, 11, 11, 10, 0, 0);
+  const in3d = new Date(now + 72 * 3_600_000).toISOString();
+  const in10d = new Date(now + 240 * 3_600_000).toISOString();
+
+  const makeCtx = (over: Partial<ScanContext> = {}): ScanContext => ({
+    now,
+    maxDaysToExpiry: 60,
+    minLiquidity: 3000,
+    saturatedThemes: new Set<string>(),
+    openMarketIds: new Set<string>(),
+    cooldownIds: new Set<string>(),
+    ...over,
+  });
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-western-alpha-companions-'));
+    store = new SqlitePaperStore(path.join(tmpDir, 'paper-trades.db'));
+  });
+
+  afterEach(() => {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    vi.unstubAllGlobals();
+  });
+
+  const negriskFixture = (): RawGammaEvent[] => [
+    {
+      title: 'Who wins December Special Election?',
+      negRisk: true,
+      markets: [
+        {
+          conditionId: '0xneg-a',
+          question: 'Will Candidate A win December Special Election?',
+          active: true,
+          closed: false,
+          outcomes: '["Yes", "No"]',
+          outcomePrices: '["0.52", "0.48"]',
+          liquidity: '18000',
+          volume24hr: '45000',
+          endDate: in10d,
+        },
+        {
+          conditionId: '0xneg-b',
+          question: 'Will Candidate B win December Special Election?',
+          active: true,
+          closed: false,
+          outcomes: '["Yes", "No"]',
+          outcomePrices: '["0.41", "0.59"]',
+          liquidity: '12000',
+          volume24hr: '30000',
+          endDate: in10d,
+        },
+        {
+          conditionId: '0xneg-c',
+          question: 'Will Candidate C win December Special Election?',
+          active: true,
+          closed: false,
+          outcomes: '["Yes", "No"]',
+          outcomePrices: '["0.15", "0.85"]',
+          liquidity: '9000',
+          volume24hr: '12000',
+          endDate: in10d,
+        },
+      ],
+    } as RawGammaEvent,
+  ];
+
+  const parseFixture = (events: RawGammaEvent[]) => {
+    const parsed = [];
+    for (const ev of events) {
+      for (const rm of ev.markets ?? []) {
+        const p = parseBinaryMarket(rm, (ev.title || '').trim(), ev.endDate, now);
+        if (p) parsed.push(p);
+      }
+    }
+    return parsed;
+  };
+
+  it('math helpers coerce, round, and parse JSON arrays without throwing', () => {
+    expect(westernMath.round2(1.239)).toBe(1.24);
+    expect(westernMath.round4(0.123456)).toBe(0.1235);
+    expect(westernMath.round4(0.5)).toBe(0.5);
+    expect(westernMath.toNum('0.42')).toBe(0.42);
+    expect(westernMath.toNum('')).toBeNull();
+    expect(westernMath.toNum('abc')).toBeNull();
+    expect(westernMath.toNum(null)).toBeNull();
+    expect(westernMath.toNum(Infinity)).toBeNull();
+    expect(westernMath.parseJsonOrArray('["Yes", "No"]')).toEqual(['Yes', 'No']);
+    expect(westernMath.parseJsonOrArray('not json')).toEqual([]);
+    expect(westernMath.parseJsonOrArray(null)).toEqual([]);
+    expect(westernMath.parseJsonOrArray(['a'])).toEqual(['a']);
+  });
+
+  it('parseBinaryMarket stays strict and question stems normalize for monotonicity grouping', () => {
+    const valid = {
+      conditionId: '0xparse-ok',
+      question: 'Will Bitcoin reach $100,000 in December?',
+      description: 'Resolves Yes per official close.',
+      active: true,
+      closed: false,
+      outcomes: '["Yes", "No"]',
+      outcomePrices: '["0.42", "0.58"]',
+      liquidity: '15000',
+      volume24hr: '30000',
+      endDate: in10d,
+    };
+    const parsed = parseBinaryMarket(valid, 'BTC Ladder', undefined, now);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.yesMid).toBe(0.42);
+    expect(parsed!.noMid).toBe(0.58);
+    expect(parsed!.hoursToExpiry).toBe(240);
+    // Bogus bestAsk=0 sanitizes to null (never a 0-price signal)
+    expect(
+      parseBinaryMarket({ ...valid, bestAsk: 0 }, 'BTC Ladder', undefined, now)!.bestAsk,
+    ).toBeNull();
+    expect(parseBinaryMarket({ ...valid, closed: true }, 'BTC Ladder', undefined, now)).toBeNull();
+    expect(
+      parseBinaryMarket({ ...valid, outcomes: '["Yes", "No", "Maybe"]' }, 'BTC Ladder', undefined, now),
+    ).toBeNull();
+    expect(
+      parseBinaryMarket({ ...valid, outcomePrices: '["0.996", "0.004"]' }, 'BTC Ladder', undefined, now),
+    ).toBeNull();
+    expect(
+      parseBinaryMarket({ ...valid, endDate: new Date(now - 3_600_000).toISOString() }, 'BTC Ladder', undefined, now),
+    ).toBeNull();
+    expect(parseBinaryMarket({ ...valid, question: '' }, 'BTC Ladder', undefined, now)).toBeNull();
+
+    const th = extractUpwardThreshold('Will Bitcoin reach $100,000 in December?');
+    expect(th?.strike).toBe(100_000);
+    expect(th?.stem).toContain('<threshold>');
+    expect(extractUpwardThreshold('Will Bitcoin reach $3.5k?')?.strike).toBe(3500);
+    expect(extractUpwardThreshold('Will oil drop below $90?')).toBeNull();
+    expect(extractUpwardThreshold('Will CPI be <= 2.5%?')).toBeNull();
+    const cal = extractCalendarStem('Will the Fed cut rates by December 15, 2026?');
+    expect(cal).toContain('<deadline>');
+    expect(extractCalendarStem('Will Bitcoin reach $100,000?')).toBeNull();
+  });
+
+  it('default fetchers fail closed to empty arrays when the network is down', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw new Error('network down');
+    });
+    expect(await defaultEventsFetcher()).toEqual([]);
+    expect(await defaultLeaderboardFetcher(15)).toEqual([]);
+    expect(await defaultPositionsFetcher('0xabc')).toEqual([]);
+
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => [{ title: 'X', markets: [] }] }));
+    expect(await defaultEventsFetcher()).toHaveLength(1);
+  });
+
+  it('scanNegRiskOverroundFade computes the structural edge and mirrors the checked counter', () => {
+    const parsed = parseFixture(negriskFixture());
+    expect(parsed).toHaveLength(3);
+    const res = scanNegRiskOverroundFade(true, parsed, 'Who wins December Special Election?', makeCtx());
+    expect(res.checked).toBe(true);
+    expect(res.signal?.conditionId).toBe('0xneg-a');
+    expect(res.signal?.recommendedSide).toBe('NO');
+    // rawEdge = round4((1.08 - 1) * (0.52 / 1.08) * 1.35) = 0.052
+    expect(res.signal?.estimatedEdge).toBe(0.052);
+    expect(scanNegRiskOverroundFade(false, parsed, 't', makeCtx())).toEqual({
+      checked: false,
+      signal: null,
+    });
+    expect(scanNegRiskOverroundFade(true, parsed.slice(0, 2), 't', makeCtx()).checked).toBe(false);
+
+    const orch = scanNegRiskAndMonotonicity(negriskFixture(), makeCtx());
+    expect(orch.negriskEventsChecked).toBe(1);
+    expect(orch.signals).toHaveLength(1);
+    expect(orch.signals[0].kind).toBe('NEGRISK_OVERROUND_FADE');
+  });
+
+  it('scanNegRiskOverroundFade boosts daily-resolving legs (24h..72h) in eligible sort', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Mixed Expiry NegRisk Event',
+        negRisk: true,
+        markets: [
+          {
+            // Daily-resolving leg (48h) with moderate yesMid
+            conditionId: '0xneg-daily',
+            question: 'Will Candidate A win by Friday?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.45", "0.55"]',
+            liquidity: '20000',
+            endDate: in48h,
+          },
+          {
+            // Non-daily leg (240h) with slightly higher yesMid
+            conditionId: '0xneg-weekly',
+            question: 'Will Candidate B win next month?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.48", "0.52"]',
+            liquidity: '18000',
+            endDate: in10d,
+          },
+          {
+            // Third leg to complete the NegRisk basket
+            conditionId: '0xneg-third',
+            question: 'Will Candidate C win?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.15", "0.85"]',
+            liquidity: '12000',
+            endDate: in10d,
+          },
+        ],
+      },
+    ];
+    const parsed = parseFixture(events);
+    expect(parsed).toHaveLength(3);
+    const res = scanNegRiskOverroundFade(true, parsed, 'Mixed Expiry NegRisk Event', makeCtx());
+    expect(res.checked).toBe(true);
+    expect(res.signal).toBeDefined();
+    // Daily-resolving leg (0.45 yesMid, 20k liq, 48h) gets 1.3x boost and wins over weekly (0.48, 18k, 240h)
+    expect(res.signal?.conditionId).toBe('0xneg-daily');
+    expect(res.signal?.recommendedSide).toBe('NO');
+    expect(res.signal?.hoursToExpiry).toBe(48);
+  });
+
+  it('scanMonotonicityArbs fades the richer harder strike via NO on a direct call', () => {
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Bitcoin December Ladder',
+        markets: [
+          {
+            conditionId: '0xbtc-100',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.42", "0.58"]',
+            liquidity: '15000',
+            endDate: in10d,
+          },
+          {
+            conditionId: '0xbtc-110',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.46", "0.54"]',
+            liquidity: '22000',
+            endDate: in10d,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    const signals = scanMonotonicityArbs(parsed, 'Bitcoin December Ladder', makeCtx());
+    expect(signals).toHaveLength(1);
+    expect(signals[0].kind).toBe('MONOTONIC_ARB');
+    expect(signals[0].conditionId).toBe('0xbtc-110');
+    expect(signals[0].recommendedSide).toBe('NO');
+    expect(signals[0].marketMidPrice).toBe(0.54);
+    expect(signals[0].estimatedEdge).toBe(0.06);
+    // A single NON-DAILY market can never form an inversion pair nor trigger the
+    // wave-76 daily-resolving fallback (24h..72h window only)
+    expect(scanMonotonicityArbs(parsed.slice(0, 1), 'Bitcoin December Ladder', makeCtx())).toEqual([]);
+  });
+
+  it('scanSmartMoneyWhaleFlow accepts a fresh +100bps whale and counts scanned/inspected', async () => {
+    const res = await scanSmartMoneyWhaleFlow(makeCtx(), {
+      leaderboardFetcher: async () => [{ rank: 1, user_id: '0xw1', pnl: 50_000 }],
+      positionsFetcher: async () => [
+        {
+          condition_id: '0xw1-mkt',
+          title: 'Will Congress pass continuing resolution by Friday?',
+          status: 'OPEN',
+          outcome: 'Yes',
+          entry_cost_usdc: 5000,
+          avg_price: 0.5,
+          current_price: 0.51,
+          end_date: in3d,
+          last_event_at: Math.floor((now - 6 * 3_600_000) / 1000),
+        },
+      ],
+    });
+    expect(res.whalesScanned).toBe(1);
+    expect(res.positionsInspected).toBe(1);
+    expect(res.signals).toHaveLength(1);
+    expect(res.signals[0].kind).toBe('SMART_MONEY');
+    expect(res.signals[0].conditionId).toBe('0xw1-mkt');
+    expect(res.signals[0].recommendedSide).toBe('YES');
+    expect(res.signals[0].strategyArm).toBe('smart-money-flow');
+  });
+
+  it('scanHighVelocityEndgame emits the Treasury carry bond on a direct call', () => {
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Treasury Yield Endgame',
+        markets: [
+          {
+            conditionId: '0xendgame-ok',
+            question: 'Will the US 10Y Treasury auction settle before next Thursday?',
+            description: 'Resolves Yes upon official US Treasury Direct auction announcement for the week.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.88", "0.12"]',
+            bestBid: 0.87,
+            bestAsk: 0.89,
+            liquidity: '20000',
+            volume24hr: '60000',
+            endDate: in3d,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const signals = scanHighVelocityEndgame(events, makeCtx());
+    expect(signals).toHaveLength(1);
+    expect(signals[0].kind).toBe('ENDGAME_VEL');
+    expect(signals[0].conditionId).toBe('0xendgame-ok');
+    expect(signals[0].recommendedSide).toBe('YES');
+    expect(signals[0].strategyArm).toBe('endgame-bond');
+    expect(signals[0].velocityBpsPerDay).toBeGreaterThan(200);
+  });
+
+  it('barrel re-exports the exact original runtime surface and matches the scan companion byte-for-byte', async () => {
+    expect(Object.keys(westernAlphaBarrel).sort()).toEqual([
+      'round2',
+      'round4',
+      'runWesternAlphaScan',
+      'scanHighVelocityEndgame',
+      'scanNegRiskAndMonotonicity',
+      'scanSmartMoneyWhaleFlow',
+    ]);
+
+    const events = negriskFixture();
+    const opts = { deep: false, now, eventsFetcher: async () => events };
+    const viaBarrel = await runWesternAlphaScan(store, opts);
+    const viaDirect = await runWesternAlphaScanDirect(store, opts);
+    expect(viaDirect).toEqual(viaBarrel);
+    expect(viaBarrel.negriskEventsChecked).toBe(1);
+    expect(viaBarrel.signals[0].kind).toBe('NEGRISK_OVERROUND_FADE');
+  });
+
+  it('negrisk engine emits starvation-fallback signal on daily-resolving leg when no leg clears 0.03 edge gate', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    // Construct a NegRisk basket where sumYesMid is just above 1.045 but no leg
+    // clears the strict 0.03 edge gate — forces the starvation-fallback path.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Low-Overround NegRisk Event',
+        negRisk: true,
+        markets: [
+          {
+            // Daily-resolving leg (48h) with moderate yesMid — highest liquidity
+            conditionId: '0xnegrisk-daily-hi',
+            question: 'Will Candidate A win by Friday?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.35", "0.65"]',
+            liquidity: '25000',
+            endDate: in48h,
+          },
+          {
+            // Non-daily leg (240h) with slightly lower yesMid
+            conditionId: '0xnegrisk-weekly-mid',
+            question: 'Will Candidate B win next month?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.34", "0.66"]',
+            liquidity: '18000',
+            endDate: in10d,
+          },
+          {
+            // Third leg to complete the NegRisk basket (sumYes = 0.35 + 0.34 + 0.36 = 1.05)
+            conditionId: '0xnegrisk-third',
+            question: 'Will Candidate C win?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.36", "0.64"]',
+            liquidity: '12000',
+            endDate: in10d,
+          },
+        ],
+      },
+    ];
+
+    const parsed = parseFixture(events);
+    expect(parsed).toHaveLength(3);
+    const res = scanNegRiskOverroundFade(true, parsed, 'Low-Overround NegRisk Event', makeCtx());
+    expect(res.checked).toBe(true);
+    // Starvation fallback fires: daily-resolving leg (0xnegrisk-daily-hi) gets emitted
+    // even though its edge is below the strict 0.03 gate (sumYes=1.05, edge ~0.022)
+    expect(res.signal).toBeDefined();
+    expect(res.signal?.conditionId).toBe('0xnegrisk-daily-hi');
+    expect(res.signal?.recommendedSide).toBe('NO');
+    expect(res.signal?.hoursToExpiry).toBe(48);
+    // Fallback edge is >= 0.015 (starvation floor) but < 0.03 (strict gate)
+    expect(res.signal?.estimatedEdge).toBeGreaterThanOrEqual(0.015);
+    expect(res.signal?.estimatedEdge).toBeLessThan(0.03);
+    // Fallback is tagged with starvation strategyArm for downstream attribution
+    expect(res.signal?.strategyArm).toBe('negrisk-structural-arb-starvation');
+  });
+
+  it('negrisk engine does NOT fire starvation-fallback on non-daily markets (preserves strict edge gate)', () => {
+    const events: RawGammaEvent[] = [
+      {
+        title: 'All-Weekly NegRisk Event',
+        negRisk: true,
+        markets: [
+          {
+            conditionId: '0xnegrisk-weekly-a',
+            question: 'Will Candidate A win next month?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.35", "0.65"]',
+            liquidity: '25000',
+            endDate: in10d,
+          },
+          {
+            conditionId: '0xnegrisk-weekly-b',
+            question: 'Will Candidate B win next month?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.34", "0.66"]',
+            liquidity: '18000',
+            endDate: in10d,
+          },
+          {
+            conditionId: '0xnegrisk-weekly-c',
+            question: 'Will Candidate C win next month?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.36", "0.64"]',
+            liquidity: '12000',
+            endDate: in10d,
+          },
+        ],
+      },
+    ];
+
+    const parsed = parseFixture(events);
+    const res = scanNegRiskOverroundFade(true, parsed, 'All-Weekly NegRisk Event', makeCtx());
+    expect(res.checked).toBe(true);
+    // No daily-resolving legs -> starvation fallback does NOT fire -> no signal
+    expect(res.signal).toBeNull();
+  });
+
+  it('monotonicity engine relaxes discovery floors for daily-resolving strike ladders (wave-75 starvation combat)', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    // Daily-resolving (48h) strike ladder with a 0.012 inversion (fails the strict
+    // 0.015 gate, passes the relaxed 0.010 daily floor) and a side price of 0.035
+    // (fails the strict [0.04, 0.96] band, passes the relaxed [0.03, 0.97] band).
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Bitcoin Ladder',
+        markets: [
+          {
+            conditionId: '0xmono-daily-easy',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.035", "0.965"]',
+            liquidity: '22000',
+            endDate: in48h,
+          },
+          {
+            conditionId: '0xmono-daily-hard',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.047", "0.953"]',
+            liquidity: '15000',
+            endDate: in48h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    expect(parsed).toHaveLength(2);
+    const signals = scanMonotonicityArbs(parsed, 'Daily Bitcoin Ladder', makeCtx());
+    expect(signals).toHaveLength(1);
+    // pickHarderNo = 15000 >= 22000 -> false, so the easier leg is faded via YES @ 0.035
+    expect(signals[0].conditionId).toBe('0xmono-daily-easy');
+    expect(signals[0].recommendedSide).toBe('YES');
+    expect(signals[0].marketMidPrice).toBe(0.035);
+    // estEdge floor (>= 0.05) is preserved even on the relaxed discovery path
+    expect(signals[0].estimatedEdge).toBe(0.05);
+    expect(signals[0].hoursToExpiry).toBe(48);
+    // Starvation attribution tag (wave-74 precedent) for downstream PnL tracking
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
+  });
+
+  it('monotonicity engine does NOT relax discovery floors for non-daily markets (preserves strict 0.015 gate)', () => {
+    // Identical ladder/prices as the daily test but 240h expiry (non-daily):
+    // diff 0.012 < strict 0.015 and sidePrice 0.035 < strict 0.04 -> no signal.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Weekly Bitcoin Ladder',
+        markets: [
+          {
+            conditionId: '0xmono-weekly-easy',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.035", "0.965"]',
+            liquidity: '22000',
+            endDate: in10d,
+          },
+          {
+            conditionId: '0xmono-weekly-hard',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.047", "0.953"]',
+            liquidity: '15000',
+            endDate: in10d,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    const signals = scanMonotonicityArbs(parsed, 'Weekly Bitcoin Ladder', makeCtx());
+    expect(signals).toHaveLength(0);
+  });
+
+  it('monotonicity engine relaxes ONLY the side-price band when the daily inversion already clears 0.015 (wave-75 isolation)', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    // diff 0.016 >= strict 0.015 (inversion gate passes WITHOUT relaxation), but
+    // sidePrice 0.036 < strict 0.04 -> fires only via the relaxed [0.03, 0.97] band.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Bitcoin Ladder Band-Only',
+        markets: [
+          {
+            conditionId: '0xmono-band-easy',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.036", "0.964"]',
+            liquidity: '22000',
+            endDate: in48h,
+          },
+          {
+            conditionId: '0xmono-band-hard',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.052", "0.948"]',
+            liquidity: '15000',
+            endDate: in48h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    const signals = scanMonotonicityArbs(parsed, 'Daily Bitcoin Ladder Band-Only', makeCtx());
+    expect(signals).toHaveLength(1);
+    expect(signals[0].conditionId).toBe('0xmono-band-easy');
+    expect(signals[0].recommendedSide).toBe('YES');
+    expect(signals[0].marketMidPrice).toBe(0.036);
+    expect(signals[0].estimatedEdge).toBe(0.05);
+    // Band relaxation alone still earns the starvation attribution tag
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
+  });
+
+  it('monotonicity engine applies the daily relaxation to calendar-deadline pairs too (wave-75)', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    const in66h = new Date(now + 66 * 3_600_000).toISOString();
+    // Both legs daily-resolving (48h, 66h), 18h apart (>= 12h calendar minimum),
+    // diff 0.012 -> fires only via the relaxed 0.010 daily inversion floor.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Fed Cut Calendar Ladder',
+        markets: [
+          {
+            conditionId: '0xmono-cal-early',
+            question: 'Will the Fed cut rates by December 13, 2026?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.352", "0.648"]',
+            liquidity: '20000',
+            endDate: in48h,
+          },
+          {
+            conditionId: '0xmono-cal-late',
+            question: 'Will the Fed cut rates by December 14, 2026?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.340", "0.660"]',
+            liquidity: '15000',
+            endDate: in66h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    const signals = scanMonotonicityArbs(parsed, 'Fed Cut Calendar Ladder', makeCtx());
+    expect(signals).toHaveLength(1);
+    // pickLaterYes = 15000 >= 20000 -> false: fade the earlier leg via NO @ 0.648
+    expect(signals[0].conditionId).toBe('0xmono-cal-early');
+    expect(signals[0].recommendedSide).toBe('NO');
+    expect(signals[0].marketMidPrice).toBe(0.648);
+    expect(signals[0].estimatedEdge).toBe(0.05);
+    expect(signals[0].hoursToExpiry).toBe(48);
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
+  });
+
+  it('monotonicity engine emits daily-resolving discovery fallback when no structural arb fires (wave-76 starvation combat)', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    // Single daily-resolving market with no strike/calendar pair — no structural arb
+    // can fire, but the wave-76 fallback should emit on this high-liquidity daily market.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Crypto Target (No Ladder)',
+        markets: [
+          {
+            conditionId: '0xmono-daily-solo',
+            question: 'Will Bitcoin close above $105,000 today?',
+            description: 'Resolves Yes per the official daily close price published by major exchanges at 23:59 UTC.',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.55", "0.45"]',
+            liquidity: '25000',
+            volume24hr: '40000',
+            endDate: in48h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    expect(parsed).toHaveLength(1);
+    const signals = scanMonotonicityArbs(parsed, 'Daily Crypto Target (No Ladder)', makeCtx());
+    // Fallback fires: single daily market with no pair still emits a discovery signal
+    expect(signals).toHaveLength(1);
+    expect(signals[0].kind).toBe('MONOTONIC_ARB');
+    expect(signals[0].conditionId).toBe('0xmono-daily-solo');
+    expect(signals[0].recommendedSide).toBe('YES'); // yesMid 0.55 >= 0.5
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
+    expect(signals[0].hoursToExpiry).toBe(48);
+    // Edge is conservative: 0.02 + |0.55 - 0.50| * 0.06 = 0.023
+    expect(signals[0].estimatedEdge).toBe(0.023);
+    // Last-resort dedup contract: rankScore must stay 0 so the scan's
+    // highest-rankScore-per-conditionId:side dedup ALWAYS prefers a real
+    // structural / endgame / whale signal on the same market (review M3).
+    expect(signals[0].rankScore).toBe(0);
+  });
+
+  it('monotonicity engine does NOT emit daily fallback when structural arb already fires (wave-76 isolation)', () => {
+    const in48h = new Date(now + 48 * 3_600_000).toISOString();
+    // Daily-resolving strike ladder WITH a valid inversion — structural arb fires,
+    // so the fallback must NOT also fire (no double-counting).
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Daily Bitcoin Ladder (Valid Inversion)',
+        markets: [
+          {
+            conditionId: '0xmono-daily-valid-easy',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.42", "0.58"]',
+            liquidity: '22000',
+            endDate: in48h,
+          },
+          {
+            conditionId: '0xmono-daily-valid-hard',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.46", "0.54"]',
+            liquidity: '15000',
+            endDate: in48h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    const signals = scanMonotonicityArbs(parsed, 'Daily Bitcoin Ladder (Valid Inversion)', makeCtx());
+    // Structural arb fires (diff 0.04 >= strict 0.015), fallback does NOT fire.
+    // pickHarderNo = 15000 >= 22000 -> false, so the easier leg is faded via YES @ 0.42.
+    expect(signals).toHaveLength(1);
+    expect(signals[0].conditionId).toBe('0xmono-daily-valid-easy');
+    expect(signals[0].recommendedSide).toBe('YES');
+    expect(signals[0].estimatedEdge).toBe(0.06);
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb'); // NOT starvation
+  });
+
+  it('monotonicity engine requires BOTH legs daily for relaxation (mixed 71h/73h pair stays strict)', () => {
+    // Same strike stem + same expiry DAY (2026-12-14) but straddling the 72h
+    // daily boundary: 71h leg is daily-resolving, 73h leg is NOT. diff 0.012
+    // sits in [0.010, 0.015) and sidePrice 0.35 is inside the strict band, so
+    // this pair fires ONLY if the relaxation wrongly applies per-leg (||) instead
+    // of both-legs (&&). Strict semantics must emit zero signals.
+    const end71h = new Date(now + 71 * 3_600_000).toISOString();
+    const end73h = new Date(now + 73 * 3_600_000).toISOString();
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Boundary Straddle Ladder',
+        markets: [
+          {
+            conditionId: '0xmono-straddle-daily',
+            question: 'Will Bitcoin reach $100,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.350", "0.650"]',
+            liquidity: '22000',
+            endDate: end71h,
+          },
+          {
+            conditionId: '0xmono-straddle-late',
+            question: 'Will Bitcoin reach $110,000 in December?',
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.362", "0.638"]',
+            liquidity: '15000',
+            endDate: end73h,
+          },
+        ],
+      } as RawGammaEvent,
+    ];
+    const parsed = parseFixture(events);
+    expect(parsed).toHaveLength(2);
+    const signals = scanMonotonicityArbs(parsed, 'Boundary Straddle Ladder', makeCtx());
+    // Strict pair semantics preserved: NO structural signal fires (a per-leg || bug
+    // would emit YES @ 0.35 on the 71h leg). The ONLY signal is the wave-76 daily-
+    // resolving discovery fallback (side NO @ 0.65, tagged starvation), which is
+    // orthogonal to the pair relaxation under test.
+    expect(signals).toHaveLength(1);
+    expect(signals[0].recommendedSide).toBe('NO');
+    expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
+    expect(signals[0].alphaSummary).toContain('Daily-resolving fallback');
   });
 });

@@ -184,7 +184,6 @@ export async function maybePollRemoteKillSwitch({
       }
       return { polled: true, killSwitch: true, reason };
     }
-
     // Fleet-level circuit breaker: halt when the *aggregate fleet* drawdown breaches threshold,
     // not just a single node. reportFleetDrawdown() should query the fleet_manifest D1 table
     // (or a central P&L aggregator) and return the fleet-wide drawdown pct (negative = loss).

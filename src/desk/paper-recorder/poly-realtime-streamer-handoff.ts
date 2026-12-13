@@ -1,0 +1,125 @@
+/**
+ * Cross-session handoff contract for the PolyKit real-time streamer family:
+ * the default handoff path, defensive reader (prunes expired skipMarket
+ * cooldowns) and writer (sessionSeq bump, watch->deep-tournament escalation,
+ * merged skip TTLs, trimmed watch positions). Extracted verbatim from
+ * poly-realtime-streamer.ts (EVERGREEN-MOD-POLY-REALTIME-STREAMER).
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type {
+  PolyRunMode,
+  PolySessionHandoff,
+  PolySkipEntry,
+  WritePolyHandoffInput,
+} from './poly-realtime-streamer-watch-types';
+
+export const DEFAULT_POLY_HANDOFF_PATH =
+  process.env['POLY_HANDOFF_PATH'] || path.resolve(process.cwd(), 'data/poly-next-input.json');
+
+/** Read live cross-session PolyKit handoff contract, pruning expired skipMarket cooldowns. */
+export function readPolySessionHandoff(
+  filePath = DEFAULT_POLY_HANDOFF_PATH,
+  nowMs = Date.now(),
+): PolySessionHandoff {
+  const fallback: PolySessionHandoff = {
+    updatedAt: new Date(nowMs).toISOString(),
+    updatedAtMs: 0,
+    sessionSeq: 0,
+    lastMode: 'watch',
+    lastSummary: 'No prior /poly-live cycle recorded yet',
+    tradesEnteredLastTurn: 0,
+    consecutiveZeroTradeTurns: 0,
+    recommendedNextMode: 'watch',
+    watchPositions: [],
+    skipMarkets: {},
+    firstSafeStep: 'Run poly-ledger watch --timeout 35 --top 2 to listen for live WS triggers',
+  };
+  if (!fs.existsSync(filePath)) return fallback;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<PolySessionHandoff>;
+    const rawSkips = parsed.skipMarkets ?? {};
+    const activeSkips: Record<string, PolySkipEntry> = {};
+    for (const [cid, entry] of Object.entries(rawSkips)) {
+      if (entry && typeof entry.expiresAt === 'number' && entry.expiresAt > nowMs) {
+        activeSkips[cid] = entry;
+      }
+    }
+    return {
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : fallback.updatedAt,
+      updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0,
+      sessionSeq: typeof parsed.sessionSeq === 'number' ? parsed.sessionSeq : 0,
+      lastMode: parsed.lastMode === 'deep-tournament' ? 'deep-tournament' : 'watch',
+      lastSummary: typeof parsed.lastSummary === 'string' ? parsed.lastSummary : fallback.lastSummary,
+      tradesEnteredLastTurn:
+        typeof parsed.tradesEnteredLastTurn === 'number' ? parsed.tradesEnteredLastTurn : 0,
+      consecutiveZeroTradeTurns:
+        typeof parsed.consecutiveZeroTradeTurns === 'number' ? parsed.consecutiveZeroTradeTurns : 0,
+      recommendedNextMode:
+        parsed.recommendedNextMode === 'deep-tournament' ? 'deep-tournament' : 'watch',
+      watchPositions: Array.isArray(parsed.watchPositions) ? parsed.watchPositions : [],
+      skipMarkets: activeSkips,
+      firstSafeStep:
+        typeof parsed.firstSafeStep === 'string' && parsed.firstSafeStep.trim()
+          ? parsed.firstSafeStep
+          : fallback.firstSafeStep,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Persist end-of-turn output as next turn's input with automatic watch -> deep-tournament
+ * escalation after consecutive zero-trade watch cycles.
+ */
+export function writePolySessionHandoff(
+  input: WritePolyHandoffInput,
+  filePath = DEFAULT_POLY_HANDOFF_PATH,
+  nowMs = Date.now(),
+): PolySessionHandoff {
+  const prev = readPolySessionHandoff(filePath, nowMs);
+  const lastMode: PolyRunMode = input.lastMode ?? 'watch';
+  const entered = Math.max(0, Math.floor(input.tradesEnteredLastTurn ?? 0));
+  const consecutiveZeroTradeTurns = entered > 0 ? 0 : prev.consecutiveZeroTradeTurns + 1;
+
+  let recommendedNextMode: PolyRunMode;
+  if (input.recommendedNextMode && input.recommendedNextMode !== 'auto') {
+    recommendedNextMode = input.recommendedNextMode;
+  } else if (lastMode === 'deep-tournament') {
+    recommendedNextMode = 'watch';
+  } else if (consecutiveZeroTradeTurns >= 2) {
+    recommendedNextMode = 'deep-tournament';
+  } else {
+    recommendedNextMode = 'watch';
+  }
+
+  const skipTtlMs = Math.max(1, input.skipTtlMin ?? 30) * 60_000;
+  const mergedSkips: Record<string, PolySkipEntry> = { ...prev.skipMarkets };
+  for (const rawCid of input.skipMarketIds ?? []) {
+    const cid = rawCid.trim();
+    if (!cid) continue;
+    mergedSkips[cid] = {
+      expiresAt: nowMs + skipTtlMs,
+      reason: (input.skipReason ?? 'skipped-low-edge').slice(0, 80),
+    };
+  }
+
+  const next: PolySessionHandoff = {
+    updatedAt: new Date(nowMs).toISOString(),
+    updatedAtMs: nowMs,
+    sessionSeq: prev.sessionSeq + 1,
+    lastMode,
+    lastSummary: input.lastSummary.trim().slice(0, 400),
+    tradesEnteredLastTurn: entered,
+    consecutiveZeroTradeTurns,
+    recommendedNextMode,
+    watchPositions: (input.watchPositions ?? []).map((s) => s.trim()).filter(Boolean).slice(0, 10),
+    skipMarkets: mergedSkips,
+    firstSafeStep: input.firstSafeStep.trim().slice(0, 320),
+  };
+
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+  return next;
+}

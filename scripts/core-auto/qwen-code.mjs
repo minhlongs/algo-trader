@@ -903,7 +903,6 @@ async function cmdUi(cfg, openTerminal = false) {
 
   let fastExits = 0;
   let consecutiveRecoverableBreakers = 0;
-  let loggedDivergenceWarn = false;
   while (!fs.existsSync(cfg.pausePath)) {
     // Keep worktree synced with main during idle polling so new commits/fixes are immediately visible
     try {
@@ -917,23 +916,16 @@ async function cmdUi(cfg, openTerminal = false) {
           timeout: 5000,
           stdio: 'ignore',
         });
-        loggedDivergenceWarn = false;
       }
     } catch {
-      if (!loggedDivergenceWarn) {
-        console.warn(
-          '[qwen-code] WARN: worktree branch diverged from main (git merge --ff-only main skipped); will retry after rebase/merge.',
-        );
-        loggedDivergenceWarn = true;
-      }
+      // Non-fatal if branch diverged; active wave handles it
     }
 
     const wake = checkWakeStatus(cfg);
     if (!wake.shouldWake) {
       fastExits = 0;
-      const nextCheckIso = new Date(Date.now() + wake.idleSleepSec * 1000).toTimeString().slice(0, 8);
       console.log(
-        `[qwen-code] IDLE STANDBY — ALL MISSIONS COMPLETE (not crashed; reason=${wake.reason}). Sleeping ${wake.idleSleepSec}s (next check ~${nextCheckIso}) to reserve 100% CPU/GPU for qwen-poly.`,
+        `[qwen-code] IDLE (${wake.reason}) — 0 active PolyKit post-mortems/alpha tasks; sleeping ${wake.idleSleepSec}s to reserve 100% CPU/GPU for qwen-poly.`,
       );
       await sleepInterruptible(wake.idleSleepSec, cfg.pausePath);
       continue;

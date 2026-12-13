@@ -1,0 +1,114 @@
+/**
+ * Bot execution layer of the PolyKit real-time streamer engine
+ * (EVERGREEN-MOD-POLY-REALTIME-STREAMER-ENGINE). Holds the serialized
+ * per-conditionId fill dispatcher (`fireEntryFromBot`) and the verified
+ * early-exit path (`executeVerifiedEarlyExit`) used by every bot trigger
+ * source. Bodies verbatim from poly-realtime-streamer-engine.ts.
+ */
+import { attemptLiveOrderbookEntry } from './poly-realtime-streamer-entry-gate';
+import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
+import { computeBestBid } from './poly-desk-inspector';
+import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
+import { round2, round4 } from './poly-realtime-streamer-quant';
+import type { EntryCandidate, EntryOutcome, TrackedMarket } from './poly-realtime-streamer-types';
+import type { PaperTradeRow } from './sqlite-paper-store';
+import { StreamerUniverse } from './poly-realtime-streamer-engine-universe';
+
+export class StreamerExecution extends StreamerUniverse {
+  /** Serialized per-conditionId fill dispatcher so rapid WS ticks never race. */
+  async fireEntryFromBot(candidate: EntryCandidate, now = Date.now()): Promise<EntryOutcome> {
+    if (this.inFlightEntries.has(candidate.conditionId)) {
+      return { entered: false, reason: 'entry already in flight' };
+    }
+    this.inFlightEntries.add(candidate.conditionId);
+    try {
+      const outcome = await attemptLiveOrderbookEntry(this.store, candidate, {
+        now,
+        minEdge: this.minEdge,
+        minConfidence: this.minConfidence,
+        bankrollUsd: this.bankrollUsd,
+        maxOpenPositions: this.maxOpenPositions,
+        cooldownMap: this.cooldownMap,
+        batchBooksFetcher: this.batchBooksFetcher,
+      });
+      if (outcome.entered) {
+        if (candidate.triggerSource === 'ws-fair-sniper') this.sniperEntriesCount++;
+        if (candidate.triggerSource === 'ws-barrier-quant') this.barrierEntriesCount++;
+        const recorded = this.store.get(outcome.tradeId);
+        if (recorded) this.openTrades.set(recorded.id, recorded);
+        this.logInfo(
+          `[BOT:ENTRY] ${outcome.tradeId} (${outcome.mode}/${candidate.strategyArm} via ${candidate.triggerSource}) ${outcome.side} $${outcome.sizeUsd.toFixed(2)} @${outcome.effPrice.toFixed(4)} netEdge=+${(outcome.netEdge * 100).toFixed(2)}% slip=${outcome.slippageBps}bps | ${candidate.question.slice(0, 65)}`,
+        );
+        this.onWatchEvent?.({
+          trigger: 'BOT_EXECUTION',
+          reason: `${candidate.triggerSource} entered ${outcome.side} $${outcome.sizeUsd.toFixed(2)} @${outcome.effPrice.toFixed(4)}`,
+          conditionId: candidate.conditionId,
+          execution: {
+            kind: 'ENTRY',
+            tradeId: outcome.tradeId,
+            mode: outcome.mode,
+            strategy: candidate.strategyArm,
+            side: outcome.side,
+            price: outcome.effPrice,
+            amountUsd: outcome.sizeUsd,
+            question: candidate.question,
+            trigger: candidate.triggerSource,
+          },
+        });
+      }
+      return outcome;
+    } finally {
+      this.inFlightEntries.delete(candidate.conditionId);
+    }
+  }
+
+  protected async executeVerifiedEarlyExit(
+    trade: PaperTradeRow,
+    tm: TrackedMarket,
+    reason: string,
+    now: number,
+  ): Promise<void> {
+    if (this.inFlightExits.has(trade.id)) return;
+    this.inFlightExits.add(trade.id);
+    try {
+      const tokenId = trade.side === 'YES' ? tm.yesTokenId : tm.noTokenId;
+      const books = await (this.batchBooksFetcher ? this.batchBooksFetcher([tokenId]) : fetchBatchClobBooks([tokenId]));
+      const book = books.get(tokenId);
+      const bestBid = computeBestBid(book?.bids ?? []);
+      if (bestBid === null || bestBid <= 0) return;
+
+      const cat = classifyMarketCategory(`${tm.question} ${tm.theme}`);
+      const feeRate = calcTakerFee(cat, bestBid);
+      const exitPrice = round4(Math.max(0.001, bestBid * (1 - feeRate)));
+      const shares = trade.size_usd / trade.entry_price;
+      const pnl = round2(shares * exitPrice - trade.size_usd);
+      if (this.store.closeEarly(trade.id, { exitPrice, pnl, reason, closedAt: now })) {
+        this.openTrades.delete(trade.id);
+        this.earlyExitsCount++;
+        const sign = pnl >= 0 ? '+' : '';
+        this.logInfo(
+          `[BOT:EXIT] ${trade.id} (${reason}) netBid=${exitPrice.toFixed(4)} pnl=${sign}$${pnl.toFixed(2)} | ${tm.question.slice(0, 60)}`,
+        );
+        this.onWatchEvent?.({
+          trigger: 'BOT_EXECUTION',
+          reason: `${reason} exited ${trade.id} pnl=${sign}$${pnl.toFixed(2)}`,
+          conditionId: tm.conditionId,
+          execution: {
+            kind: 'EXIT',
+            tradeId: trade.id,
+            mode: trade.mode === 'shadow' ? 'shadow' : 'active',
+            strategy: trade.strategy,
+            side: trade.side,
+            price: exitPrice,
+            amountUsd: trade.size_usd,
+            pnl,
+            question: tm.question,
+            trigger: reason,
+          },
+        });
+      }
+    } finally {
+      this.inFlightExits.delete(trade.id);
+    }
+  }
+}

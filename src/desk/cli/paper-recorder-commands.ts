@@ -21,10 +21,7 @@ import {
 } from '../paper-recorder/sqlite-paper-store';
 import { resolveOpenPaperTrades } from '../paper-recorder/resolution-tracker';
 import { runMarketRadar, runQwenBatchCycle } from '../paper-recorder/qwen-batch-runner';
-import {
-  fetchCleanNewsDigest,
-  inspectMarketLive,
-} from '../paper-recorder/poly-desk-inspector';
+import { fetchCleanNewsDigest, inspectMarketLive } from '../paper-recorder/poly-desk-inspector';
 import { runWesternAlphaScan } from '../paper-recorder/poly-western-alpha';
 import {
   runWeatherMetarAlphaScan,
@@ -33,6 +30,14 @@ import {
 import { alignedGapBps, fetchCrossVenueIntel, formatIntelLine } from '../paper-recorder/poly-intel';
 import { toKalshiVenueL2Quote } from '../paper-recorder/poly-intel-kalshi';
 import { evaluateCrossVenueTransfer } from '../paper-recorder/poly-cross-venue-transfer-engine';
+import {
+  evaluateScoutCrossVenueTransfer,
+  formatScoutCrossVenueLine,
+  type ScoutCrossVenueRow,
+} from '../paper-recorder/poly-cross-venue-scout';
+// ALPHA-04: expose the Engine A cross-venue transfer evaluator on the CLI surface
+// (scout-packet wiring + integration contract tests).
+export { evaluateCrossVenueTransfer };
 import { registerPolyDevilCommands } from './poly-devil-commands';
 import { registerPolyIntelCommands } from './poly-intel-commands';
 import { registerPolyProofCommands } from './poly-proof-commands';
@@ -109,6 +114,8 @@ import { renderBloombergQuantTerminal } from '../paper-recorder/poly-quant-mento
 import {
   currentPostureForStore,
   listMakerAmbushes,
+  makeAmbushMaintenanceProbe,
+  makeSweepSnapshotCache,
   placeMakerAmbush,
   sweepAndFillMakerAmbushes,
 } from '../paper-recorder/poly-binh-phap-ambush';
@@ -1565,7 +1572,10 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           enableNews: opts.news !== false,
           noWs: opts.ws === false,
         });
-        const watchAmbushFills = await sweepAndFillMakerAmbushes(store, { quoteProbe: probeLiveAmbushQuote });
+        const watchAmbushFills = await sweepAndFillMakerAmbushes(store, {
+          quoteProbe: probeLiveAmbushQuote,
+          maintenanceProbe: makeAmbushMaintenanceProbe(makeSweepSnapshotCache()),
+        });
         if (opts.json) {
           process.stdout.write(JSON.stringify({ dbPath: store.dbPath, ambushFills: watchAmbushFills, ...rep }, null, 2) + '\n');
           return;
@@ -1811,6 +1821,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         const strategies = evaluateStrategyTournament(store);
         const filledAmbushes = await sweepAndFillMakerAmbushes(store, {
           quoteProbe: probeLiveAmbushQuote,
+          maintenanceProbe: makeAmbushMaintenanceProbe(makeSweepSnapshotCache()),
         });
         const restingAmbushes = listMakerAmbushes(store, { restingOnly: true });
         const [alpha, radar, weather] = await Promise.all([
@@ -1919,6 +1930,33 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           }),
         );
 
+        // ALPHA-04: Engine A cross-venue price-transfer scan (zero candles) — reuses the
+        // Kalshi intel fetched above; fail-closed per candidate (SKIP rows, never fabricated).
+        const crossVenueNowMs = Date.now();
+        const crossVenueRows: ScoutCrossVenueRow[] = inspected.flatMap(({ inspect, intel }) =>
+          inspect === null
+            ? []
+            : [
+                evaluateScoutCrossVenueTransfer(
+                  {
+                    conditionId: inspect.conditionId,
+                    question: inspect.question,
+                    endDateIso: inspect.endDateIso,
+                    yesBestBid: inspect.yes.bestBid,
+                    yesBestAsk: inspect.yes.bestAsk,
+                    yesBidDepthUsd: inspect.yes.bidDepthWithin4cUsd,
+                    yesAskDepthUsd: inspect.yes.depthWithin4cUsd,
+                    yesObi4c: inspect.yes.obi4c,
+                    tapeImbalance: inspect.tape?.tapeImbalance ?? null,
+                    tapeDominantSide: inspect.tape?.dominantSide ?? null,
+                    umaRiskLevel: inspect.uma.riskLevel,
+                    kalshi: intel?.kalshi ?? null,
+                  },
+                  crossVenueNowMs,
+                ),
+              ],
+        );
+
         const skippedList: string[] = [];
         for (const sig of alpha.signals) {
           const skipForCap = posture.mode !== 'AN_BINH' && sig.themeCapped && !swapCandidateIds.has(sig.conditionId);
@@ -1981,6 +2019,14 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             );
           }
         }
+        packetLines.push('', '## Cross-Venue Price Transfer (Engine A, zero-candles)');
+        if (!opts.deep) {
+          packetLines.push('OFF — pass --deep to fetch Kalshi L2 intel for transfer evaluation.');
+        } else if (crossVenueRows.length === 0) {
+          packetLines.push('no inspected candidates this tick.');
+        } else {
+          for (const row of crossVenueRows) packetLines.push(formatScoutCrossVenueLine(row));
+        }
         packetLines.push('', `## Candidates (${inspected.length})`);
 
         let actionableCount = 0;
@@ -1993,11 +2039,17 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
           crossVenueRows.filter((r) => r.signal !== null).map((r) => r.conditionId.trim().toLowerCase()),
         );
         if (weather) {
+          const weatherNowMs = Date.now();
           for (const sig of weather.signals) {
+            const entryPrice = sig.recommendedSide === 'YES' ? sig.marketYesPrice : 1 - sig.marketYesPrice;
+            const netEdge = Math.max(0, sig.edgeBps / 10_000);
+            const targetEndMs = Date.parse(`${sig.targetDateIso}T23:59:59Z`);
+            const rawHours = Number.isFinite(targetEndMs) ? (targetEndMs - weatherNowMs) / 3_600_000 : null;
+            const hoursToExpiry = rawHours !== null ? Math.round(rawHours) : null;
             shadowCandidates.push({
               conditionId: sig.conditionId,
               side: sig.recommendedSide,
-              entryPrice: sig.recommendedSide === 'YES' ? sig.marketYesPrice : 1 - sig.marketYesPrice,
+              entryPrice,
               probYes: sig.modelProbYes,
               edgeBps: sig.edgeBps,
               strategyArm: 'catalyst-news-lag',
@@ -2005,6 +2057,33 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               thesis: `METAR ${sig.city}/${sig.icao} ${sig.targetDateIso} ${sig.bucketLabel} [${sig.edgeKind}] edge=${sig.edgeBps}bps`,
               isWeatherOracle: true,
             });
+            if (hoursToExpiry !== null && hoursToExpiry > 1) {
+              calibrationCandidates.push({
+                conditionId: sig.conditionId,
+                question: sig.question,
+                theme: 'weather',
+                side: sig.recommendedSide,
+                entryPrice,
+                estProbYes: sig.modelProbYes,
+                netEdge,
+                hoursToExpiry,
+                umaRiskLevel: 'LOW',
+              });
+              if (sig.yesTokenId && sig.noTokenId && hoursToExpiry <= 72) {
+                autoSeedCandidates.push({
+                  conditionId: sig.conditionId,
+                  question: sig.question,
+                  theme: 'weather',
+                  yesTokenId: sig.yesTokenId,
+                  noTokenId: sig.noTokenId,
+                  polyYesMid: sig.marketYesPrice,
+                  umaRiskLevel: 'LOW',
+                  hoursToExpiry,
+                  weatherModelProbYes: sig.modelProbYes,
+                  weatherLabel: `${sig.city}/${sig.icao} ${sig.bucketLabel}`,
+                });
+              }
+            }
           }
         }
         if (inspected.length === 0) {
@@ -2093,17 +2172,22 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
                   }
                 : null,
             });
-            calibrationCandidates.push({
-              conditionId: inspect.conditionId,
-              question: inspect.question,
-              theme: item.theme || inspect.theme || 'general',
-              side: prefSide,
-              entryPrice: effCost,
-              estProbYes: prefSide === 'YES' ? estPWin : 1 - estPWin,
-              netEdge: Math.max(0, estPWin - effCost),
-              hoursToExpiry: inspect.hoursToExpiry,
-              umaRiskLevel: inspect.uma.riskLevel,
-            });
+            // P0 guard: ONLY feed calibrationCandidates when a real quantitative model edge exists
+            // (never feed synthetic fallbackEdge +6% into calibration-hold or WS Sniper auto-seeding).
+            if (item.estimatedEdge !== undefined && Number.isFinite(item.estimatedEdge) && item.estimatedEdge > 0) {
+              const realEstPWin = Math.min(0.97, effCost + item.estimatedEdge);
+              calibrationCandidates.push({
+                conditionId: inspect.conditionId,
+                question: inspect.question,
+                theme: item.theme || inspect.theme || 'general',
+                side: prefSide,
+                entryPrice: effCost,
+                estProbYes: prefSide === 'YES' ? realEstPWin : 1 - realEstPWin,
+                netEdge: Math.max(0, realEstPWin - effCost),
+                hoursToExpiry: inspect.hoursToExpiry,
+                umaRiskLevel: inspect.uma.riskLevel,
+              });
+            }
             autoSeedCandidates.push({
               conditionId: inspect.conditionId,
               question: inspect.question,
@@ -2256,7 +2340,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         }
 
         if (opts.json) {
-          process.stdout.write(JSON.stringify({ out: resolvedOut, posture, swaps, filledAmbushes, tick, strategies, alpha, radar, weather, inspected }, null, 2) + '\n');
+          process.stdout.write(JSON.stringify({ out: resolvedOut, posture, swaps, filledAmbushes, tick, strategies, alpha, radar, weather, crossVenue: crossVenueRows, inspected }, null, 2) + '\n');
           return;
         }
         if (resolvedOut) {
@@ -2447,7 +2531,10 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
       const store = openStore();
       try {
         const filled = opts.sweep
-          ? await sweepAndFillMakerAmbushes(store, { quoteProbe: probeLiveAmbushQuote })
+          ? await sweepAndFillMakerAmbushes(store, {
+              quoteProbe: probeLiveAmbushQuote,
+              maintenanceProbe: makeAmbushMaintenanceProbe(makeSweepSnapshotCache()),
+            })
           : [];
         const rows = listMakerAmbushes(store, { restingOnly: !opts.all });
         if (opts.json) {
@@ -2508,7 +2595,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               const diffBps = Math.round(Math.abs(Number(leg.entryPrice) - liveAsk) * 10_000);
               if (diffBps > 300) {
                 fail(
-                  `add-basket rejected: leg ${cid} (${legSide}) --price ${leg.entryPrice} diverges ${diffBps}bps (>300bps) from live ask ${liveAsk.toFixed(4)}`,
+                  `add-basket rejected: leg ${cid} (${legSide}) entryPrice ${leg.entryPrice} diverges ${diffBps}bps (>300bps) from live ask ${liveAsk.toFixed(4)}`,
                 );
               }
             }

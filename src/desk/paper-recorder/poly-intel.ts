@@ -11,8 +11,8 @@ export interface CrossVenueIntel {
     ticker: string;
     title: string;
     score: number;
-    yesBid?: number | null;
-    yesAsk?: number | null;
+    yesBid: number | null;
+    yesAsk: number | null;
     yesMid: number;
     closeTime: string | null;
     observedAtMs?: number;

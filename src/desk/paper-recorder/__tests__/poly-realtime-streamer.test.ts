@@ -6,14 +6,21 @@ import { SqlitePaperStore } from '../sqlite-paper-store';
 import {
   armMarketFairValue,
   attemptLiveOrderbookEntry,
+  BINANCE_WS_URL,
   computeCryptoBarrierProbYes,
   candidateHoursLeft,
+  DEFAULT_POLY_HANDOFF_PATH,
   EARLY_WARNING_CLV_BPS,
   extractBarrierSignature,
+  fetchBatchClobBooks,
   hasDuplicateBarrierStrike,
+  LONG_HORIZON_BARRIER_EDGE_HAIRCUT,
+  LONG_HORIZON_BARRIER_HOURS,
   MAX_PLAUSIBLE_RAW_EDGE,
+  normCdf,
   parseCryptoBarrierSpec,
   parseWsPayload,
+  POLY_WS_URL,
   PolyRealtimeStreamer,
   readPolySessionHandoff,
   resolveShortHorizonBarrierGuard,
@@ -23,8 +30,55 @@ import {
   SHORT_HORIZON_BARRIER_MAX_USD,
   validateThesisSideConsistency,
   writePolySessionHandoff,
+  evaluateLongshotCalibrationGuard as barrelEvaluateLongshotCalibrationGuard,
+  formatLongshotCalibrationLine as barrelFormatLongshotCalibrationLine,
   type BatchBooksFetcher,
 } from '../poly-realtime-streamer';
+// Companion-module imports (EVERGREEN-MOD-POLY-REALTIME-STREAMER wave 43): every
+// runtime-exporting companion is imported directly so the modularization stays
+// covered by this suite and the barrel re-export identity can be asserted.
+import {
+  candidateHoursLeft as quantCandidateHoursLeft,
+  computeCryptoBarrierProbYes as quantComputeCryptoBarrierProbYes,
+  normCdf as quantNormCdf,
+  parseCryptoBarrierSpec as quantParseCryptoBarrierSpec,
+  resolveShortHorizonBarrierGuard as quantResolveShortHorizonBarrierGuard,
+  SHORT_HORIZON_BARRIER_EDGE_HAIRCUT as quantShortHorizonBarrierEdgeHaircut,
+  SHORT_HORIZON_BARRIER_HOURS as quantShortHorizonBarrierHours,
+  SHORT_HORIZON_BARRIER_MAX_USD as quantShortHorizonBarrierMaxUsd,
+} from '../poly-realtime-streamer-quant';
+import {
+  EARLY_WARNING_CLV_BPS as guardsEarlyWarningClvBps,
+  extractBarrierSignature as guardsExtractBarrierSignature,
+  hasDuplicateBarrierStrike as guardsHasDuplicateBarrierStrike,
+  MAX_PLAUSIBLE_RAW_EDGE as guardsMaxPlausibleRawEdge,
+  validateThesisSideConsistency as guardsValidateThesisSideConsistency,
+} from '../poly-realtime-streamer-risk-guards';
+import {
+  BINANCE_WS_URL as wsBinanceWsUrl,
+  fetchBatchClobBooks as wsFetchBatchClobBooks,
+  parseWsPayload as wsParseWsPayload,
+  POLY_WS_URL as wsPolyWsUrl,
+} from '../poly-realtime-streamer-ws';
+import {
+  attemptLiveOrderbookEntry as entryGateAttemptLiveOrderbookEntry,
+} from '../poly-realtime-streamer-entry-gate';
+import {
+  DEFAULT_POLY_HANDOFF_PATH as handoffDefaultPolyHandoffPath,
+  readPolySessionHandoff as handoffReadPolySessionHandoff,
+  writePolySessionHandoff as handoffWritePolySessionHandoff,
+} from '../poly-realtime-streamer-handoff';
+import {
+  armMarketFairValue as fairValueArmMarketFairValue,
+} from '../poly-realtime-streamer-fair-value';
+import {
+  PolyRealtimeStreamer as enginePolyRealtimeStreamer,
+  runRealtimeWatchSensor as engineRunRealtimeWatchSensor,
+} from '../poly-realtime-streamer-engine';
+import {
+  evaluateLongshotCalibrationGuard,
+  formatLongshotCalibrationLine,
+} from '../poly-longshot-guard';
 
 describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
   let tmpDir: string;
@@ -704,8 +758,28 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(candidateHoursLeft('not-a-date', t0)).toBeNull();
     expect(candidateHoursLeft(endDateIso, t0)).toBeCloseTo(hoursLeft, 1);
 
-    // Mock CLOB: deep YES book at 0.24 (the 2l96a entry price) so full Kelly would
-    // normally size ~$41 — the guard must cap it at $20.
+    // Gen-5 deterministic guard: cheap-tail 0.24 YES ask is blocked by < 0.30 floor
+    const cheapYesBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<string, { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }>();
+      for (const id of ids) {
+        m.set(id, id === 'tok-eth-y'
+          ? { bids: [{ price: '0.23', size: '20000' }], asks: [{ price: '0.24', size: '20000' }] }
+          : { bids: [{ price: '0.75', size: '20000' }], asks: [{ price: '0.76', size: '20000' }] });
+      }
+      return m;
+    };
+    const cheapBlocked = await attemptLiveOrderbookEntry(
+      store,
+      { ...barrierCandidate, pYes: 0.40 },
+      { now: t0, batchBooksFetcher: cheapYesBooks, minConfidence: 0.6 },
+    );
+    expect(cheapBlocked.entered).toBe(false);
+    if (!cheapBlocked.entered) {
+      expect(cheapBlocked.reason).toMatch(/< 0\.30 floor/);
+    }
+
+    // Mock CLOB: deep YES book at 0.34 (>= 0.30 floor) so full Kelly would
+    // normally size >$20 — the PM-03 short-horizon guard must cap it at $20.
     const mockBooks: BatchBooksFetcher = async (ids) => {
       const m = new Map<
         string,
@@ -714,24 +788,23 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       for (const id of ids) {
         if (id === 'tok-eth-y') {
           m.set(id, {
-            bids: [{ price: '0.23', size: '20000' }],
-            asks: [{ price: '0.24', size: '20000' }],
+            bids: [{ price: '0.33', size: '20000' }],
+            asks: [{ price: '0.34', size: '20000' }],
           });
         } else {
           m.set(id, {
-            bids: [{ price: '0.75', size: '20000' }],
-            asks: [{ price: '0.76', size: '20000' }],
+            bids: [{ price: '0.65', size: '20000' }],
+            asks: [{ price: '0.66', size: '20000' }],
           });
         }
       }
       return m;
     };
 
-    // Base ledger candidate (pYes=0.30 vs effPrice~0.2426): raw netEdge ~5.7% already
-    // misses the 6% barrier floor, so it is rejected even before the haircut gate.
+    // Base candidate (pYes=0.39 vs effPrice~0.344): raw netEdge ~4.6% misses the 6% barrier floor
     const baseOutcome = await attemptLiveOrderbookEntry(
       store,
-      barrierCandidate,
+      { ...barrierCandidate, pYes: 0.39 },
       { now: t0, batchBooksFetcher: mockBooks, minConfidence: 0.6 },
     );
     expect(baseOutcome.entered).toBe(false);
@@ -739,9 +812,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       expect(baseOutcome.reason).toMatch(/netEdge/);
     }
 
-    // pYes=0.34 vs effPrice~0.2426 -> raw netEdge ~9.7% clears the 6% barrier floor, but
-    // the 50% haircut drops residual edge to ~4.9% < 6% -> entry REJECTED as jump-risk.
-    const hairCutCandidate = { ...barrierCandidate, pYes: 0.34 };
+    // pYes=0.44 vs effPrice~0.344 -> raw netEdge ~9.6% clears 6% floor, but 50% haircut drops to ~4.8% < 6%
+    const hairCutCandidate = { ...barrierCandidate, pYes: 0.44 };
     const hairCutOutcome = await attemptLiveOrderbookEntry(
       store,
       hairCutCandidate,
@@ -753,9 +825,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     }
     expect(store.list({ status: 'open' })).toHaveLength(0);
 
-    // When residual edge still clears the floor (pYes=0.40 -> raw netEdge ~15.7%, haircut
-    // ~7.9% >= 6%), the entry proceeds but the stake is hard-capped at $20, never $41.
-    const cappedCandidate = { ...barrierCandidate, pYes: 0.4 };
+    // pYes=0.52 -> raw netEdge ~17.6%, haircut ~8.8% >= 6% -> proceeds, hard-capped at $20
+    const cappedCandidate = { ...barrierCandidate, pYes: 0.52 };
     const cappedOutcome = await attemptLiveOrderbookEntry(
       store,
       cappedCandidate,
@@ -766,7 +837,7 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       // Unguarded Kelly would size ~$52 (clamped $50); haircut target ~$26 clamps to
       // exactly the $20 short-horizon cap, and the replayed entry price is ~0.2426.
       expect(cappedOutcome.sizeUsd).toBe(SHORT_HORIZON_BARRIER_MAX_USD);
-      expect(cappedOutcome.effPrice).toBeCloseTo(0.2426, 2);
+      expect(cappedOutcome.effPrice).toBeCloseTo(0.3428, 2);
     }
   });
 
@@ -1175,6 +1246,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(extremeResult.entered).toBe(false);
     expect(extremeResult.entered === false && extremeResult.reason).toContain('EXTREME_LONGSHOT_YES');
     expect(extremeResult.entered === false && extremeResult.reason).toContain('blocked');
+    // The gate reason must carry the Jon-Becker guard action itself (BLOCK_TAKER_LONGSHOT)
+    expect(extremeResult.entered === false && extremeResult.reason).toContain('BLOCK_TAKER_LONGSHOT');
 
     // RETAIL_LONGSHOT_YES: YES @ 0.20 (< 0.25) — Taker requires >=8% adjusted edge
     // pYes=0.30 vs effPrice~0.20 -> raw edge 10% clears floor, haircut 3% -> 7% < 8% hurdle
@@ -1212,6 +1285,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     });
     expect(retailResult.entered).toBe(false);
     expect(retailResult.entered === false && retailResult.reason).toContain('RETAIL_LONGSHOT_YES');
+    // Adjusted edge 7% < 8% hurdle -> guard demands passive maker flow (PASSIVE_MAKER_ONLY)
+    expect(retailResult.entered === false && retailResult.reason).toContain('PASSIVE_MAKER_ONLY');
 
     // Oracle-exempt: YES @ 0.12 with primary-source oracle — Taker allowed
     // pYes=0.22 vs effPrice~0.12 -> raw edge 10%, no haircut with oracle -> clears
@@ -1234,14 +1309,16 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       return m;
     };
 
+    // P0-A: Taker YES < 0.25 is unconditionally blocked even with primary-source oracle
+    // (must route via passive Maker Ambush, not Taker sweep).
     const oracleResult = await attemptLiveOrderbookEntry(store, oracleExempt, {
       now: t0,
       batchBooksFetcher: oracleBooks,
     });
-    expect(oracleResult.entered).toBe(true);
+    expect(oracleResult.entered).toBe(false);
+    expect(oracleResult.entered === false && oracleResult.reason).toContain('BLOCK_TAKER_LONGSHOT');
 
-    // RETAIL_LONGSHOT_YES positive path: YES @ 0.20 with adjusted edge >= 8% — Taker allowed
-    // pYes=0.32 vs effPrice~0.20 -> raw edge 12%, haircut 3% -> adjusted edge 9% >= 8%
+    // P0-A: RETAIL_LONGSHOT_YES @ 0.20 is also blocked for Taker (< 0.25 floor)
     const retailPositive = {
       conditionId: '0xretail-positive',
       question: 'Will SOL reach $500?',
@@ -1274,6 +1351,442 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       now: t0,
       batchBooksFetcher: retailPositiveBooks,
     });
-    expect(retailPositiveResult.entered).toBe(true);
+    expect(retailPositiveResult.entered).toBe(false);
+    expect(retailPositiveResult.entered === false && retailPositiveResult.reason).toContain('PASSIVE_MAKER_ONLY');
+
+    // Direct evaluateLongshotCalibrationGuard unit assertions — same math the entry gate uses:
+    // EXTREME (YES < 0.15) Taker without oracle -> BLOCK_TAKER_LONGSHOT
+    expect(
+      evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.12,
+        rawNetEdge: 0.10,
+        executionStyle: 'TAKER',
+        hasPrimarySourceOracle: false,
+      }).action,
+    ).toBe('BLOCK_TAKER_LONGSHOT');
+    // RETAIL (YES < 0.25) Taker: 10% raw edge - 3% haircut = 7% < 8% hurdle -> PASSIVE_MAKER_ONLY
+    expect(
+      evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.20,
+        rawNetEdge: 0.10,
+        executionStyle: 'TAKER',
+        hasPrimarySourceOracle: false,
+      }).action,
+    ).toBe('PASSIVE_MAKER_ONLY');
+  });
+
+  it('ALPHA-02 regression: barrel-exported guard blocks unverified Taker YES < 0.15 at the entry gate', async () => {
+    // Wave 47: the barrel re-exports the Jon-Becker guard itself. The entry gate
+    // must keep enforcing it (BLOCK_TAKER_LONGSHOT) for unverified Taker YES < 0.15,
+    // and the same math via the barrel export blocks a direct pre-screen call.
+    const end = '2026-12-12T08:00:00Z';
+    const books: BatchBooksFetcher = async () => {
+      const m = new Map();
+      m.set('tok-yes-reg', { bids: [{ price: 0.09, size: 1000 }], asks: [{ price: 0.1, size: 500 }] });
+      m.set('tok-no-reg', { bids: [{ price: 0.9, size: 1000 }], asks: [{ price: 0.91, size: 500 }] });
+      return m;
+    };
+    const candidate = {
+      conditionId: '0xreg-alpha02',
+      question: 'Will BTC reach $150k?',
+      description: 'Resolves Yes if Binance 1m hits $150k',
+      endDateIso: end,
+      yesTokenId: 'tok-yes-reg',
+      noTokenId: 'tok-no-reg',
+      pYes: 0.18,
+      confidence: 0.7,
+      strategyArm: 'catalyst-news-lag',
+      thesis: 'BTC momentum burst',
+      triggerSource: 'ws-fair-value',
+      hasPrimarySourceOracle: false,
+    };
+    const gate = await attemptLiveOrderbookEntry(store, candidate, {
+      now: t0,
+      batchBooksFetcher: books,
+    });
+    expect(gate.entered).toBe(false);
+    expect(gate.entered === false && gate.reason).toContain('BLOCK_TAKER_LONGSHOT');
+    // Direct pre-screen via the barrel export: same verdict the gate applies.
+    const preScreen = barrelEvaluateLongshotCalibrationGuard({
+      side: 'YES',
+      entryPrice: 0.1,
+      rawNetEdge: 0.08,
+      executionStyle: 'TAKER',
+      hasPrimarySourceOracle: false,
+    });
+    expect(preScreen.allowTaker).toBe(false);
+    expect(barrelFormatLongshotCalibrationLine(preScreen)).toContain('BLOCK_TAKER_LONGSHOT');
+  });
+
+  // ── PM-LIVE-WVEOD replay: sub-48h rounding escape from the long-horizon guard ──
+  // Trade paper-1797051698231-wveod: barrier-vol-quant NO @ 0.6218, exit 0.5571,
+  // pnl -$3.25, clv -518bps, reason stop-loss (manual Thu Quân close). Thesis:
+  // "ETH spot=$1460.05 sigma1m=0.047% barrier=1500 ABOVE (48.0h left); edge=8.1%".
+  // Root cause: the thesis "48.0h" is a toFixed(1) rendering — the real market
+  // (Gamma endDate 2026-12-14T05:00:00Z) left 47.9727h at entry, so the strict
+  // `hoursLeft > 48` long-horizon guard never engaged, the PM-LIVE-EEAM1 50% edge
+  // haircut stayed off, and the full 8.1% raw Brownian edge cleared the 6.5% gate.
+  // Fix: inclusive `>= 48 - 0.05h` tolerance boundary in resolveShortHorizonBarrierGuard
+  // (guards anything that ROUNDS to >=48.0h), and evaluateBarrierBot now reuses that
+  // shared resolver so tick gating and entry-gate sizing cannot diverge.
+  it('PM-LIVE-WVEOD replay: true-47.97h barrier gets long-horizon haircut and blocks 8.1% raw edge', async () => {
+    const tradeTime = 1797051698231; // from trade ID paper-1797051698231-wveod
+    // Real Gamma endDate for market 0x016178...0000 ("Will Ethereum reach $1,500
+    // December 7-13?"): 2026-12-14T05:00:00Z => hoursLeft 47.9727 at entry, which
+    // the thesis rendered as "48.0h" via toFixed(1). This is the ACTUAL escape value.
+    const endDate = '2026-12-14T05:00:00.000Z';
+    expect(candidateHoursLeft(endDate, tradeTime)).toBeCloseTo(47.9727, 3);
+    const spotPrice = 1460.05;
+    const sigma1m = 0.00047; // 0.047%
+
+    const spec = parseCryptoBarrierSpec(
+      'Will Ethereum reach $1,500 above by expiry?',
+      'Resolves YES if ETH price reaches or exceeds $1,500 at any point',
+      endDate,
+      tradeTime,
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.asset).toBe('ETH');
+    expect(spec!.direction).toBe('ABOVE');
+    expect(spec!.hoursLeft).toBeCloseTo(48, 1);
+
+    // Model pYes at entry: 0.2974 (OTM touch barrier, spot 2.7% below strike).
+    const pYes = computeCryptoBarrierProbYes(spec!, spotPrice, sigma1m);
+    expect(pYes).not.toBeNull();
+    expect(pYes!).toBeCloseTo(0.2974, 3);
+
+    // WVEOD entry evidence: NO bought at 0.6218 with 8.1% raw edge
+    // => noBestAsk ~= 1 - 0.2974 - 0.0808 = 0.6218 (matches recorded entry).
+    const noBestAsk = 0.6218;
+    const nEdge = 1 - pYes! - noBestAsk;
+    expect(nEdge).toBeCloseTo(0.0808, 3);
+    expect(nEdge).toBeGreaterThanOrEqual(0.065); // raw edge cleared the old gate
+
+    // THE FIX: at the true 47.97h the guard must now flag long-horizon (inclusive >=
+    // with 0.05h tolerance — anything that displays as "48.0h" is guarded).
+    const guard = resolveShortHorizonBarrierGuard(
+      {
+        strategyArm: 'barrier-vol-quant',
+        triggerSource: 'ws-barrier-quant',
+        endDateIso: endDate,
+      },
+      tradeTime,
+    );
+    expect(guard.isLongHorizon).toBe(true);
+    expect(guard.isShortHorizon).toBe(false);
+    expect(guard.hoursLeft).toBeCloseTo(47.97, 1);
+    expect(guard.edgeMultiplier).toBe(1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT);
+
+    // After the 50% haircut the 8.1% raw edge drops to ~4.0% < 6.5% -> entry blocked.
+    const hairCutEdge = nEdge * guard.edgeMultiplier;
+    expect(hairCutEdge).toBeLessThan(0.065);
+
+    // Boundary monotonicity across the tolerance band: 47.9h (displays "47.9") stays
+    // unguarded; 47.95h (band edge), the true 47.97h, 48.0h and 48.1h are guarded.
+    // Under the old strict `> 48` check, 47.97h/48.0h would both be unguarded.
+    const mkGuard = (hours: number) =>
+      resolveShortHorizonBarrierGuard(
+        {
+          strategyArm: 'barrier-vol-quant',
+          triggerSource: 'ws-barrier-quant',
+          endDateIso: new Date(tradeTime + hours * 3_600_000).toISOString(),
+        },
+        tradeTime,
+      );
+    expect(mkGuard(47.9).isLongHorizon).toBe(false);
+    expect(mkGuard(47.9).edgeMultiplier).toBe(1);
+    expect(mkGuard(47.95).isLongHorizon).toBe(true);
+    expect(mkGuard(47.97).isLongHorizon).toBe(true);
+    expect(mkGuard(48.0).isLongHorizon).toBe(true);
+    expect(mkGuard(48.1).isLongHorizon).toBe(true);
+
+    // End-to-end gate replay: the WVEOD candidate must now be REJECTED by
+    // attemptLiveOrderbookEntry with the long-horizon hairCutEdge reason.
+    const wveodBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<
+        string,
+        { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }
+      >();
+      for (const id of ids) {
+        m.set(
+          id,
+          id === 'tok-wveod-y'
+            ? { bids: [{ price: '0.37', size: '20000' }], asks: [{ price: '0.38', size: '20000' }] }
+            : { bids: [{ price: '0.61', size: '20000' }], asks: [{ price: '0.6218', size: '20000' }] },
+        );
+      }
+      return m;
+    };
+    const wveodOutcome = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xwveod',
+        question: 'Will Ethereum reach $1,500 above by expiry?',
+        description: 'Resolves YES if ETH price reaches or exceeds $1,500 at any point',
+        endDateIso: endDate,
+        yesTokenId: 'tok-wveod-y',
+        noTokenId: 'tok-wveod-n',
+        pYes: pYes!,
+        confidence: 0.74,
+        strategyArm: 'barrier-vol-quant',
+        thesis:
+          'ETH spot=$1460.05 sigma1m=0.047% barrier=1500 ABOVE (48.0h left); risk: volatility regime jump',
+        triggerSource: 'ws-barrier-quant',
+      },
+      { now: tradeTime, batchBooksFetcher: wveodBooks, minConfidence: 0.6 },
+    );
+    expect(wveodOutcome.entered).toBe(false);
+    if (!wveodOutcome.entered) {
+      expect(wveodOutcome.reason).toMatch(/long-horizon barrier hairCutEdge/);
+    }
+    // Nothing recorded: the losing WVEOD pattern can no longer re-enter.
+    expect(store.list({ status: 'open' })).toHaveLength(0);
+  });
+});
+
+describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () => {
+  // The 2771-LOC monolith was split into 9 companions; the original module is
+  // now a pure re-export barrel. These deterministic tests pin the barrel's
+  // re-export identity (barrel symbol === companion original) and smoke-test
+  // each companion's pure logic so future refactors cannot silently diverge.
+
+  it('barrel re-exports the exact companion implementations (runtime identity)', () => {
+    // quant companion
+    expect(candidateHoursLeft).toBe(quantCandidateHoursLeft);
+    expect(computeCryptoBarrierProbYes).toBe(quantComputeCryptoBarrierProbYes);
+    expect(normCdf).toBe(quantNormCdf);
+    expect(parseCryptoBarrierSpec).toBe(quantParseCryptoBarrierSpec);
+    expect(resolveShortHorizonBarrierGuard).toBe(quantResolveShortHorizonBarrierGuard);
+    expect(SHORT_HORIZON_BARRIER_EDGE_HAIRCUT).toBe(quantShortHorizonBarrierEdgeHaircut);
+    expect(SHORT_HORIZON_BARRIER_HOURS).toBe(quantShortHorizonBarrierHours);
+    expect(SHORT_HORIZON_BARRIER_MAX_USD).toBe(quantShortHorizonBarrierMaxUsd);
+    // risk-guards companion
+    expect(EARLY_WARNING_CLV_BPS).toBe(guardsEarlyWarningClvBps);
+    expect(extractBarrierSignature).toBe(guardsExtractBarrierSignature);
+    expect(hasDuplicateBarrierStrike).toBe(guardsHasDuplicateBarrierStrike);
+    expect(MAX_PLAUSIBLE_RAW_EDGE).toBe(guardsMaxPlausibleRawEdge);
+    expect(validateThesisSideConsistency).toBe(guardsValidateThesisSideConsistency);
+    // ws companion
+    expect(BINANCE_WS_URL).toBe(wsBinanceWsUrl);
+    expect(POLY_WS_URL).toBe(wsPolyWsUrl);
+    expect(fetchBatchClobBooks).toBe(wsFetchBatchClobBooks);
+    expect(parseWsPayload).toBe(wsParseWsPayload);
+    // entry-gate / handoff / fair-value / engine companions
+    expect(attemptLiveOrderbookEntry).toBe(entryGateAttemptLiveOrderbookEntry);
+    expect(DEFAULT_POLY_HANDOFF_PATH).toBe(handoffDefaultPolyHandoffPath);
+    expect(readPolySessionHandoff).toBe(handoffReadPolySessionHandoff);
+    expect(writePolySessionHandoff).toBe(handoffWritePolySessionHandoff);
+    expect(armMarketFairValue).toBe(fairValueArmMarketFairValue);
+    expect(PolyRealtimeStreamer).toBe(enginePolyRealtimeStreamer);
+    expect(runRealtimeWatchSensor).toBe(engineRunRealtimeWatchSensor);
+    // longshot-guard companion (ALPHA-02 barrel surface, wave 47)
+    expect(barrelEvaluateLongshotCalibrationGuard).toBe(evaluateLongshotCalibrationGuard);
+    expect(barrelFormatLongshotCalibrationLine).toBe(formatLongshotCalibrationLine);
+  });
+
+  it('quant companion: normCdf, barrier spec parsing and PM-03 guard math are pure', () => {
+    const nowMs = Date.UTC(2026, 11, 11);
+    expect(quantNormCdf(0)).toBeCloseTo(0.5, 8);
+    expect(quantNormCdf(-1)).toBeCloseTo(1 - quantNormCdf(1), 10);
+    // Missing/unparseable expiry dates yield null hours-left rather than throwing.
+    expect(quantCandidateHoursLeft(null, nowMs)).toBeNull();
+    expect(quantCandidateHoursLeft('not-a-date', nowMs)).toBeNull();
+    expect(quantCandidateHoursLeft('2026-12-12T00:00:00Z', nowMs)).toBe(24);
+    // ETF-style traps are rejected by the crypto barrier spec parser.
+    expect(
+      quantParseCryptoBarrierSpec('Will BTC reach $100,000 by ETF approval?', '', '2026-12-31T00:00:00Z', nowMs),
+    ).toBeNull();
+    const spec = quantParseCryptoBarrierSpec('Will BTC reach $40,000 above?', '', '2026-12-31T00:00:00Z', nowMs);
+    expect(spec).not.toBeNull();
+    expect(spec?.asset).toBe('BTC');
+    expect(spec?.strike).toBe(40_000);
+    expect(spec?.direction).toBe('ABOVE');
+    // Spot already through a touch barrier -> deferred (null), never a bogus probability.
+    expect(quantComputeCryptoBarrierProbYes(spec as NonNullable<typeof spec>, 45_000, 0.001)).toBeNull();
+    // Terminal (non-touch) ABOVE market deep in the money -> high but capped probability.
+    const terminalSpec = quantParseCryptoBarrierSpec(
+      'Will BTC be above $40,000 at expiry?',
+      '',
+      '2026-12-31T00:00:00Z',
+      nowMs,
+    );
+    expect(terminalSpec?.isTouchBarrier).toBe(false);
+    const pYes = quantComputeCryptoBarrierProbYes(terminalSpec as NonNullable<typeof terminalSpec>, 45_000, 0.001);
+    expect(pYes).not.toBeNull();
+    expect(pYes as number).toBeGreaterThan(0.5);
+    expect(pYes as number).toBeLessThanOrEqual(0.95);
+    // PM-03 constants.
+    expect(quantShortHorizonBarrierMaxUsd).toBe(20);
+    expect(quantShortHorizonBarrierHours).toBe(24);
+    expect(quantShortHorizonBarrierEdgeHaircut).toBe(0.5);
+    // PM-03 guard arms only for short-horizon barrier-vol-quant candidates.
+    const mkCandidate = (endDateIso: string | null) => ({
+      conditionId: '0xtest',
+      question: 'Will BTC reach $40,000 above?',
+      description: '',
+      endDateIso,
+      yesTokenId: 'yes',
+      noTokenId: 'no',
+      pYes: 0.5,
+      confidence: 0.5,
+      strategyArm: 'barrier-vol-quant',
+      thesis: 'BTC spot=$41,000 barrier=40000 ABOVE',
+      triggerSource: 'ws-barrier-quant',
+    });
+    const shortHorizon = quantResolveShortHorizonBarrierGuard(
+      mkCandidate(new Date(nowMs + 12 * 3_600_000).toISOString()),
+      nowMs,
+    );
+    expect(shortHorizon.isShortHorizon).toBe(true);
+    expect(shortHorizon.edgeMultiplier).toBe(1 - quantShortHorizonBarrierEdgeHaircut);
+    expect(shortHorizon.maxStakeUsd).toBe(quantShortHorizonBarrierMaxUsd);
+    const longHorizon = quantResolveShortHorizonBarrierGuard(
+      mkCandidate(new Date(nowMs + 72 * 3_600_000).toISOString()),
+      nowMs,
+    );
+    expect(longHorizon.isShortHorizon).toBe(false);
+    expect(longHorizon.isLongHorizon).toBe(true);
+    expect(longHorizon.edgeMultiplier).toBe(1 - LONG_HORIZON_BARRIER_EDGE_HAIRCUT); // 50% haircut for >48h
+    expect(longHorizon.maxStakeUsd).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('risk-guards companion: barrier signature extraction and PM-01 side consistency', () => {
+    expect(guardsExtractBarrierSignature('BTC spot=$41,000 barrier=40K ABOVE (2026-12-31)')).toBe('BTC:40000');
+    expect(guardsExtractBarrierSignature('no barrier here')).toBeNull();
+    expect(guardsMaxPlausibleRawEdge).toBe(0.35);
+    expect(guardsEarlyWarningClvBps).toBe(-500);
+    // PM-01: thesis claiming edge on NO against high pYes + low YES ask -> inversion rejected.
+    const rejected = guardsValidateThesisSideConsistency('edge on NO here', 0.8, 0.25);
+    expect(rejected).not.toBeNull();
+    expect(rejected).toContain('inversion');
+    // Same thesis but low pYes -> guard inactive.
+    expect(guardsValidateThesisSideConsistency('edge on NO here', 0.4, 0.25)).toBeNull();
+    // Consistent thesis -> null (no rejection).
+    expect(guardsValidateThesisSideConsistency('buy YES cheap', 0.2, 0.25)).toBeNull();
+  });
+
+  it('handoff companion: write -> read round-trip and zero-trade escalation on an isolated temp file', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-handoff-mod-'));
+    const handoffPath = path.join(tmpDir, 'handoff.json');
+    const nowMs = Date.UTC(2026, 11, 11, 9, 0, 0);
+    // Missing file degrades to a fresh zero-state handoff (never throws).
+    const missing = handoffReadPolySessionHandoff(handoffPath, nowMs);
+    expect(missing.sessionSeq).toBe(0);
+    expect(missing.lastMode).toBe('watch');
+    // First zero-trade watch turn: sessionSeq bumps, mode stays watch.
+    const first = handoffWritePolySessionHandoff(
+      { lastMode: 'watch', lastSummary: 'wave 43 modularization smoke test', tradesEnteredLastTurn: 0, firstSafeStep: 'next turn' },
+      handoffPath,
+      nowMs,
+    );
+    expect(first.sessionSeq).toBe(1);
+    expect(first.consecutiveZeroTradeTurns).toBe(1);
+    expect(first.recommendedNextMode).toBe('watch');
+    // Second consecutive zero-trade turn escalates watch -> deep-tournament.
+    const second = handoffWritePolySessionHandoff(
+      { lastMode: 'watch', lastSummary: 'still zero trades', tradesEnteredLastTurn: 0, firstSafeStep: 'next turn' },
+      handoffPath,
+      nowMs + 60_000,
+    );
+    expect(second.sessionSeq).toBe(2);
+    expect(second.consecutiveZeroTradeTurns).toBe(2);
+    expect(second.recommendedNextMode).toBe('deep-tournament');
+    // A turn that enters trades resets the zero-trade streak.
+    const third = handoffWritePolySessionHandoff(
+      { lastMode: 'watch', lastSummary: 'entered one', tradesEnteredLastTurn: 1, firstSafeStep: 'next turn' },
+      handoffPath,
+      nowMs + 120_000,
+    );
+    expect(third.consecutiveZeroTradeTurns).toBe(0);
+    expect(third.recommendedNextMode).toBe('watch');
+    // Round-trip through the reader preserves the persisted state.
+    const read = handoffReadPolySessionHandoff(handoffPath, nowMs + 120_000);
+    expect(read.sessionSeq).toBe(3);
+    expect(read.lastSummary).toBe('entered one');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('ws companion: payload parsing and endpoint URLs are deterministic', () => {
+    expect(wsParseWsPayload('PONG')).toEqual([]);
+    expect(wsParseWsPayload('')).toEqual([]);
+    expect(wsParseWsPayload('not json at all')).toEqual([]);
+    expect(wsParseWsPayload('{"broken')).toEqual([]);
+    expect(typeof wsPolyWsUrl).toBe('string');
+    expect(wsPolyWsUrl.length).toBeGreaterThan(0);
+    expect(typeof wsBinanceWsUrl).toBe('string');
+    expect(wsBinanceWsUrl.length).toBeGreaterThan(0);
+  });
+
+  it('engine companion: streamer class and watch sensor are exported functions', () => {
+    expect(typeof enginePolyRealtimeStreamer).toBe('function');
+    expect(typeof engineRunRealtimeWatchSensor).toBe('function');
+    // The class exposes the documented public surface used by paper-recorder-commands.
+    expect(typeof enginePolyRealtimeStreamer.prototype.start).toBe('function');
+    expect(typeof enginePolyRealtimeStreamer.prototype.stop).toBe('function');
+  });
+
+  // PM-LIVE-EEAM1 replay test: barrier-vol-quant NO entry at 0.6433 on 53h horizon stopped at -1133bps CLV
+  it('PM-LIVE-EEAM1 replay: long-horizon barrier (>48h) edge haircut blocks 12.4% raw edge', () => {
+    // Trade evidence: ETH spot=$1449.71, sigma1m=0.051%, barrier=$1500 ABOVE, 53.0h left
+    const tradeTime = 1797033637125; // from trade ID paper-1797033637125-eeam1
+    const endDate = new Date(tradeTime + 53 * 3600000).toISOString(); // 53h after entry
+    const spotPrice = 1449.71;
+    const sigma1m = 0.00051; // 0.051%
+    const strike = 1500;
+
+    // Parse the barrier spec (ABOVE direction, touch barrier)
+    const spec = parseCryptoBarrierSpec(
+      'Will ETH reach $1500 above by expiry?',
+      'Resolves YES if ETH price reaches or exceeds $1500 at any point',
+      endDate,
+      tradeTime,
+    );
+    expect(spec).not.toBeNull();
+    expect(spec!.asset).toBe('ETH');
+    expect(spec!.direction).toBe('ABOVE');
+    expect(spec!.isTouchBarrier).toBe(true);
+    expect(spec!.hoursLeft).toBeCloseTo(53, 0);
+
+    // Compute model probability (should be low since spot < strike for ABOVE barrier)
+    const pYes = computeCryptoBarrierProbYes(spec!, spotPrice, sigma1m);
+    expect(pYes).not.toBeNull();
+    expect(pYes!).toBeLessThan(0.5); // Model says unlikely to reach $1500
+
+    // Verify long-horizon guard is triggered with edge haircut
+    const guard = resolveShortHorizonBarrierGuard(
+      {
+        strategyArm: 'barrier-vol-quant',
+        triggerSource: 'ws-barrier-quant',
+        endDateIso: endDate,
+      },
+      tradeTime,
+    );
+    expect(guard.isLongHorizon).toBe(true);
+    expect(guard.isShortHorizon).toBe(false);
+    expect(guard.hoursLeft).toBeCloseTo(53, 0);
+    expect(guard.edgeMultiplier).toBe(0.5); // 50% haircut applied
+
+    // Simulate edge calculation from engine-tick.ts
+    // Market prices: YES ask ~0.35, NO ask ~0.64 (entry at 0.6433)
+    const yesBestAsk = 0.35;
+    const noBestAsk = 0.64;
+    const yEdge = pYes! - yesBestAsk;
+    const nEdge = 1 - pYes! - noBestAsk;
+    const rawEdge = Math.max(yEdge, nEdge);
+
+    // Standard threshold (6.5%) would allow this entry (raw edge ~12.4%)
+    expect(rawEdge).toBeGreaterThanOrEqual(0.065);
+    expect(rawEdge).toBeCloseTo(0.124, 2);
+
+    // After 50% haircut for long-horizon, edge drops to ~6.2% which is BELOW 6.5%
+    const hairCutEdge = rawEdge * guard.edgeMultiplier;
+    expect(hairCutEdge).toBeLessThan(0.065);
+    expect(hairCutEdge).toBeCloseTo(0.0621, 3);
+
+    // Verify the constants are exported and correct
+    expect(LONG_HORIZON_BARRIER_HOURS).toBe(48);
+    expect(LONG_HORIZON_BARRIER_EDGE_HAIRCUT).toBe(0.5);
   });
 });

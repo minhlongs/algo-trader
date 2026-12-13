@@ -324,7 +324,9 @@ function computeDynamicPostureLimits(dailyPnl, openMtmPnl, maxDailyLoss, baseMin
       maxStake: Math.min(baseMaxStake, 15),
     };
   }
-  if (daily >= 15 && (brierScore === null || brierScore === undefined || brierScore <= 0.18)) {
+  const hasProvenBrier =
+    typeof brierScore === 'number' && Number.isFinite(brierScore) && brierScore >= 0 && brierScore <= 0.18;
+  if (daily >= 15 && hasProvenBrier) {
     return { mode: 'TONG_CONG', buffer, minEdge: baseMinEdge, maxStake: baseMaxStake };
   }
   return {

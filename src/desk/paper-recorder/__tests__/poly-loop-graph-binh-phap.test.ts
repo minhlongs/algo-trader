@@ -294,4 +294,36 @@ describe('Loop + Graph Binh Pháp (Exposure Graph + KY_CHINH Subgraph)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('Repeat-offender circuit-breaker: gen >= 3 active arm bleeding past loss/CLV cap is pruned immediately (no 4-trade wait)', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-circuit-breaker-'));
+    const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
+    try {
+      const now = Date.UTC(2026, 11, 12, 12, 0, 0);
+      // v1 rule created long ago, v2 rule at now - 20s => arm gen 2 -> v3 rule at now - 10s => gen 3
+      store.evolveStrategyRule('barrier-vol-quant', 'v2 rule', now - 20_000);
+      store.evolveStrategyRule('barrier-vol-quant', 'v3 rule', now - 10_000);
+      // Arm is already active (gen 3, probation). Promote it to active explicitly, then add 1 bleeding trade.
+      store.updateStrategyBandit('barrier-vol-quant', { status: 'active', kellyMultiplier: 0.45, alpha: 2, beta: 2, pruneReason: null, updatedAt: now - 1_000 });
+      store.record({ id: 'r-bleed', marketId: '0xrb', side: 'YES', sizeUsd: 60, entryPrice: 0.5, strategy: 'barrier-vol-quant', source: 't', confidence: 0.7, estProb: 0.6, thesis: 'Bleeding probe', theme: 'btc', mode: 'active', createdAt: now + 1 });
+      store.updateTradeMtm('r-bleed', { mtmPrice: 0.4, mtmPnl: -60, clvBps: -500, updatedAt: now + 2 });
+      const circuitTick = evaluateStrategyTournament(store, { now: now + 3, pruneMaxLossUsd: 35, pruneMinClvBps: -350 }).find((e) => e.name === 'barrier-vol-quant');
+      expect(circuitTick?.status).toBe('pruned');
+      expect(circuitTick?.transition).toBe('PRUNED_NOW');
+      expect(circuitTick?.pruneReason).toContain('repeat-offender circuit');
+      expect(circuitTick?.kellyMultiplier).toBe(0);
+
+      // Same arm with only 1 active trade but NOT bleeding must NOT be pruned (still < 4 evaluated trades)
+      store.evolveStrategyRule('macro-consensus-arb', 'v2 rule', now - 20_000);
+      store.evolveStrategyRule('macro-consensus-arb', 'v3 rule', now - 10_000);
+      store.record({ id: 'r-ok', marketId: '0xrb2', side: 'YES', sizeUsd: 20, entryPrice: 0.5, strategy: 'macro-consensus-arb', source: 't', confidence: 0.7, estProb: 0.6, thesis: 'Fine probe', theme: 'us-macro', mode: 'active', createdAt: now + 1 });
+      store.updateTradeMtm('r-ok', { mtmPrice: 0.51, mtmPnl: 0.5, clvBps: 100, updatedAt: now + 2 });
+      const noCircuitTick = evaluateStrategyTournament(store, { now: now + 3 }).find((e) => e.name === 'macro-consensus-arb');
+      expect(noCircuitTick?.status).toBe('active');
+      expect(noCircuitTick?.transition).toBeNull();
+    } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
