@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export const LIVE_SIGNAL_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+export const STAGE_ONLY_HOLD_SNOOZE_MS = 6 * 60 * 60 * 1000;
 export const CALIBRATION_MIN_STATISTICAL_N = 30;
 const LEGACY_STRATEGIES = new Set(['qwen4-cli-desk', 'legacy', 'endgame-v2', 'qwen-calibration-v1']);
 const MAX_LEDGER_LINES = 5000;
@@ -125,8 +126,30 @@ export function evaluateLivePolyLogTriggers({
   dbPath = null,
   nowMs = Date.now(),
   cooldownMs = LIVE_SIGNAL_COOLDOWN_MS,
+  stageOnly = false,
+  recentStagedMissionIds = new Set(),
+  lastHandoff = null,
+  holdSnoozeMs = STAGE_ONLY_HOLD_SNOOZE_MS,
 }) {
   const findings = [];
+  const isSnoozedInStageOnly = (missionId) => {
+    if (!stageOnly) return false;
+    if (recentStagedMissionIds && typeof recentStagedMissionIds.has === 'function' && recentStagedMissionIds.has(missionId)) {
+      return true;
+    }
+    if (lastHandoff && lastHandoff.kept === false) {
+      const updatedMs = Number(lastHandoff.updatedAtMs || Date.parse(String(lastHandoff.updatedAtIso || '')) || 0);
+      const summaryText = `${lastHandoff.summary || ''} ${lastHandoff.nextTier || ''} ${lastHandoff.lastMissionId || ''}`;
+      if (
+        updatedMs > 0 &&
+        nowMs - updatedMs < holdSnoozeMs &&
+        (summaryText.includes(missionId) || String(lastHandoff.nextTier || '').trim().toUpperCase().startsWith('IDLE_SLEEP'))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
   const behavior = postmortem?.behavior || {};
   const linter = behavior.linter || {};
   const devilAb = behavior.devilAb || {};
@@ -139,7 +162,7 @@ export function evaluateLivePolyLogTriggers({
   const l123 = Number(linter.L1 || 0) + Number(linter.L2 || 0) + Number(linter.L3 || 0);
   const l4 = Number(linter.L4 || 0);
 
-  if (linter.available && !alphaOnCooldown && linterHasFreshEvents && (l4 >= 10 || l123 >= 5)) {
+  if (linter.available && !alphaOnCooldown && !isSnoozedInStageOnly('PM-LIVE-LINTER') && linterHasFreshEvents && (l4 >= 10 || l123 >= 5)) {
     const isStarvation = l4 >= 10;
     findings.push({
       id: 'PM-LIVE-LINTER',
@@ -174,7 +197,7 @@ export function evaluateLivePolyLogTriggers({
   const devilDiverged = inlReviews >= 10 && inlProceedRate >= 0.9 && inlWins === 0 && subReviews >= 5 && subKillRate >= 0.5;
   const devilErrors = subErrors >= 3;
 
-  if (devilAb.available && !devilOnCooldown && (devilDiverged || devilErrors)) {
+  if (devilAb.available && !devilOnCooldown && !isSnoozedInStageOnly('PM-LIVE-DEVIL-AB') && (devilDiverged || devilErrors)) {
     findings.push({
       id: 'PM-LIVE-DEVIL-AB',
       weight: 24,
@@ -200,7 +223,7 @@ export function evaluateLivePolyLogTriggers({
   ]);
   const multiAssetOnCooldown = multiAssetMtimeMs > 0 && nowMs - multiAssetMtimeMs < cooldownMs;
   const ledgerPath = resolveDataFile(cwd, mainRepoRoot, 'data/multi-asset-shadow-ledger.jsonl');
-  if (!multiAssetOnCooldown && fs.existsSync(ledgerPath)) {
+  if (!multiAssetOnCooldown && !isSnoozedInStageOnly('PM-LIVE-MULTI-ASSET') && fs.existsSync(ledgerPath)) {
     try {
       const stat = fs.statSync(ledgerPath);
       if (stat.mtimeMs > multiAssetMtimeMs) {
@@ -268,7 +291,7 @@ export function evaluateLivePolyLogTriggers({
   const calibOnCooldown = calibMtimeMs > 0 && nowMs - calibMtimeMs < cooldownMs;
   const resolvedDbPath = dbPath || resolveDataFile(cwd, mainRepoRoot, 'data/paper-trades.db');
   const proof = profitProof ?? readModernProfitProofSummary(resolvedDbPath);
-  if (proof && !calibOnCooldown && Number(proof.modernClosedCount || 0) >= CALIBRATION_MIN_STATISTICAL_N) {
+  if (proof && !calibOnCooldown && !isSnoozedInStageOnly('PM-LIVE-CALIBRATION') && Number(proof.modernClosedCount || 0) >= CALIBRATION_MIN_STATISTICAL_N) {
     const netNeg = proof.verdict === 'NET_NEGATIVE_STOP_AND_RECALIBRATE' || Number(proof.modernClosedPnlUsd || 0) < 0;
     const negClv = proof.meanClvBps !== null && proof.meanClvBps !== undefined && Number(proof.meanClvBps) < 0;
     const lowEntryCluster = Number(proof.lowEntryEarlyStopLossCount || 0) >= 5;

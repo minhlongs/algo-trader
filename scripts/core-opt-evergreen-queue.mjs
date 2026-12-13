@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const PAPER_RECORDER_REL = 'src/desk/paper-recorder';
+const MULTI_ASSET_REL = 'src/desk/multi-asset';
 const OVERSIZED_LOC_THRESHOLD = 320;
 const SKIP_EVERGREEN_FILES = new Set(['index.ts']);
 
@@ -92,6 +93,44 @@ export function evaluateExtendedAlphaMissions(cwd, opts = {}) {
       title: 'Build Deterministic 2.0x Cost-Shock Cross-Venue Stress Replay Harness',
       evidence: 'Frozen OOS validates 1.5x cost-shock, but PolyKit v4 lacks a standalone non-candle 1.0x/1.5x/2.0x fee+slippage+latency stress replay module (`poly-cross-venue-stress-replay.ts`).',
       diagnosisHint: 'Create `src/desk/paper-recorder/poly-cross-venue-stress-replay.ts` (<200 LOC, non-candle L2 only, never edit frozen fixtures) exporting `runCrossVenueStressReplay` and `evaluateStressShockScenario` + unit tests.',
+    },
+    // Track B — Multi-Asset H3_MAKER Shadow Sleeve (Benchmark-First, Shadow-Only, Stage-Only;
+    // gated on frozen `scripts/multi-asset-oos-benchmark.mjs` and existing `multi-asset-live-feed.ts`).
+    {
+      id: 'H3-MAKER-SHADOW-01',
+      weight: 22,
+      anchorRel: `${MULTI_ASSET_REL}/multi-asset-live-feed.ts`,
+      targetRel: `${MULTI_ASSET_REL}/h3-maker-data-hygiene.ts`,
+      testRel: `${MULTI_ASSET_REL}/__tests__/h3-maker-data-hygiene.test.ts`,
+      exportRe: /export\s+(?:(?:async\s+)?function|const)\s+(?:sanitizeFundingSnapshot|guardCrossVenuePair)\b/,
+      testRe: /['"/]h3-maker-data-hygiene(?:\.[cm]?[jt]s)?['"]/,
+      title: 'Track B (H3_MAKER Wave 1): Cross-Venue Funding Data Hygiene & Anti-Self-Hedge Guard',
+      evidence: 'Multi-asset shadow ledger recorded a same-venue self-hedge anomaly (SOL-PERP SHORT_HYPERLIQUID_LONG_HYPERLIQUID) and lacks deterministic stale-quote/NaN/venueA!==venueB hygiene.',
+      diagnosisHint: 'Create `src/desk/multi-asset/h3-maker-data-hygiene.ts` (<200 LOC, zero any, 100% Paper/Shadow) exporting `sanitizeFundingSnapshot` and `guardCrossVenuePair` (rejecting stale quotes, non-finite rates, and venueA===venueB self-hedges) + deterministic unit tests.',
+    },
+    {
+      id: 'H3-MAKER-SHADOW-02',
+      weight: 21,
+      anchorRel: `${MULTI_ASSET_REL}/h3-maker-data-hygiene.ts`,
+      targetRel: `${MULTI_ASSET_REL}/h3-maker-shadow-engine.ts`,
+      testRel: `${MULTI_ASSET_REL}/__tests__/h3-maker-shadow-engine.test.ts`,
+      exportRe: /export\s+(?:(?:async\s+)?function|const)\s+(?:evaluateH3MakerOpportunity|simulateH3MakerCarry)\b/,
+      testRe: /['"/]h3-maker-shadow-engine(?:\.[cm]?[jt]s)?['"]/,
+      title: 'Track B (H3_MAKER Wave 2): Hyperliquid vs Binance Maker Cash-and-Carry Shadow Engine',
+      evidence: 'multi-asset-live-feed.ts only models taker fees (3.5/4.0 bps); H3_MAKER requires Maker fill probability (p_fill=0.55), leg-miss penalty, adverse-selection haircut, and liveOrderAuthority=false.',
+      diagnosisHint: 'Create `src/desk/multi-asset/h3-maker-shadow-engine.ts` (<200 LOC, zero any, liveOrderAuthority: false) exporting `evaluateH3MakerOpportunity` and `simulateH3MakerCarry`; verify against frozen `node --import tsx scripts/multi-asset-oos-benchmark.mjs` and unit tests.',
+    },
+    {
+      id: 'H3-MAKER-SHADOW-03',
+      weight: 19,
+      anchorRel: `${MULTI_ASSET_REL}/h3-maker-shadow-engine.ts`,
+      targetRel: `${MULTI_ASSET_REL}/h3-maker-tca-toxicity.ts`,
+      testRel: `${MULTI_ASSET_REL}/__tests__/h3-maker-tca-toxicity.test.ts`,
+      exportRe: /export\s+(?:(?:async\s+)?function|const)\s+(?:evaluateH3MakerCostShock|computeMakerToxicityHaircut)\b/,
+      testRe: /['"/]h3-maker-tca-toxicity(?:\.[cm]?[jt]s)?['"]/,
+      title: 'Track B (H3_MAKER Wave 3): 2.0x Cost-Shock TCA & VPIN/OBI Toxicity Filter',
+      evidence: 'H3_MAKER shadow sleeve needs deterministic 1.0x/1.5x/2.0x cost-shock stress and orderbook toxicity filtering (reference read-only ~/trade-bot/src/tree/quantlib/public-sdk.ts) before G13 paper-forward.',
+      diagnosisHint: 'Create `src/desk/multi-asset/h3-maker-tca-toxicity.ts` (<200 LOC, zero any, read-only reference to trade-bot) exporting `evaluateH3MakerCostShock` and `computeMakerToxicityHaircut` + deterministic unit tests.',
     },
   ];
 
