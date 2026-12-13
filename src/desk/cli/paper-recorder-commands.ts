@@ -141,6 +141,56 @@ function openStore(): SqlitePaperStore {
   }
 }
 
+export function assertSafePolyTmpOutPath(rawOut: string): string {
+  const trimmed = String(rawOut || '').trim();
+  if (!trimmed) throw new Error('--out path cannot be empty');
+  const resolved = path.resolve(trimmed);
+  if (!resolved.startsWith('/tmp/poly-') && !resolved.startsWith('/private/tmp/poly-')) {
+    throw new Error(`--out path must resolve under /tmp/poly-* (got "${rawOut}")`);
+  }
+  // Walk upward to the deepest existing ancestor (catching nested non-existent subdirs
+  // under a symlinked parent as well as dangling symlinks).
+  let probe = path.dirname(resolved);
+  while (probe && probe !== path.dirname(probe)) {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(probe);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        probe = path.dirname(probe);
+        continue;
+      }
+      throw err;
+    }
+    let realProbe: string;
+    try {
+      realProbe = fs.realpathSync(probe);
+    } catch (err) {
+      if (st.isSymbolicLink() && (err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new Error(`--out parent is a dangling symlink (got "${rawOut}")`);
+      }
+      throw err;
+    }
+    if (
+      realProbe !== '/tmp' &&
+      realProbe !== '/private/tmp' &&
+      !realProbe.startsWith('/tmp/') &&
+      !realProbe.startsWith('/private/tmp/')
+    ) {
+      throw new Error(`--out parent escapes /tmp via symlink (got "${rawOut}")`);
+    }
+    break;
+  }
+  try {
+    if (fs.lstatSync(resolved).isSymbolicLink()) {
+      throw new Error(`--out refuses to write through symlink (got "${rawOut}")`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  return resolved;
+}
+
 // ─── ALPHA-01: Clean-Room METAR/Weather oracle (best-effort) ─────────────────
 // scout-packet runs this to surface daily-resolving weather edges (METAR floor +
 // ensemble CDF). It must NEVER fail the packet: offline Gamma/METAR/Open-Meteo
@@ -2733,9 +2783,23 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
       try {
         const report = evaluateSoloGraduationGates(db, { sinceMs, codeSha });
         if (opts.out) {
-          const outPath = path.resolve(opts.out);
+          let outPath: string;
+          try {
+            outPath = assertSafePolyTmpOutPath(opts.out);
+          } catch (err) {
+            fail((err as Error).message);
+          }
           fs.mkdirSync(path.dirname(outPath), { recursive: true });
-          fs.writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+          const fd = fs.openSync(
+            outPath,
+            fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0),
+            0o600,
+          );
+          try {
+            fs.writeFileSync(fd, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+          } finally {
+            fs.closeSync(fd);
+          }
         }
         if (opts.json) {
           process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

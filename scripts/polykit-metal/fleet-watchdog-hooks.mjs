@@ -242,8 +242,11 @@ export async function reportFleetDrawdown({
 }) {
   // Sanitize nodeId to alphanumeric/dash/underscore to prevent SQL injection
   // when interpolated into D1 fleet_manifest SQL.
-  if (!/^[A-Za-z0-9._-]+$/.test(nodeId)) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(nodeId)) {
     throw new Error(`[FLEET-DRAWDOWN] Invalid node_id: ${nodeId}`);
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(d1DbName)) {
+    throw new Error(`[FLEET-DRAWDOWN] Invalid d1DbName: ${d1DbName}`);
   }
   // 1) Compute local node's 24h realized drawdown from SQLite
   let localDrawdownPct = 0;
@@ -254,9 +257,9 @@ export async function reportFleetDrawdown({
       WHERE status='closed' AND created_at >= ${Math.floor(Date.now() / 1000) - 86400};
     `);
     const rows = JSON.parse(out);
-    const totalPnl = Number(rows[0]?.results?.[0]?.total_pnl || 0);
+    const totalPnl = Number(rows[0]?.total_pnl ?? rows[0]?.results?.[0]?.total_pnl ?? 0);
     // Drawdown pct approximated from realized PnL (paper mode, risk capital = $50/day floor)
-    localDrawdownPct = totalPnl < 0 ? Math.min(totalPnl / 50 * 100, -100) : 0;
+    localDrawdownPct = totalPnl < 0 ? Math.max((totalPnl / 50) * 100, -100) : 0;
   } catch {
     localDrawdownPct = 0;
   }
@@ -266,9 +269,10 @@ export async function reportFleetDrawdown({
     const now = Math.floor(Date.now() / 1000);
     wranglerExec([
       'd1', 'execute', d1DbName, '--remote',
-      `--command="INSERT INTO fleet_manifest (key, value, updated_at, updated_by) `
-      + `VALUES ('drawdown:${nodeId}', '${localDrawdownPct.toFixed(2)}', ${now}, '${nodeId}') `
-      + `ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by;"`,
+      '--command',
+      `INSERT INTO fleet_manifest (key, value, updated_at, updated_by) `
+        + `VALUES ('drawdown:${nodeId}', '${localDrawdownPct.toFixed(2)}', ${now}, '${nodeId}') `
+        + `ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by;`,
       `--config=${wranglerConfig}`,
     ]);
   } catch (err) {
@@ -281,7 +285,8 @@ export async function reportFleetDrawdown({
     const out = wranglerExec([
       'd1', 'execute', d1DbName, '--remote', '--json',
       `--config=${wranglerConfig}`,
-      `--command="SELECT MIN(CAST(value AS REAL)) AS worst FROM fleet_manifest WHERE key LIKE 'drawdown:%' AND updated_at > ${Math.floor(Date.now() / 1000) - 3600};"`,
+      '--command',
+      `SELECT MIN(CAST(value AS REAL)) AS worst FROM fleet_manifest WHERE key LIKE 'drawdown:%' AND updated_at > ${Math.floor(Date.now() / 1000) - 3600};`,
     ]);
     const parsed = JSON.parse(out);
     const rows = parsed[0]?.results ?? [];

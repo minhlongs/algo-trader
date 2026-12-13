@@ -18,6 +18,7 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 import httpx
 
@@ -28,6 +29,19 @@ INGEST_URL = os.environ.get(
     "QWEN_SIGNAL_INGEST_URL",
     "https://algo-trader.pages.dev/api/v1/signals/ingest",
 )
+
+
+def _validate_ingest_url(raw_url: str) -> str:
+    """Require HTTPS (or loopback HTTP for local testing) with no embedded credentials."""
+    parsed = urlparse(raw_url.strip())
+    if parsed.username or parsed.password:
+        raise ValueError("INGEST_URL must not contain embedded credentials")
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https" and host:
+        return raw_url.strip()
+    if parsed.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return raw_url.strip()
+    raise ValueError(f"INGEST_URL must use https:// (got scheme={parsed.scheme!r})")
 
 # Per-node HMAC secret derived from fleet master + node id (matches server-side
 # deriveNodeHmacSecret). One compromised node does not compromise the whole fleet.
@@ -173,6 +187,11 @@ def post_signal(market: str, signal: dict, dry_run: bool, client: httpx.Client) 
         "_reasoning": signal["reasoning"],
         "_daemon_id": DAEMON_ID,
     }
+    if not HMAC_SECRET:
+        log.error('"Refusing to post unsigned signal: HMAC_SECRET is empty"')
+        return False
+    target_url = _validate_ingest_url(INGEST_URL)
+
     # Remove extra keys not in schema before signing to keep payload clean
     ingest_body = {k: v for k, v in body_dict.items() if not k.startswith("_")}
     raw_body = json.dumps(ingest_body, separators=(",", ":"))
@@ -186,8 +205,8 @@ def post_signal(market: str, signal: dict, dry_run: bool, client: httpx.Client) 
                 "side": signal["side"],
                 "confidence": signal["confidence"],
                 "reasoning": signal["reasoning"],
-                "hmac_prefix": sig[:20] + "...",
-                "would_post_to": INGEST_URL,
+                "signed": bool(sig),
+                "would_post_to": target_url,
             })
         )
         return True
@@ -198,7 +217,7 @@ def post_signal(market: str, signal: dict, dry_run: bool, client: httpx.Client) 
             time.sleep(delay)
         try:
             r = client.post(
-                INGEST_URL,
+                target_url,
                 content=raw_body,
                 headers={
                     "Content-Type": "application/json",
@@ -206,6 +225,7 @@ def post_signal(market: str, signal: dict, dry_run: bool, client: httpx.Client) 
                     "X-Timestamp": str(ts_seconds),
                     "X-Node-Id": DAEMON_ID,
                 },
+                follow_redirects=False,
                 timeout=15,
             )
             if r.status_code in (200, 202):
@@ -226,6 +246,11 @@ def post_signal(market: str, signal: dict, dry_run: bool, client: httpx.Client) 
 def main(dry_run: bool = False) -> None:
     if not HMAC_SECRET:
         log.error('"QWEN_INGEST_HMAC_SECRET not set — daemon cannot sign payloads"')
+        sys.exit(1)
+    try:
+        _validate_ingest_url(INGEST_URL)
+    except ValueError as err:
+        log.error(json.dumps({"invalid_ingest_url": True, "error": str(err)}))
         sys.exit(1)
 
     log.info(json.dumps({"daemon_start": True, "daemon_id": DAEMON_ID, "dry_run": dry_run}))
