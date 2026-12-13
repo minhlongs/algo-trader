@@ -372,6 +372,22 @@ function verifyOosBenchmarkPass(overrideBenchPath = null, mergeCmd = null, expli
         reason: `alphaFitness=${fitness}, gateFailures=[${failures.join(',')}]`,
       };
     }
+    const h3Candidate = path.join(runRoot, 'src', 'desk', 'multi-asset', 'h3-maker-shadow-engine.ts');
+    const h3Bench = path.join(mainRoot, 'scripts', 'multi-asset-oos-benchmark.mjs');
+    if (fs.existsSync(h3Candidate) && fs.existsSync(h3Bench)) {
+      const h3Res = spawnSync(process.execPath, ['--import', 'tsx', h3Bench, '--repo-root', runRoot], {
+        cwd: runRoot,
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      if (h3Res.status !== 0) {
+        return { ok: false, reason: `multi-asset-oos-benchmark.mjs exited with status ${h3Res.status}` };
+      }
+      const h3Parsed = JSON.parse(String(h3Res.stdout || '').trim());
+      if (!h3Parsed?.ok || Number(h3Parsed?.violations ?? 1) > 0) {
+        return { ok: false, reason: `H3_MAKER OOS #2 failed: ${h3Parsed?.error || `violations=${h3Parsed?.violations}`}` };
+      }
+    }
     return { ok: true, reason: `PASS (alphaFitness=${fitness})` };
   } catch (err) {
     return { ok: false, reason: `benchmark error: ${err?.message || err}` };
@@ -664,6 +680,11 @@ function evaluateGuard(payload) {
     }
   } else if (tool === 'Bash' || tool === 'PowerShell') {
     checkBashCommand(input.command || input.cmd || '');
+  } else if (tool === 'Agent' || tool === 'Task') {
+    const sub = String(input.subagent_type || input.subagentType || '').trim().toLowerCase();
+    if (sub === 'trading-executor' || sub === 'trading-sre' || sub === 'git-manager') {
+      deny(`Spawning "${sub}" agent is forbidden in autonomous \`qwen-code\` R&D mode.`);
+    }
   }
 }
 

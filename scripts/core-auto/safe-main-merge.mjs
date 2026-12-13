@@ -21,6 +21,7 @@ import {
 import { appendExperimentLedger } from './experiment-ledger.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const LOCK_STALE_MS = 180 * 1000;
 const LOCK_WAIT_MS = 90 * 1000;
 

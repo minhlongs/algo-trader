@@ -83,6 +83,10 @@ export const CURATED_AK_AGENTS = [
 // Disable non-quant/UI/marketing project skills and trading-only `poly-desk` so AgentKit R&D stays laser-focused
 const OFF_PROJECT_SKILLS = [
   'poly-desk',
+  'trading-execution',
+  'trading-sre',
+  'git',
+  'mekong-harness',
   'agent-browser',
   'ai-artist',
   'ai-multimodal',
@@ -640,7 +644,7 @@ export function materializeAgentKitHome(cfg, endpoint) {
     hooks: {
       PreToolUse: [
         {
-          matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell',
+          matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Agent|Task',
           hooks: [{ type: 'command', command: cmdSafety }],
         },
       ],
@@ -882,7 +886,30 @@ export function classifyCoreWaveExit({
   return { action: 'continue', nextConsecutive: 0 };
 }
 
+export function findRunningQwenCodeUiPid(pidPath, selfPid = process.pid) {
+  if (!pidPath || !fs.existsSync(pidPath)) return null;
+  try {
+    const pid = Number(fs.readFileSync(pidPath, 'utf8').trim());
+    if (!Number.isInteger(pid) || pid <= 1 || pid === selfPid) return null;
+    process.kill(pid, 0);
+    const cmd = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    }).trim();
+    if (/qwen-code\.mjs\b.*\bui\b/.test(cmd)) return pid;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function cmdUi(cfg, openTerminal = false) {
+  const existingPid = findRunningQwenCodeUiPid(cfg.uiPidPath);
+  if (existingPid) {
+    console.log(`[qwen-code] Slot ${cfg.slot} UI already running (PID ${existingPid}); refusing duplicate launch.`);
+    return;
+  }
   ensureWorktree(cfg);
   const endpoint = await resolveBackendEndpoint(cfg);
   materializeAgentKitHome(cfg, endpoint);

@@ -24,7 +24,7 @@ import {
   evaluateExtendedAlphaMissions,
   discoverEvergreenMissions,
 } from './core-opt-evergreen-queue.mjs';
-import { evaluateLivePolyLogTriggers } from './core-opt-live-triggers.mjs';
+import { evaluateLivePolyLogTriggers, STAGE_ONLY_HOLD_SNOOZE_MS } from './core-opt-live-triggers.mjs';
 import { claimMissionForSlot, readActiveLeases, releaseSlotLease } from './core-auto/mission-lease.mjs';
 
 const require = createRequire(import.meta.url);
@@ -803,7 +803,8 @@ export function evaluateAlphaRdBacklog(cwd, postmortem, opts = {}) {
     let lastHandoff = null;
     if (stageOnly) {
       try {
-        const logOut = execFileSync('git', ['-C', cwd, 'log', '--format=%B', 'main..HEAD'], {
+        const sinceIso = new Date(nowMs - STAGE_ONLY_HOLD_SNOOZE_MS).toISOString();
+        const logOut = execFileSync('git', ['-C', cwd, 'log', `--since=${sinceIso}`, '--format=%B', 'main..HEAD'], {
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'ignore'],
           timeout: 5_000,
