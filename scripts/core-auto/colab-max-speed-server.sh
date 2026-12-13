@@ -74,11 +74,23 @@ fi
 GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | awk 'NR==1{print}' || true)"
 GPU_NAME="${GPU_NAME:-Unknown GPU}"
 
-if (( VRAM_MB >= 66560 )); then
-  # G4 96GB (97887 MiB) / H100 80GB (81559 MiB): 100% VRAM (0 CPU -ot spill), symmetric q8_0/q8_0 KV, 5x131k unified pool
-  CTX_SIZE="${CTX_SIZE:-655360}"
+if (( VRAM_MB >= 90000 )); then
+  # G4 96GB (97887 MiB): 100% VRAM (0 CPU -ot spill), symmetric q8_0/q8_0 KV, 5x131k unified pool (~47 GiB free)
   PER_SLOT_CTX="${PER_SLOT_CTX:-131072}"
   PARALLEL="${PARALLEL:-5}"
+  CTX_SIZE="${CTX_SIZE:-$((PARALLEL * PER_SLOT_CTX))}"
+  KV_TYPE_K="${KV_TYPE_K:-q8_0}"
+  KV_TYPE_V="${KV_TYPE_V:-q8_0}"
+  BATCH_SIZE="${BATCH_SIZE:-4096}"
+  UBATCH_SIZE="${UBATCH_SIZE:-1024}"
+  CPU_EMBD="${CPU_EMBD:-0}"
+  CACHE_RAM="${CACHE_RAM:-4096}"
+  DEFAULT_RBUDGET=2048
+elif (( VRAM_MB >= 66560 )); then
+  # H100 80GB (81559 MiB): 100% VRAM (0 CPU -ot spill), symmetric q8_0/q8_0 KV, conservative 3x131k default
+  PER_SLOT_CTX="${PER_SLOT_CTX:-131072}"
+  PARALLEL="${PARALLEL:-3}"
+  CTX_SIZE="${CTX_SIZE:-$((PARALLEL * PER_SLOT_CTX))}"
   KV_TYPE_K="${KV_TYPE_K:-q8_0}"
   KV_TYPE_V="${KV_TYPE_V:-q8_0}"
   BATCH_SIZE="${BATCH_SIZE:-4096}"
