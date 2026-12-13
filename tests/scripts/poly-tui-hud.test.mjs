@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
+import { renderTopHudFrame } from '../../scripts/polykit-metal/hud/poly-top-hud.mjs';
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -139,8 +141,41 @@ test('polykit-metal.mjs emits official zero-lag TUI settings and HUD files conta
   for (const rel of [
     'scripts/polykit-metal/hud/poly-hud-writer.cjs',
     'scripts/polykit-metal/hud/poly-statusline.sh',
+    'scripts/polykit-metal/hud/poly-top-hud.mjs',
   ]) {
     const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     assert.ok(!/\/Users\/[a-zA-Z0-9_-]+/.test(content), `${rel} contains hardcoded /Users/<user> path`);
+  }
+});
+
+test('poly-top-hud renders 2-tier Top Dock with real SQLite positions, empty fallback, and narrow truncation', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-top-hud-'));
+  try {
+    const emptyFrame = renderTopHudFrame({ stateDir: tmp, repoRoot: tmp, dbPath: path.join(tmp, 'none.db'), columns: 88 });
+    assert.match(emptyFrame, /POLYKIT DESK/);
+    assert.match(emptyFrame, /no active open positions/);
+
+    const dbPath = path.join(tmp, 'paper-trades.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`CREATE TABLE paper_trades_v3 (
+      id TEXT, market_id TEXT, theme TEXT, side TEXT, size_usd REAL,
+      entry_price REAL, mtm_price REAL, mtm_pnl REAL, pnl REAL, strategy TEXT, status TEXT, mode TEXT, created_at INTEGER
+    )`);
+    db.prepare(
+      `INSERT INTO paper_trades_v3 VALUES ('p1','m1','weather-nyc','YES',25,0.61,0.68,2.85,0,'weather','open','active',100)`,
+    ).run();
+    db.close();
+
+    writeHudSnapshot(tmp, { posture: 'CHINH_CHIEN', dailyPnl: 8.5, openMtm: 2.85, seq: 2605, relayCount: 2, maxRelays: 3 });
+    fs.writeFileSync(path.join(tmp, 'gw-hud.txt'), 'KV 91.2% | req 7000\n');
+
+    const full = renderTopHudFrame({ stateDir: tmp, repoRoot: tmp, dbPath, columns: 62 });
+    assert.match(full, /weather-nyc/);
+    assert.match(full, /KV 91\.2% \| req 7000/);
+    for (const line of full.trimEnd().split('\n')) {
+      assert.ok(line.replace(/\x1b\[[0-9;]*m/g, '').length <= 62, `line overflowed narrow width: ${line}`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

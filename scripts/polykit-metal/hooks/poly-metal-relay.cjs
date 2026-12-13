@@ -597,7 +597,9 @@ function main() {
   process.stdout.write(
     `${JSON.stringify({
       decision: 'block',
-      reason: `[POLYKIT-METAL RELAY #${nextCycleSeq} (${nextRelayCount}/${MAX_RELAYS_PER_SESSION})] Next cycle input:\n${formatCompactPoly(handoff)}\n\nExecute /poly-live on this single hot Metal KV slot (0 subagents): follow RecommendedNextMode above, audit candidates in-context via [LAWYER] -> [DEVIL] -> [EXECUTOR] only when actionable edge/alerts exist, and persist \`poly-ledger handoff --write\` + \`poly-ledger scorecard\`.${lintNote}${hwNote}`,
+      reason:
+        `[RELAY #${nextCycleSeq} (${nextRelayCount}/${MAX_RELAYS_PER_SESSION})] ${formatCompactPoly(handoff).replace(/\n+/g, ' | ')}\n` +
+        `Run /poly-live (0 subagents): follow RecommendedNextMode, audit actionable edge via [LAWYER]->[DEVIL]->[EXECUTOR], then persist \`poly-ledger handoff --write\` + \`poly-ledger scorecard\`.${lintNote}${hwNote}`,
     })}\n`,
   );
 }
