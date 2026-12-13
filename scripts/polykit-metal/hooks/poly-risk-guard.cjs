@@ -365,7 +365,7 @@ function queryActiveBrierAndAmbushes(db, cols, activeSql, nowMs) {
   return { brierScore, restingAmbushes };
 }
 
-function requireDevilReview(db, targets, nowMs = Date.now()) {
+function requireDevilReview(db, targets, nowMs = Date.now(), isAmbush = false) {
   const normalized = [];
   const seenKeys = new Set();
   for (const item of Array.from(targets || [])) {
@@ -406,11 +406,20 @@ function requireDevilReview(db, targets, nowMs = Date.now()) {
         reason: `Run \`poly-ledger devil --market ${mkt} --side ${side || '<YES|NO>'}\` within 90m before placing active orders/ambushes.`,
       };
     }
-    if (String(row.verdict || '').toUpperCase() === 'KILL') {
+    const verdict = String(row.verdict || '').toUpperCase();
+    const reasonText = String(row.reason || '');
+    if (verdict === 'KILL') {
       return {
         blocked: true,
         code: 'P3_DEVIL_KILL',
-        reason: `Devil Advocate (${row.arm || 'gate'}) returned KILL on ${mkt} ${side || row.side || ''} (${row.reason || 'risk too high'}). Skip or test with --mode shadow.`,
+        reason: `Devil Advocate (${row.arm || 'gate'}) returned KILL on ${mkt} ${side || row.side || ''} (${reasonText || 'risk too high'}). Skip or test with --mode shadow.`,
+      };
+    }
+    if (!isAmbush && verdict === 'CAUTION' && /\bMAKER_ONLY\b/i.test(reasonText)) {
+      return {
+        blocked: true,
+        code: 'P3_DEVIL_MAKER_ONLY',
+        reason: `Devil Advocate (${row.arm || 'gate'}) flagged MAKER_ONLY on ${mkt} ${side || row.side || ''} (${reasonText}). Use \`poly-ledger ambush\` (0%-fee Maker) instead of Taker \`add\`.`,
       };
     }
   }
@@ -707,12 +716,12 @@ function validateAddSegment(segment, opts, isAmbush = false) {
             };
           }
           if (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1') {
-            const devilErr = requireDevilReview(db, [{ market, side }], nowMs);
+            const devilErr = requireDevilReview(db, [{ market, side }], nowMs, isAmbush);
             if (devilErr) return devilErr;
           }
         }
       } else if (mode === 'active' && (opts.requireDevilReview ?? process.env.POLYKIT_DEVIL_AB === '1')) {
-        const devilErr = requireDevilReview(db, [{ market, side }], opts.now ?? Date.now());
+        const devilErr = requireDevilReview(db, [{ market, side }], opts.now ?? Date.now(), isAmbush);
         if (devilErr) return devilErr;
       }
     } finally {

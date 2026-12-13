@@ -193,16 +193,56 @@ describe('poly-devil independent reviewer, A/B telemetry, and risk guard', () =>
     const now = Date.UTC(2026, 11, 12, 12, 0, 0);
     let fetchCalls = 0;
 
-    // 1. Retail YES longshot (<0.25) with insufficient edge -> deterministic KILL even on inline arm (0 LLM calls!)
+    // 1. Retail YES longshot (<0.25) with positive adjusted edge -> deterministic CAUTION (MAKER_ONLY)
+    // with 0 LLM calls: blocks Taker `add` (P3_DEVIL_MAKER_ONLY) while unblocking Maker `ambush` (P0-2).
     const longshotReport = makeReport('0xlongshot');
     longshotReport.yes = { ...longshotReport.yes, bestBid: 0.15, bestAsk: 0.16, vwapPrice: 0.16, effectiveCostWithFee: 0.16 };
-    const killLongshot = await runDevilReview({
+    const makerOnlyLongshot = await runDevilReview({
       dbPath, marketId: '0xlongshot', side: 'YES', priorProbYes: 0.22, sizeUsd: 30, forceArm: 'inline', nowMs: now,
       inspectFn: async () => longshotReport, newsFn: async () => [],
       fetchImpl: (async () => { fetchCalls += 1; throw new Error('must not call LLM'); }) as typeof fetch,
     });
-    expect(killLongshot.row.verdict).toBe('KILL');
-    expect(killLongshot.row.reason).toContain('deterministic-veto');
+    expect(makerOnlyLongshot.row.verdict).toBe('CAUTION');
+    expect(makerOnlyLongshot.row.reason).toContain('MAKER_ONLY');
+    expect(fetchCalls).toBe(0);
+
+    // Risk guard MUST still block Taker `add` with P3_DEVIL_MAKER_ONLY, while allowing Maker `ambush`!
+    const { evaluateToolCall } = requireCjs(GUARD_PATH);
+    const takerAddCmd = `poly-ledger add --market 0xlongshot --side YES --size 15 --price 0.16 --prob 0.22 --confidence 0.75 --strategy catalyst-news-lag --theme crypto --thesis "Longshot taker must stay blocked"`;
+    const takerBlocked = evaluateToolCall(
+      { tool_name: 'Bash', tool_input: { command: takerAddCmd } },
+      { dbPath, now, requireDevilReview: true },
+    );
+    expect(takerBlocked.blocked).toBe(true);
+    expect(takerBlocked.code).toBe('P3_DEVIL_MAKER_ONLY');
+
+    const makerAmbushCmd = `poly-ledger ambush --market 0xlongshot --side YES --size 15 --limit-price 0.15 --prob 0.22 --confidence 0.75 --strategy catalyst-news-lag --theme crypto --thesis "Longshot passive maker ambush allowed"`;
+    const makerAllowed = evaluateToolCall(
+      { tool_name: 'Bash', tool_input: { command: makerAmbushCmd } },
+      { dbPath, now, requireDevilReview: true },
+    );
+    expect(makerAllowed.blocked).toBe(false);
+
+    // Subagent arm MUST also preserve deterministic MAKER_ONLY (hardVeto: true, 0 LLM calls)
+    const subagentMakerOnly = await runDevilReview({
+      dbPath, marketId: '0xlongshot-sub', side: 'YES', priorProbYes: 0.22, sizeUsd: 30, forceArm: 'subagent', nowMs: now + 500,
+      inspectFn: async () => longshotReport, newsFn: async () => [],
+      fetchImpl: (async () => { fetchCalls += 1; throw new Error('must not call LLM on subagent MAKER_ONLY'); }) as typeof fetch,
+    });
+    expect(subagentMakerOnly.row.verdict).toBe('CAUTION');
+    expect(subagentMakerOnly.row.reason).toContain('MAKER_ONLY');
+    expect(fetchCalls).toBe(0);
+
+    // Thin-book KILL (Step 3) MUST still take precedence over MAKER_ONLY (<0.25 with thin depth -> KILL)
+    const thinLongshot = makeReport('0xthinlong');
+    thinLongshot.yes = { ...thinLongshot.yes, bestBid: 0.15, bestAsk: 0.16, vwapPrice: 0.16, effectiveCostWithFee: 0.16, sufficientDepth: false, depthWithin4cUsd: 5 };
+    const thinKilled = await runDevilReview({
+      dbPath, marketId: '0xthinlong', side: 'YES', priorProbYes: 0.22, sizeUsd: 30, forceArm: 'subagent', nowMs: now + 700,
+      inspectFn: async () => thinLongshot, newsFn: async () => [],
+      fetchImpl: (async () => { fetchCalls += 1; throw new Error('must not call LLM'); }) as typeof fetch,
+    });
+    expect(thinKilled.row.verdict).toBe('KILL');
+    expect(thinKilled.row.reason).toContain('thin book');
     expect(fetchCalls).toBe(0);
 
     // 2. UMA HIGH risk -> deterministic KILL on subagent arm with 0 LLM calls
