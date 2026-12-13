@@ -285,22 +285,32 @@ describe('poly-devil independent reviewer, A/B telemetry, and risk guard', () =>
     expect(killInvert.row.reason).toContain('did you pass pNo=');
     expect(fetchCalls).toBe(0);
 
-    // 5. PM-LIVE-CALIBRATION: NO-side retail longshot (<0.25) with thin edge -> deterministic
-    // KILL on the NO side. The favorite-longshot bias attaches to PRICE, not side, so the
-    // pre-gate must KILL a low NO ask exactly as it does a low YES ask. NO @ 0.16 with
-    // pYes=0.80 -> NO win prob 0.20, raw edge 4% - 3% haircut = 1% < 8% hurdle -> KILL.
+    // 5. PM-LIVE-CALIBRATION: NO-side retail longshot (<0.25) mirrors YES parity:
+    // positive adjusted edge (NO @ 0.16, pYes=0.80 -> +1% adj edge > 0) returns
+    // deterministic CAUTION (MAKER_ONLY) so passive Maker `ambush` works while Taker `add` stays blocked,
+    // and non-positive adjusted edge (pYes=0.83 -> -2% adj edge <= 0) returns deterministic KILL.
     const noLongshotReport = makeReport('0xnolongshot');
     noLongshotReport.no = { ...noLongshotReport.no, bestBid: 0.15, bestAsk: 0.16, vwapPrice: 0.16, effectiveCostWithFee: 0.16 };
-    const killNoLongshot = await runDevilReview({
+    const makerNoLongshot = await runDevilReview({
       dbPath, marketId: '0xnolongshot', side: 'NO', priorProbYes: 0.80, sizeUsd: 30, forceArm: 'inline', nowMs: now + 3000,
       inspectFn: async () => noLongshotReport, newsFn: async () => [],
       fetchImpl: (async () => { fetchCalls += 1; throw new Error('must not call LLM'); }) as typeof fetch,
     });
-    expect(killNoLongshot.row.verdict).toBe('KILL');
-    expect(killNoLongshot.row.reason).toContain('deterministic-veto');
-    // Pin the veto to the longshot guard specifically (PASSIVE_MAKER_ONLY / RETAIL_LONGSHOT_NO),
-    // not the shared `deterministic-veto` prefix that UMA-HIGH and thin-book vetoes also emit.
-    expect(killNoLongshot.row.reason).toContain('PASSIVE_MAKER_ONLY');
+    expect(makerNoLongshot.row.verdict).toBe('CAUTION');
+    expect(makerNoLongshot.row.reason).toContain('MAKER_ONLY');
+    expect(makerNoLongshot.row.reason).toContain('PASSIVE_MAKER_ONLY');
+
+    const killNoReport = makeReport('0xnolongshot-kill');
+    killNoReport.no = { ...noLongshotReport.no };
+    const killNoNegEdge = await runDevilReview({
+      dbPath, marketId: '0xnolongshot-kill', side: 'NO', priorProbYes: 0.83, sizeUsd: 30, forceArm: 'inline', nowMs: now + 3500,
+      inspectFn: async () => killNoReport, newsFn: async () => [],
+      fetchImpl: (async () => { fetchCalls += 1; throw new Error('must not call LLM'); }) as typeof fetch,
+    });
+    expect(killNoNegEdge.row.verdict).toBe('KILL');
+    expect(killNoNegEdge.row.reason).toContain('deterministic-veto');
+    expect(killNoNegEdge.row.reason).toContain('SKIP_NEGATIVE_EDGE');
+    expect(killNoNegEdge.row.reason).toContain('RETAIL_LONGSHOT_NO');
     expect(fetchCalls).toBe(0);
   });
 });
