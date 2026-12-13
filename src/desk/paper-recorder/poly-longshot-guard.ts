@@ -78,6 +78,37 @@ function round4(n: number): number {
   return Object.is(r, -0) ? 0 : r;
 }
 
+/**
+ * EVERGREEN-INVARIANT-POLY-LONGSHOT-GUARD (BUG-3): round4 is NOT overflow-safe.
+ * For |n| > Number.MAX_VALUE / 10_000 ≈ 1.7977e304, `n * 10_000` overflows to ±Infinity,
+ * `Math.round(±Infinity)` is ±Infinity, and `±Infinity / 10_000` is ±Infinity — but
+ * `Number.isFinite` accepted such rawNetEdge values on input (MAX_VALUE, 1e308 pass the
+ * validation gate), so the guard could return `adjustedNetEdge = ±Infinity` while still
+ * emitting ALLOW / allowTaker=true. Downstream `poly-devil-deterministic-gate.ts` gates
+ * MAKER_ONLY on `adjustedNetEdge > 0` (Infinity > 0 is true), so a corrupted edge would be
+ * laundered into a CAUTION verdict instead of failing closed. Clamp the rounded result back
+ * to a finite value, preserving sign. NaN (unreachable from the validated call site) also
+ * fails closed to -MAX_VALUE → SKIP_NEGATIVE_EDGE.
+ */
+function round4Safe(n: number): number {
+  const r = round4(n);
+  if (Number.isNaN(r)) return -Number.MAX_VALUE;
+  if (!Number.isFinite(r)) return r > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE;
+  return r;
+}
+
+/**
+ * EVERGREEN-INVARIANT-POLY-LONGSHOT-GUARD (review MEDIUM): bps display conversion is also
+ * overflow-prone — `MAX_VALUE * 10_000` re-overflows to Infinity, so reason/formatter strings
+ * would emit "Infinitybps" for clamped edges. Clamp the bps value to ±MAX_VALUE so display
+ * strings never contain Infinity/NaN regardless of the underlying edge magnitude.
+ */
+function bpsOf(edge: number): number {
+  const bps = edge * 10_000;
+  if (!Number.isFinite(bps)) return bps > 0 ? Number.MAX_VALUE : -Number.MAX_VALUE;
+  return Math.round(bps);
+}
+
 export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): LongshotGuardResult {
   if (input.side !== 'YES' && input.side !== 'NO') {
     throw new RangeError(`side must be YES or NO, received ${String(input.side)}`);
@@ -119,7 +150,7 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
     haircutBps = 0;
   }
 
-  const adjustedNetEdge = round4(input.rawNetEdge - haircutBps / 10_000);
+  const adjustedNetEdge = round4Safe(input.rawNetEdge - haircutBps / 10_000);
 
   if (adjustedNetEdge <= 0) {
     return {
@@ -128,7 +159,7 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
       haircutBps,
       adjustedNetEdge,
       allowTaker: false,
-      reason: `Net edge ${(adjustedNetEdge * 10_000).toFixed(0)}bps <= 0 after ${haircutBps}bps favorite-longshot haircut (${band})`,
+      reason: `Net edge ${bpsOf(adjustedNetEdge)}bps <= 0 after ${haircutBps}bps favorite-longshot haircut (${band})`,
     };
   }
 
@@ -209,11 +240,11 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
     adjustedNetEdge,
     allowTaker: takerPermitted,
     reason: hasOracle
-      ? `Primary-source oracle exempts ${band} haircut (netEdge=+${Math.round(adjustedNetEdge * 10_000)}bps${!takerPermitted ? ', maker-only' : ''})`
-      : `Cleared ${band} calibration check (haircut=${haircutBps}bps, adjEdge=+${Math.round(adjustedNetEdge * 10_000)}bps${!takerPermitted ? ', maker-only' : ''})`,
+      ? `Primary-source oracle exempts ${band} haircut (netEdge=+${bpsOf(adjustedNetEdge)}bps${!takerPermitted ? ', maker-only' : ''})`
+      : `Cleared ${band} calibration check (haircut=${haircutBps}bps, adjEdge=+${bpsOf(adjustedNetEdge)}bps${!takerPermitted ? ', maker-only' : ''})`,
   };
 }
 
 export function formatLongshotCalibrationLine(res: LongshotGuardResult): string {
-  return `Calibration: ${res.band} | action=${res.action} | haircut=${res.haircutBps}bps | adjEdge=${Math.round(res.adjustedNetEdge * 10_000)}bps (${res.reason})`;
+  return `Calibration: ${res.band} | action=${res.action} | haircut=${res.haircutBps}bps | adjEdge=${bpsOf(res.adjustedNetEdge)}bps (${res.reason})`;
 }
