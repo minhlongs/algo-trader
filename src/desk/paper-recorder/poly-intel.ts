@@ -76,6 +76,7 @@ export function alignedGapBps(
   side: 'YES' | 'NO',
 ): number | null {
   if (!intel.kalshi || polyYesMid === null || !Number.isFinite(polyYesMid)) return null;
+  if (!Number.isFinite(intel.kalshi.yesMid)) return null; // H1 fix: guard NaN kalshi.yesMid
   const rawBps = (intel.kalshi.yesMid - polyYesMid) * 10_000;
   return Math.round(side === 'YES' ? rawBps : -rawBps);
 }
