@@ -94,7 +94,16 @@ export function generateKyChinhProposals(input: {
   readonly nowMs?: number;
 }): KyChinhProposal[] {
   const { posture } = input;
-  if (posture.mode === 'AN_BINH' || !posture.allowTakerCrossing || posture.maxStakeUsd < 10) {
+  // Fail-closed posture gate: NaN/Infinity maxStakeUsd previously slipped past `< 10`
+  // (NaN comparisons are always false) and propagated NaN leg sizes into proposals;
+  // non-finite minNetEdge would silently disable the weightedEdge gate. (BUG-1 fix)
+  if (
+    posture.mode === 'AN_BINH' ||
+    !posture.allowTakerCrossing ||
+    !Number.isFinite(posture.maxStakeUsd) ||
+    posture.maxStakeUsd < 10 ||
+    !Number.isFinite(posture.minNetEdge)
+  ) {
     return [];
   }
   const bankrollUsd = resolveEffectiveBankrollUsd(input.bankrollUsd);
@@ -122,11 +131,12 @@ export function generateKyChinhProposals(input: {
     const sizing = sizePair(chinh, ky, posture, bankrollUsd);
     if (!sizing) continue;
 
-    const kalshiQuote = chinh.kalshiMatch
-      ? toKalshiVenueL2Quote(chinh.kalshiMatch, nowMs)
-      : ky.kalshiMatch
-        ? toKalshiVenueL2Quote(ky.kalshiMatch, nowMs)
-        : null;
+    // CHINH-priority Kalshi quote with fallback: if CHINH's match exists but fails
+    // conversion (e.g. NaN/0/1 mid with no bid/ask), fall back to KY's match instead
+    // of treating the pair as unquoted. (BUG-2 fix)
+    const kalshiQuote =
+      (chinh.kalshiMatch ? toKalshiVenueL2Quote(chinh.kalshiMatch, nowMs) : null) ??
+      (ky.kalshiMatch ? toKalshiVenueL2Quote(ky.kalshiMatch, nowMs) : null);
     const isNegRiskPair = chinh.isNegRisk || ky.isNegRisk;
     const normTheme = chinh.theme.trim().toLowerCase();
     if (!isNegRiskPair && !kalshiQuote) continue;
