@@ -136,9 +136,23 @@ export class StreamerBrain extends StreamerWs {
     );
 
     // P0 Stop Re-Audit on bleeding open position
+    // PM-LIVE-MUOCI: calibration-hold positions are exempt from thesis-broken-reaudit
+    // exit. They are designed to "hold to binary settle" — the brain's live probability
+    // verdict should not override the hold-to-settle strategy on moderate adverse moves.
     if (task.tradeId) {
       const openTrade = this.openTrades.get(task.tradeId);
       if (openTrade) {
+        const isCalHold = String(openTrade.strategy || '').trim().toLowerCase() === 'calibration-hold';
+        if (isCalHold) {
+          // PM-LIVE-MUOCI: explicit return to prevent fall-through to entry evaluation.
+          // While the tick guards now prevent calibration-hold re-audit tasks from being
+          // enqueued, this defensive return ensures that if such a task ever existed,
+          // it would not trigger a second position on the same market. The active-mode
+          // entry gate has a same-conditionId duplicate-open check, but shadow-mode
+          // calibration-hold trades are not visible to it, so fall-through could open
+          // a second active position on the same market.
+          return;
+        }
         const pWin = openTrade.side === 'YES' ? verdict.probability : 1 - verdict.probability;
         const liveBid = openTrade.side === 'YES' ? report.yes.bestBid : report.no.bestBid;
         if (liveBid !== null && pWin < liveBid - 0.02) {

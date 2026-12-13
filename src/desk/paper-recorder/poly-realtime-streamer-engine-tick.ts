@@ -48,6 +48,10 @@ export class StreamerTick extends StreamerExecution {
         );
       } else if (clvBps <= -1000) {
         // Hard stop-reaudit: position deeply adverse, P0 brain re-audit
+        // PM-LIVE-MUOCI: keep watch event for telemetry, but skip brain enqueue for
+        // calibration-hold. They are designed to "hold to binary settle" per the
+        // calibration selector, so triggering a brain re-audit that can fire
+        // thesis-broken-reaudit exit defeats the hold-to-settle strategy.
         this.onWatchEvent?.({
           trigger: 'ADVERSE_OPEN_POSITION',
           reason: `open trade ${trade.id} clv=${clvBps}bps`,
@@ -65,16 +69,18 @@ export class StreamerTick extends StreamerExecution {
             question: tm.question,
           },
         });
-        const lastAudit = this.reauditCooldown.get(trade.id) ?? 0;
-        if (now - lastAudit > 10 * 60_000) {
-          this.reauditCooldown.set(trade.id, now);
-          this.enqueueBrainTask({
-            conditionId: tm.conditionId,
-            priority: 0,
-            reason: `stop-reaudit clv=${clvBps}bps`,
-            queuedAt: now,
-            tradeId: trade.id,
-          });
+        if (!isCalibrationHold) {
+          const lastAudit = this.reauditCooldown.get(trade.id) ?? 0;
+          if (now - lastAudit > 10 * 60_000) {
+            this.reauditCooldown.set(trade.id, now);
+            this.enqueueBrainTask({
+              conditionId: tm.conditionId,
+              priority: 0,
+              reason: `stop-reaudit clv=${clvBps}bps`,
+              queuedAt: now,
+              tradeId: trade.id,
+            });
+          }
         }
       } else if (clvBps <= EARLY_WARNING_CLV_BPS) {
         // PM-05 early-warning: position moderately adverse (e.g. -500 bps on
@@ -82,6 +88,9 @@ export class StreamerTick extends StreamerExecution {
         // the Qwen brain evaluates thesis integrity before losses deepen to the
         // hard -1000 bps threshold. Uses a separate cooldown key to avoid
         // blocking the hard-stop re-audit when CLV crosses -1000 later.
+        // PM-LIVE-MUOCI: keep watch event for telemetry, but skip brain enqueue for
+        // calibration-hold — hold-to-settle strategy must not be exited via brain
+        // re-audit on moderate adverse moves.
         this.onWatchEvent?.({
           trigger: 'ADVERSE_OPEN_POSITION',
           reason: `early-warning trade ${trade.id} clv=${clvBps}bps`,
@@ -99,17 +108,19 @@ export class StreamerTick extends StreamerExecution {
             question: tm.question,
           },
         });
-        const earlyKey = `${trade.id}:early`;
-        const lastEarlyAudit = this.reauditCooldown.get(earlyKey) ?? 0;
-        if (now - lastEarlyAudit > 10 * 60_000) {
-          this.reauditCooldown.set(earlyKey, now);
-          this.enqueueBrainTask({
-            conditionId: tm.conditionId,
-            priority: 1,
-            reason: `early-warning-reaudit clv=${clvBps}bps`,
-            queuedAt: now,
-            tradeId: trade.id,
-          });
+        if (!isCalibrationHold) {
+          const earlyKey = `${trade.id}:early`;
+          const lastEarlyAudit = this.reauditCooldown.get(earlyKey) ?? 0;
+          if (now - lastEarlyAudit > 10 * 60_000) {
+            this.reauditCooldown.set(earlyKey, now);
+            this.enqueueBrainTask({
+              conditionId: tm.conditionId,
+              priority: 1,
+              reason: `early-warning-reaudit clv=${clvBps}bps`,
+              queuedAt: now,
+              tradeId: trade.id,
+            });
+          }
         }
       }
     }
