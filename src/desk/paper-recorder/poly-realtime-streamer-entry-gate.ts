@@ -71,13 +71,14 @@ export async function attemptLiveOrderbookEntry(
   ensureTournamentStrategies(store, now);
   const armName = candidate.strategyArm.trim().toLowerCase();
   const arm = store.getStrategy(armName);
-  const mode: 'active' | 'shadow' = arm?.status === 'pruned' ? 'shadow' : 'active';
+  const theme = inferMarketTheme(candidate.question, candidate.description);
+  // Post-72h Sprint fix: route barrier-vol-quant on eth-crypto strictly to shadow-only
+  const forcedShadowTheme = armName === 'barrier-vol-quant' && theme === 'eth-crypto';
+  const mode: 'active' | 'shadow' = arm?.status === 'pruned' || forcedShadowTheme ? 'shadow' : 'active';
   const banditMult =
     mode === 'active' && arm && Number.isFinite(arm.kelly_multiplier) && arm.kelly_multiplier > 0
       ? arm.kelly_multiplier
       : 1.0;
-
-  const theme = inferMarketTheme(candidate.question, candidate.description);
 
   let warPosture: WarPostureState | null = null;
   if (mode === 'active') {
@@ -178,6 +179,10 @@ export async function attemptLiveOrderbookEntry(
     yEdge >= nEdge && yEdge > 0 ? 'YES' : nEdge > 0 ? 'NO' : null;
   if (!side) {
     return { entered: false, reason: 'no positive side vs live CLOB asks' };
+  }
+  // Post-fetch dedupe guard prevents duplicate millisecond entries across async book fetches
+  if (mode === 'active' && store.hasOpenTradeForMarket(candidate.conditionId)) {
+    return { entered: false, reason: `duplicate open active market (${candidate.conditionId}, ${side})` };
   }
 
   const uma = scanUmaResolutionTraps(candidate.question, candidate.description, candidate.endDateIso, now);

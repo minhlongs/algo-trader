@@ -170,10 +170,14 @@ export class SqlitePaperStore {
     return updateTradeMtm(this.db, id, mtm);
   }
 
-  /** Close an open trade early into live CLOB bid liquidity before market resolution. */
+  /**
+   * Close an open trade early into live CLOB bid liquidity before market resolution.
+   * Pass `mid` (the book mid the exit was priced from) so the row's `clv_bps`
+   * reflects the realized closing line instead of the last pre-close MTM tick.
+   */
   closeEarly(
     id: string,
-    payload: { exitPrice: number; pnl: number; reason: string; closedAt: number },
+    payload: { exitPrice: number; pnl: number; reason: string; closedAt: number; mid?: number | null },
   ): boolean {
     return closeEarly(this.db, id, payload);
   }

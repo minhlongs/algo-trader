@@ -17,6 +17,7 @@ import {
 import {
   DAILY_RESOLVING_CALIBRATION_FLOOR_USD,
   DAILY_RESOLVING_UNIVERSE_FLOOR_USD,
+  compareUniverseStarvationPriority,
 } from './poly-realtime-streamer-starvation';
 import type { TrackedMarket } from './poly-realtime-streamer-types';
 import { StreamerCore } from './poly-realtime-streamer-engine-core';
@@ -156,7 +157,15 @@ export class StreamerUniverse extends StreamerCore {
       if (!this.subscribedTokens.has(noTok)) newTokens.push(noTok);
     };
 
-    const sorted = [...gammaMarkets].sort((a, b) => b.volume24hr - a.volume24hr).slice(0, this.maxMarkets);
+    // PM-LIVE-LINTER (wave 107): under an active starvation streak the universe
+    // sort prioritizes daily-resolving (24h..72h) markets so they survive the
+    // `maxMarkets` cap instead of being evicted by high-volume non-daily markets.
+    // Discovery-side only — the entry-gate edge floors, UMA traps and
+    // `poly-risk-guard.cjs` invariants are untouched. Non-starvation sort is
+    // byte-identical to the prior raw-volume order.
+    const sorted = [...gammaMarkets]
+      .sort((a, b) => compareUniverseStarvationPriority(a, b, now, starvation))
+      .slice(0, this.maxMarkets);
     for (const m of sorted) {
       if (m.yesTokenId && m.noTokenId) {
         registerTracked(m, m.yesTokenId, m.noTokenId);

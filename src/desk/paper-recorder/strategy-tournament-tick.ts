@@ -124,7 +124,19 @@ export async function runTournamentTick(
     const mode = (t.mode ?? 'active') as 'active' | 'shadow';
 
     if (opts.autoExit && !isCalibrationHoldPosition(t) && rawBid !== null && liqPrice >= 0.95) {
-      if (store.closeEarly(t.id, { exitPrice: liqPrice, pnl: mtmPnl, reason: 'auto-tp-95c', closedAt: now })) {
+      if (
+        store.closeEarly(t.id, {
+          exitPrice: liqPrice,
+          pnl: mtmPnl,
+          reason: 'auto-tp-95c',
+          closedAt: now,
+          // PM-LIVE-V5TIE: `clvBps` above was computed from this same `mid` and
+          // handed to updateTradeMtm, but that write is gated to status='open'
+          // and this close flips the row — pass the mid so the closed row keeps
+          // the realized closing line instead of freezing the pre-close tick.
+          mid,
+        })
+      ) {
         autoExited++;
         exitAlerts.push({
           tradeId: t.id,
@@ -157,24 +169,12 @@ export async function runTournamentTick(
         signal: 'TAKE_PROFIT',
         note: `Captured ${Math.round(capturedRatio * 100)}% of max upside (liq=${liqPrice.toFixed(3)})`,
       });
-    } else if (clvBps <= -1200 && !isCalibrationHoldPosition(t)) {
-      exitAlerts.push({
-        tradeId: t.id,
-        marketId: t.market_id,
-        strategy: t.strategy,
-        mode,
-        side: t.side,
-        entryPrice: t.entry_price,
-        liqPrice,
-        mtmPnl,
-        clvBps,
-        signal: 'STOP_LOSS_WARNING',
-        note: `Adverse move ${clvBps}bps — re-verify primary news or close-early`,
-      });
     } else if (!isCalibrationHoldPosition(t)) {
-      // PM-02 fix: relative drawdown stop-loss for low-price contracts where absolute CLV is insufficient
+      // Binary anti-whipsaw stop-loss warning: require >= 2h hold AND extreme adverse
+      // (clv <= -1500 bps AND drawdown <= -35%) so intraday spread noise does not trigger churn.
+      const heldHoursForSl = Math.max(0, (now - t.created_at) / 3_600_000);
       const drawdownPct = mtmPnl / t.size_usd;
-      if (drawdownPct <= -0.25) {
+      if (heldHoursForSl >= 2 && clvBps <= -1500 && drawdownPct <= -0.35) {
         exitAlerts.push({
           tradeId: t.id,
           marketId: t.market_id,
@@ -186,7 +186,7 @@ export async function runTournamentTick(
           mtmPnl,
           clvBps,
           signal: 'STOP_LOSS_WARNING',
-          note: `Relative drawdown ${(drawdownPct * 100).toFixed(1)}% — capital protection stop-loss triggered (entry=${t.entry_price.toFixed(3)})`,
+          note: `Extreme adverse ${clvBps}bps & drawdown ${(drawdownPct * 100).toFixed(1)}% after ${heldHoursForSl.toFixed(1)}h — re-verify thesis or close-early`,
         });
       }
     }

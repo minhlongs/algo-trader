@@ -82,7 +82,26 @@ export class StreamerExecution extends StreamerUniverse {
       const exitPrice = round4(Math.max(0.001, bestBid * (1 - feeRate)));
       const shares = trade.size_usd / trade.entry_price;
       const pnl = round2(shares * exitPrice - trade.size_usd);
-      if (this.store.closeEarly(trade.id, { exitPrice, pnl, reason, closedAt: now })) {
+      // PM-LIVE-V5TIE: this path closes the row directly, bypassing
+      // closeTradeEarlyLive, so it must stamp the realized closing line itself.
+      // Mid falls back to the bid when the book has no ask side; that biases CLV
+      // adverse (bid <= mid), which errs toward flagging on the `clv <= -350`
+      // finding gate rather than hiding a loss. Same fallback as
+      // strategy-tournament-exit.ts.
+      const validAsks = (book?.asks ?? [])
+        .map((a) => Number(a.price))
+        .filter((p) => Number.isFinite(p) && p > 0);
+      const bestAsk = validAsks.length > 0 ? Math.min(...validAsks) : null;
+      const mid = bestAsk !== null && bestAsk > 0 ? (bestBid + bestAsk) / 2 : bestBid;
+      if (
+        this.store.closeEarly(trade.id, {
+          exitPrice,
+          pnl,
+          reason,
+          closedAt: now,
+          mid,
+        })
+      ) {
         this.openTrades.delete(trade.id);
         this.earlyExitsCount++;
         const sign = pnl >= 0 ? '+' : '';

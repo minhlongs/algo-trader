@@ -345,7 +345,17 @@ describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate',
       if (!String(dirty.stdout || '').trim()) {
         expect(okAfterFix.status, okAfterFix.stderr).toBe(0);
       } else {
-        expect(okAfterFix.stderr).not.toContain('C6_REPEAT_TOOL_LOOP');
+        // With a dirty candidate tree the guard's frozen-OOS gate denies EVERY
+        // merge attempt, including the "remediated" one — the remediation the
+        // test simulates (a completed reviewer chain) cannot clear a dirty tree.
+        // The two prior attempts have already tripped the C6 repeat counter, so
+        // asserting the marker is absent here is self-defeating: it can only pass
+        // on a clean tree, which is the branch above. Assert the real invariant
+        // instead — the merge stays blocked by the pre-merge gate, and the C6
+        // marker is appended to that denial rather than replacing it.
+        expect(okAfterFix.status, okAfterFix.stderr).toBe(2);
+        expect(okAfterFix.stderr).toContain('Cannot run `git merge`');
+        expect(okAfterFix.stderr).toContain('C6_REPEAT_TOOL_LOOP');
       }
     } finally {
       fs.rmSync(remediateDir, { recursive: true, force: true });

@@ -457,14 +457,11 @@ describe('PolyKit v2 Evolutionary Multi-Strategy Bandit Tournament', () => {
     // Verify MTM marks updated
     expect(report.mtmMarked).toBe(2);
 
-    // PM-02 fix 1: relative drawdown stop-loss triggered for low-price entry
+    // Post-72h binary anti-whipsaw: -300bps CLV / -32% drawdown does NOT trigger noisy STOP_LOSS_WARNING
     const drawdownAlert = report.exitAlerts.find(
       (a) => a.tradeId === 'pm02-lowprice' && a.signal === 'STOP_LOSS_WARNING',
     );
-    expect(drawdownAlert).toBeDefined();
-    expect(drawdownAlert!.note).toContain('Relative drawdown');
-    // Actual drawdown: entry=0.11, liq≈0.08 -> mtmPnl≈-16.36, drawdown=-32.7%
-    expect(drawdownAlert!.note).toMatch(/Relative drawdown -\d+\.\d+%/);
+    expect(drawdownAlert).toBeUndefined();
 
     // PM-02 fix 2: stale untagged position rotation triggered
     const rotationAlert = report.exitAlerts.find(

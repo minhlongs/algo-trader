@@ -20,9 +20,10 @@ import { evaluateStrategyTournament } from './strategy-tournament-bandit';
 import { ensureTournamentStrategies } from './strategy-tournament-seeding';
 import { CALIBRATION_HOLD_STRATEGY, isCalibrationHoldPosition } from './strategy-tournament-tick';
 
-export const MIN_STOP_LOSS_HOLD_MS = 30 * 60_000;
-export const EXTREME_SL_CLV_BPS = -1200;
-export const EXTREME_SL_LOSS_RATIO = -0.25;
+export const MIN_STOP_LOSS_HOLD_MS = 2 * 60 * 60_000;
+export const EXTREME_SL_CLV_BPS = -1500;
+export const EXTREME_SL_LOSS_RATIO = -0.35;
+export const EVOLVE_COOLDOWN_MS = 24 * 60 * 60_000;
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -127,10 +128,12 @@ export async function closeTradeEarlyLive(
     );
   }
 
-  // Guard 4: Minimum 30m hold guard for stop-loss unless extreme adverse move.
-  if (isStopLoss && holdMs < MIN_STOP_LOSS_HOLD_MS && !isExtremeAdverse) {
+  // Guard 4: Binary anti-whipsaw stop-loss guard — require >= 2h hold AND extreme adverse move
+  // (clv <= -1500 bps AND lossRatio <= -35%) so short-horizon binary trades aren't whipsawed on -5c noise.
+  // `thesis-broken` remains immediately allowed when primary news/oracle invalidates the thesis.
+  if (isStopLoss && (holdMs < MIN_STOP_LOSS_HOLD_MS || !isExtremeAdverse)) {
     throw new Error(
-      `Stop-loss blocked for "${tradeId}": hold ${Math.round(holdMs / 60_000)}m < 30m minimum without extreme adverse move (clv=${clvBps}bps, lossRatio=${(lossRatio * 100).toFixed(1)}%)`,
+      `Stop-loss blocked for "${tradeId}": binary anti-whipsaw requires hold >= 2h AND extreme adverse (hold=${Math.round(holdMs / 60_000)}m, clv=${clvBps}bps, lossRatio=${(lossRatio * 100).toFixed(1)}%)`,
     );
   }
 
@@ -139,6 +142,10 @@ export async function closeTradeEarlyLive(
     pnl,
     reason: opts.reason.trim() || 'manual-early-exit',
     closedAt,
+    // PM-LIVE-V5TIE: persist the realized closing line measured from the same
+    // mid the guards above just used, so the ledger stops carrying the stale
+    // last-MTM-tick value after an early exit.
+    mid,
   });
   if (!ok) throw new Error(`Failed to close trade "${tradeId}"`);
 
@@ -166,6 +173,21 @@ export function evolveStrategyArm(
   }
   if (cleanHyp.length < 10) {
     throw new Error('--hypothesis must be at least 10 characters explaining the failure diagnosed');
+  }
+
+  // Enforce 24h evolution cooldown on active arms (freshly pruned arms may evolve once to enter shadow proof)
+  const existingArm = store.getStrategy(norm);
+  if (
+    existingArm &&
+    existingArm.status === 'active' &&
+    existingArm.generation >= 2 &&
+    Number.isFinite(existingArm.updated_at) &&
+    now - existingArm.updated_at < EVOLVE_COOLDOWN_MS
+  ) {
+    const hoursLeft = ((EVOLVE_COOLDOWN_MS - (now - existingArm.updated_at)) / 3_600_000).toFixed(1);
+    throw new Error(
+      `EVOLVE_RATE_LIMITED: strategy "${norm}" (gen ${existingArm.generation}) already evolved within 24h (${hoursLeft}h cooldown remaining)`,
+    );
   }
 
   const beforeBoard = evaluateStrategyTournament(store, { now });

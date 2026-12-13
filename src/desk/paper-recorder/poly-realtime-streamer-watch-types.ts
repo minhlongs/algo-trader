@@ -163,6 +163,15 @@ export interface PolySessionHandoff {
   lastSummary: string;
   tradesEnteredLastTurn: number;
   consecutiveZeroTradeTurns: number;
+  /**
+   * PM-LIVE-LINTER (wave 109): ms-until timestamp through which the wave-91
+   * `skipped-low-edge` drain cap stays engaged. Stamped by the writer on every
+   * write made under an active starvation streak and latched for one
+   * `STARVATION_SKIP_CAP_MINUTES` window afterwards so the relief does not
+   * chatter off on the first trade. Absent on legacy handoff files (the reader
+   * then falls back to the pre-wave-109 instantaneous-streak gate).
+   */
+  skipReliefUntilMs?: number;
   recommendedNextMode: PolyRunMode;
   watchPositions: string[];
   skipMarkets: Record<string, PolySkipEntry>;
@@ -178,6 +187,7 @@ export interface WritePolyHandoffInput {
   skipMarketIds?: string[];
   skipReason?: string;
   skipTtlMin?: number;
+  strictHexSkipIds?: boolean;
   firstSafeStep: string;
 }
 
