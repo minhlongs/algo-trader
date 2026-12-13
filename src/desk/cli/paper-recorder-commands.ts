@@ -1399,7 +1399,10 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
     .action(async (tradeId: string, opts: { reason: string; json?: boolean }) => {
       const store = openStore();
       try {
-        const res = await closeTradeEarlyLive(store, tradeId.trim(), { reason: opts.reason });
+        const res = await closeTradeEarlyLive(store, tradeId.trim(), {
+          reason: opts.reason,
+          caller: process.env.POLYKIT_CALLER || 'qwen-poly',
+        });
         if (opts.json) {
           process.stdout.write(JSON.stringify({ dbPath: store.dbPath, ...res }, null, 2) + '\n');
           return;

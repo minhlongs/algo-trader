@@ -293,14 +293,22 @@ export function makeSweepSnapshotCache(): (conditionId: string, sizeUsd: number)
 
 export function makeAmbushMaintenanceProbe(
   fetchSnap: (conditionId: string, sizeUsd: number) => Promise<MarketInspectionReport | null>,
+  fetchExternalFairYes?: (conditionId: string) => number | null,
 ): (amb: MakerAmbushRow) => Promise<MakerMaintenanceReport | null> {
   return async (amb) => {
     const snap = await fetchSnap(amb.condition_id, amb.size_usd);
     if (!snap) return null;
-    const sideSnap = amb.side === 'YES' ? snap.yes : snap.no;
-    const sideFair = sideSnap.microPrice ?? sideSnap.vwapPrice ?? null;
-    if (sideFair === null || !Number.isFinite(sideFair)) return null;
-    const fairYes = amb.side === 'YES' ? sideFair : 1 - sideFair;
+    // P0-1: NEVER use Polymarket's internal microPrice/vwapPrice as `currentFairProbYes`
+    // against `initialEdgeBps` (which is computed from our model's `est_prob_yes`).
+    // Internal microPrice sits within ~1-2c of `limit_price`, which caused 100% false
+    // `CANCEL_ADVERSE` self-cancellations (0/24 filled). Only compare against a true
+    // external oracle fair probability when provided; otherwise keep `amb.est_prob_yes`
+    // so maintenance still enforces toxicity >= 0.7 without self-cancelling healthy bids.
+    const extFair = fetchExternalFairYes?.(amb.condition_id) ?? null;
+    const fairYes =
+      extFair !== null && Number.isFinite(extFair) && extFair > 0 && extFair < 1
+        ? extFair
+        : amb.est_prob_yes;
     const pWinSide = amb.side === 'YES' ? amb.est_prob_yes : 1 - amb.est_prob_yes;
     const initialEdgeBps = Math.max(0, Math.round((pWinSide - amb.limit_price) * 10_000));
     const book: PolymarketTargetBook = {

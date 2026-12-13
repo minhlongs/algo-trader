@@ -47,6 +47,7 @@ export function evaluateDeterministicDevilGate(
   }
 
   // 2. Hard Veto: Jon-Becker Empirical Longshot / Negative-Edge Calibration Guard
+  let makerOnlyDecision: DeterministicDevilDecision | null = null;
   if (entryPx !== null && entryPx !== undefined && entryPx > 0 && entryPx < 1) {
     const winProb = side === 'YES' ? cleanPrior : 1 - cleanPrior;
     const guard = evaluateLongshotCalibrationGuard({
@@ -58,16 +59,33 @@ export function evaluateDeterministicDevilGate(
     if (!guard.allowTaker || guard.action === 'BLOCK_TAKER_LONGSHOT' || guard.action === 'SKIP_NEGATIVE_EDGE') {
       const haircut = guard.haircutBps / 10_000;
       const adjPYes = side === 'YES' ? clampProb(cleanPrior - haircut) : clampProb(cleanPrior + haircut);
-      const invHint =
-        side === 'NO' && cleanPrior > 0.8 && entryPx > 0.5
-          ? ` — did you pass pNo=${cleanPrior.toFixed(2)} instead of --prob <pYes=${(1 - cleanPrior).toFixed(2)}>?`
-          : '';
-      return {
-        verdict: 'KILL',
-        adjPYes,
-        reason: `deterministic-veto: ${guard.action} (${guard.reason})${invHint}`.slice(0, 220),
-        hardVeto: true,
-      };
+      // P0-2: When entryPx < 0.25 has positive adjusted edge, block Taker (`add`) via
+      // MAKER_ONLY tag in `poly-risk-guard.cjs` while allowing passive Maker (`ambush`)
+      // instead of deadlocking both paths with a hard KILL. Deferred until after Step 3
+      // so thin-book KILL still takes precedence, and `hardVeto: true` so subagent arm
+      // cannot overwrite and drop the `MAKER_ONLY` tag.
+      const isMakerOnlyEligible =
+        (guard.action === 'PASSIVE_MAKER_ONLY' || guard.action === 'BLOCK_TAKER_LONGSHOT') &&
+        guard.adjustedNetEdge > 0;
+      if (isMakerOnlyEligible) {
+        makerOnlyDecision = {
+          verdict: 'CAUTION',
+          adjPYes,
+          reason: `deterministic-caution: MAKER_ONLY (${guard.action}: ${guard.reason})`.slice(0, 220),
+          hardVeto: true,
+        };
+      } else {
+        const invHint =
+          side === 'NO' && cleanPrior > 0.8 && entryPx > 0.5
+            ? ` — did you pass pNo=${cleanPrior.toFixed(2)} instead of --prob <pYes=${(1 - cleanPrior).toFixed(2)}>?`
+            : '';
+        return {
+          verdict: 'KILL',
+          adjPYes,
+          reason: `deterministic-veto: ${guard.action} (${guard.reason})${invHint}`.slice(0, 220),
+          hardVeto: true,
+        };
+      }
     }
   }
 
@@ -80,6 +98,10 @@ export function evaluateDeterministicDevilGate(
       reason: `deterministic-veto: thin book d4c=$${sideBook.depthWithin4cUsd.toFixed(0)} < $${reqSize.toFixed(0)}`.slice(0, 220),
       hardVeto: true,
     };
+  }
+
+  if (makerOnlyDecision) {
+    return makerOnlyDecision;
   }
 
   // 4. Deterministic CAUTION: Strong opposing orderbook imbalance + opposing live tape flow

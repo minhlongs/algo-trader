@@ -258,29 +258,32 @@ describe('PolyKit v4 Honest 0%-Fee Maker Ambush, Kỳ-Chính Baskets, and WarPos
       expect(rep?.suggestedLimitPrice).toBe(0.4);
     });
 
-    it('inverts the NO-side fair (1 - microPrice) and CANCELs when the edge erodes below half', async () => {
+    it('inverts the NO-side external oracle fair and CANCELs when the edge erodes below half', async () => {
       // NO bid at 0.875 with est_prob_yes 0.04 => pWinSide 0.96, initial edge 850bps.
-      // Live NO fair 0.90 => remaining 230bps <= 0.5 * 850 => CANCEL_ADVERSE.
-      const probe = makeAmbushMaintenanceProbe(async () => snap({ no: { microPrice: 0.9 } }));
+      // External oracle fairYes 0.10 => NO fair 0.90 => remaining 230bps <= 0.5 * 850 => CANCEL_ADVERSE.
+      const probe = makeAmbushMaintenanceProbe(async () => snap({ no: { microPrice: 0.88 } }), () => 0.1);
       const rep = await probe(ambRow({ side: 'NO', limit_price: 0.875, est_prob_yes: 0.04 }));
       expect(rep?.decision).toBe('CANCEL_ADVERSE');
       expect(rep?.remainingEdgeBps).toBe(230);
     });
 
-    it('REPRICEs when the remaining edge drops below 80% of initial but stays above the cancel floor', async () => {
-      const probe = makeAmbushMaintenanceProbe(async () => snap({ yes: { microPrice: 0.46 } }));
+    it('REPRICEs when external oracle fair drops remaining edge below 80% of initial but stays above cancel floor', async () => {
+      const probe = makeAmbushMaintenanceProbe(async () => snap({ yes: { microPrice: 0.41 } }), () => 0.46);
       const rep = await probe(ambRow());
       expect(rep?.decision).toBe('REPRICE');
       expect(rep?.remainingEdgeBps).toBe(580); // 600 - 20bps buffer
       expect(rep?.suggestedLimitPrice).toBe(0.358); // 0.46 - (1000 + 20) / 10_000
     });
 
-    it('falls back to vwapPrice when microPrice is missing and returns null on a non-finite fair', async () => {
-      const vwapProbe = makeAmbushMaintenanceProbe(async () => snap({ yes: { microPrice: null, vwapPrice: 0.5 } }));
-      expect((await vwapProbe(ambRow()))?.decision).toBe('KEEP');
+    it('falls back to model est_prob_yes when no external oracle is provided (never self-cancels on internal microPrice)', async () => {
+      const noExtProbe = makeAmbushMaintenanceProbe(async () => snap({ yes: { microPrice: 0.405, vwapPrice: 0.405 } }));
+      expect((await noExtProbe(ambRow()))?.decision).toBe('KEEP');
 
-      const nanProbe = makeAmbushMaintenanceProbe(async () => snap({ yes: { microPrice: Number.NaN, vwapPrice: null } }));
-      expect(await nanProbe(ambRow())).toBeNull();
+      const nanExtProbe = makeAmbushMaintenanceProbe(
+        async () => snap({ yes: { microPrice: Number.NaN, vwapPrice: null } }),
+        () => Number.NaN,
+      );
+      expect((await nanExtProbe(ambRow()))?.decision).toBe('KEEP');
     });
 
     it('returns null when the snapshot fetch fails open (null snap)', async () => {
