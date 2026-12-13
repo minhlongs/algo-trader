@@ -21,6 +21,28 @@ export function evaluateCrossVenueParity(input: {
   feeBufferBps?: number;
   basisBufferBps?: number;
 }): CrossVenueParitySignal {
+  // Fail-closed validation: reject NaN, Infinity, out-of-bounds probabilities, negative buffers
+  if (
+    !Number.isFinite(input.polyPrice) ||
+    !Number.isFinite(input.refPriceA) ||
+    input.polyPrice < 0 ||
+    input.polyPrice > 1 ||
+    input.refPriceA < 0 ||
+    input.refPriceA > 1 ||
+    (input.refPriceB !== undefined && (!Number.isFinite(input.refPriceB) || input.refPriceB < 0 || input.refPriceB > 1)) ||
+    (input.feeBufferBps !== undefined && (!Number.isFinite(input.feeBufferBps) || input.feeBufferBps < 0)) ||
+    (input.basisBufferBps !== undefined && (!Number.isFinite(input.basisBufferBps) || input.basisBufferBps < 0))
+  ) {
+    return {
+      kind: input.kind,
+      violated: false,
+      side: null,
+      edgeBps: 0,
+      basisBufferBps: input.basisBufferBps !== undefined && Number.isFinite(input.basisBufferBps) ? input.basisBufferBps : 40,
+      reason: 'Invalid input: non-finite or out-of-bounds',
+    };
+  }
+
   const feeBps = input.feeBufferBps ?? 60;
   const basisBps = input.basisBufferBps ?? 40;
   const totalBuf = (feeBps + basisBps) / 10_000;
@@ -81,14 +103,25 @@ export function evaluateMakerQuoteMaintenance(input: {
   const maxAge = input.maxQuoteAgeMs ?? 90_000;
   const minEdge = input.minRemainingEdgeBps ?? 80;
 
+  // Fail-closed validation: reject NaN, Infinity, out-of-bounds, negative age/buffers
   if (
     input.currentFairProbYes === null ||
     !Number.isFinite(input.currentFairProbYes) ||
+    input.currentFairProbYes < 0 ||
+    input.currentFairProbYes > 1 ||
     !Number.isFinite(input.refQuoteAgeMs) ||
+    input.refQuoteAgeMs < 0 ||
     !Number.isFinite(input.toxicityScore) ||
+    input.toxicityScore < 0 ||
     !Number.isFinite(input.restingLimitPrice) ||
+    input.restingLimitPrice < 0 ||
+    input.restingLimitPrice > 1 ||
     !Number.isFinite(input.basisBufferBps) ||
+    input.basisBufferBps < 0 ||
     !Number.isFinite(input.initialEdgeBps) ||
+    input.initialEdgeBps < 0 ||
+    (input.maxQuoteAgeMs !== undefined && (!Number.isFinite(input.maxQuoteAgeMs) || input.maxQuoteAgeMs <= 0)) ||
+    (input.minRemainingEdgeBps !== undefined && !Number.isFinite(input.minRemainingEdgeBps)) ||
     input.refQuoteAgeMs > maxAge
   ) {
     return { decision: 'CANCEL_ADVERSE', remainingEdgeBps: 0, suggestedLimitPrice: null, reason: 'Reference quote stale or non-finite' };
