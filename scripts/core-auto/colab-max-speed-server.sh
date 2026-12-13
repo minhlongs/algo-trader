@@ -75,10 +75,10 @@ GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | awk 
 GPU_NAME="${GPU_NAME:-Unknown GPU}"
 
 if (( VRAM_MB >= 66560 )); then
-  # G4 96GB (97887 MiB) / H100 80GB (81559 MiB): 100% VRAM (0 CPU -ot spill), symmetric q8_0/q8_0 KV, 3x131k unified pool
-  CTX_SIZE="${CTX_SIZE:-393216}"
+  # G4 96GB (97887 MiB) / H100 80GB (81559 MiB): 100% VRAM (0 CPU -ot spill), symmetric q8_0/q8_0 KV, 5x131k unified pool
+  CTX_SIZE="${CTX_SIZE:-655360}"
   PER_SLOT_CTX="${PER_SLOT_CTX:-131072}"
-  PARALLEL="${PARALLEL:-3}"
+  PARALLEL="${PARALLEL:-5}"
   KV_TYPE_K="${KV_TYPE_K:-q8_0}"
   KV_TYPE_V="${KV_TYPE_V:-q8_0}"
   BATCH_SIZE="${BATCH_SIZE:-4096}"
