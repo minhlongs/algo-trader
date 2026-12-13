@@ -19,6 +19,8 @@ export interface DeskCockpitServerOpts {
 export interface DeskCockpitServerHandle {
   url: string;
   port: number;
+  /** The live http.Server — exposed so callers/tests can assert the ACTUAL bind address. */
+  server: http.Server;
   close: () => Promise<void>;
 }
 
@@ -147,6 +149,7 @@ export async function startDeskCockpitServer(opts: DeskCockpitServerOpts = {}): 
   return {
     url: `http://127.0.0.1:${actualPort}`,
     port: actualPort,
+    server,
     close: shutdown,
   };
 }

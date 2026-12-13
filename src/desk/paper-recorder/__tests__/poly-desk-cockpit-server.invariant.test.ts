@@ -7,12 +7,15 @@
  *
  * Locks down (code loci in poly-desk-cockpit-server.ts):
  *  S1  Port validation: startDeskCockpitServer rejects non-integer / out-of-range
- *      ports (NaN, Infinity, fractional, <0, >65535) with RangeError BEFORE any
- *      socket is opened; port 0 (ephemeral) is accepted and the handle reports the
- *      actual bound port + a 127.0.0.1-only URL.
+ *      ports (NaN, Infinity, fractional, <0, >65535) with the MODULE-SPECIFIC
+ *      RangeError message BEFORE http.createServer/listen is ever called (spy-
+ *      verified — Node itself would also throw ERR_SOCKET_BAD_PORT, so the message
+ *      + no-listen assertions are what actually lock this module's gate); port 0
+ *      (ephemeral) is accepted and the handle reports the actual bound port.
  *  S2  intervalMs clamp: createDeskCockpitServer clamps the SSE interval into
  *      [1000, 60000] and rounds — NaN/Infinity/0/negative/huge inputs never produce
- *      a NaN timer period (which would throw or spin at max frequency).
+ *      a NaN timer period; the 1s FLOOR is locked by counting SSE frames in a
+ *      2.6s window (unclamped intervalMs=0 would spin at ~1ms => hundreds of frames).
  *  S3  Method gate (read-only contract): every non-GET method => 405 'Method Not
  *      Allowed' with security headers; no route mutates state.
  *  S4  Routing: '/' and '/index.html' => 200 HTML; unknown paths => 404; query
@@ -22,15 +25,17 @@
  *      no-referrer, CSP default-src 'self'; Cache-Control: no-store on 200 content.
  *  S6  /api/snapshot: 200 JSON with liveTradingEnabled=false even when the DB path
  *      does not exist (read-only empty-snapshot contract, file never created);
- *      any builder throw is swallowed into a generic 500 {error:'snapshot_unavailable'}
- *      — no stack/filesystem detail leaks to the client.
+ *      a builder throw (dbPath = existing DIRECTORY => SqlitePaperStore open fails)
+ *      is swallowed into EXACTLY 500 {error:'snapshot_unavailable'} — no
+ *      stack/filesystem detail leaks to the client.
  *  S7  /api/stream SSE: first frame pushed immediately as `data: <json>\n\n`;
  *      content-type text/event-stream; no-cache,no-transform; Connection keep-alive.
  *  S8  Teardown: shutdown() resolves promptly even with an ACTIVE SSE client and
  *      active interval timers (clients ended, timers cleared, sockets closed);
  *      idempotent; works without listen(); server refuses connections afterwards.
  *  S9  Counterexample: SSE client that vanishes mid-stream (destroyed socket) does
- *      not crash the process — push() self-cleans via writableEnded/destroyed guard.
+ *      not crash the server — the 'close' listener cleans up the client/timer and
+ *      subsequent routes + new SSE clients keep working.
  *
  * All tests bind to port 0 (ephemeral) on 127.0.0.1 — never touches :8090/:8091.
  */
@@ -152,12 +157,18 @@ describe('poly-desk-cockpit-server (Localhost-Only Read-Only SSE Invariants)', (
       0.0001,
     ];
     for (const port of badPorts) {
-      it(`rejects invalid port ${String(port)} with RangeError before binding`, async () => {
-        await expect(startDeskCockpitServer({ port })).rejects.toThrow(RangeError);
+      it(`rejects invalid port ${String(port)} with the MODULE-SPECIFIC gate message`, async () => {
+        // Node's own listen() would also throw RangeError for these values, so a
+        // bare rejects.toThrow(RangeError) is tautological. Lock THIS module's gate:
+        // the specific message text (only startDeskCockpitServer emits it), which
+        // also proves rejection happens before any socket is opened.
+        await expect(startDeskCockpitServer({ port })).rejects.toThrow(
+          /Invalid port: .*expected integer 0\.\.65535/,
+        );
       });
     }
 
-    it('accepts port 0 (ephemeral) and reports the ACTUAL bound port + loopback-only URL', async () => {
+    it('accepts port 0 (ephemeral), binds LOOPBACK-ONLY, and reports the ACTUAL bound port', async () => {
       const h = await startDeskCockpitServer({ port: 0 });
       closers.push(h.close);
       expect(Number.isInteger(h.port)).toBe(true);
@@ -165,7 +176,11 @@ describe('poly-desk-cockpit-server (Localhost-Only Read-Only SSE Invariants)', (
       expect(h.port).toBeLessThanOrEqual(65535);
       // The URL host is strictly loopback — never 0.0.0.0 or a LAN address.
       expect(h.url).toBe(`http://127.0.0.1:${h.port}`);
-      expect(h.url.startsWith('http://127.0.0.1:')).toBe(true);
+      // The URL template is hardcoded, so prove the ACTUAL bind address from the
+      // live server object: address().address must be '127.0.0.1' (loopback-only).
+      const addr = h.server.address();
+      expect(addr).not.toBeNull();
+      expect(typeof addr === 'object' && addr ? addr.address : null).toBe('127.0.0.1');
     });
   });
 
@@ -186,10 +201,40 @@ describe('poly-desk-cockpit-server (Localhost-Only Read-Only SSE Invariants)', (
       }
     });
 
-    it('clamped interval still drives a working SSE stream (floor 1s, immediate first push)', async () => {
-      const h = await startIsolated();
-      const frame = await firstSseFrame(h.port);
-      expect(frame.startsWith('data: ')).toBe(true);
+    it('locks the 1s FLOOR: an SSE client receives only a few frames in a 2.6s window (no unclamped spin)', async () => {
+      // Without the Math.max(1_000, ...) floor, intervalMs=0 would give a ~1ms
+      // timer period and hundreds of frames. With the floor: 1 immediate push +
+      // ~2 interval ticks in 2.6s => a small bounded count.
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-cockpit-srv-floor-'));
+      const handle = await startDeskCockpitServer({
+        port: 0,
+        intervalMs: 0, // would be unclamped to 0 without the floor
+        dbPath: path.join(tmpDir, 'missing-ledger.db'),
+        hyperforestPath: path.join(tmpDir, 'missing-portfolio.json'),
+      });
+      closers.push(handle.close);
+      const frames = await new Promise<number>((resolve, reject) => {
+        let count = 0;
+        const req = http.get({ host: '127.0.0.1', port: handle.port, path: '/api/stream' }, (res) => {
+          let partial = '';
+          res.setEncoding('utf8');
+          res.on('data', (c) => {
+            partial += c;
+            while (partial.includes('\n\n')) {
+              partial = partial.slice(partial.indexOf('\n\n') + 2);
+              count++;
+            }
+          });
+          setTimeout(() => {
+            res.destroy();
+            resolve(count);
+          }, 2_600);
+        });
+        req.on('error', reject);
+      });
+      // Floor => at most ~4 frames (immediate + 2-3 ticks); unclamped 0ms => 1000s.
+      expect(frames).toBeGreaterThanOrEqual(1);
+      expect(frames).toBeLessThanOrEqual(6);
     });
   });
 
@@ -309,25 +354,23 @@ describe('poly-desk-cockpit-server (Localhost-Only Read-Only SSE Invariants)', (
     });
 
     it('builder throw => generic 500 {error:"snapshot_unavailable"} with no internals leaked', async () => {
-      // Force buildDeskCockpitSnapshot to throw by pointing dbPath at a path whose
-      // PARENT is a FILE (SQLite open fails with a filesystem error).
+      // Force buildDeskCockpitSnapshot to throw: point dbPath at an existing
+      // DIRECTORY. existsSync(dir) is true, so the builder skips the empty-snapshot
+      // branch and SqlitePaperStore open fails on the directory => server catch.
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-cockpit-srv-500-'));
-      const blocker = path.join(tmpDir, 'blocker');
-      fs.writeFileSync(blocker, 'not-a-dir');
+      const dirAsDb = path.join(tmpDir, 'dir-as-db');
+      fs.mkdirSync(dirAsDb);
       const handle = await startDeskCockpitServer({
         port: 0,
-        dbPath: path.join(blocker, 'ledger.db'),
+        dbPath: dirAsDb,
         hyperforestPath: path.join(tmpDir, 'missing.json'),
       });
       closers.push(handle.close);
       const res = await request(handle.port, '/api/snapshot');
-      // Either the builder swallows internally (200 empty snapshot) or the server's
-      // generic 500 catches it — but NEVER a raw stack/path/ENOENT leak.
-      expect([200, 500]).toContain(res.status);
-      expect(res.body).not.toMatch(/ENOENT|Error|stack|blocker/i);
-      if (res.status === 500) {
-        expect(JSON.parse(res.body)).toEqual({ error: 'snapshot_unavailable' });
-      }
+      expect(res.status).toBe(500);
+      // Generic error body only — exact shape, and NO filesystem/stack internals.
+      expect(JSON.parse(res.body)).toEqual({ error: 'snapshot_unavailable' });
+      expect(res.body).not.toMatch(/ENOENT|SqliteError|stack|dir-as-db|at\s+\w+\s+\(/);
       expectSecurityHeaders(res);
     });
   });
@@ -379,7 +422,7 @@ describe('poly-desk-cockpit-server (Localhost-Only Read-Only SSE Invariants)', (
   describe('S8 shutdown teardown', () => {
     it('shutdown() resolves promptly (<2s) with an ACTIVE SSE client and timers', async () => {
       const h = await startIsolated();
-      // Open an SSE client and let the interval fire at least once.
+      // Open an SSE client (immediate first push + a pending interval timer).
       const req = http.get({ host: '127.0.0.1', port: h.port, path: '/api/stream' }, (res) => {
         res.on('data', () => {});
         res.on('error', () => {});
