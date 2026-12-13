@@ -123,6 +123,43 @@ export function compareUniverseStarvationPriority(
 }
 
 /**
+ * PM-LIVE-LINTER (wave 108): watch-window candidate priority comparator for
+ * catalyst-score ranking. Root cause of the residual L4_ZERO_STREAK hits after
+ * waves 90/91/93/107: `scoreTrackedCatalyst` is volume-dominated
+ * (log10(volume24hr) x 0.5), and BOTH the uncalibrated-catalyst trigger sort
+ * and `rankWatchMarkets`' final ranking tier order candidates purely by it.
+ * A low-volume daily-resolving (24h..72h) market that survives the wave-107
+ * universe cap still ranks BELOW every high-volume non-daily market, so the
+ * `topK` focus pick and the uncalibrated trigger never surface it -> it never
+ * receives a fair value -> Bot 1 never fires on it -> the streak climbs past
+ * the L4 threshold. Fix: under starvation, daily-resolving markets rank FIRST
+ * within the catalyst tier (then by catalyst score), mirroring the wave-107
+ * universe-cap comparator one stage downstream.
+ *
+ * Discovery-side ONLY: the entry-gate edge floors, UMA traps, longshot guards
+ * and `poly-risk-guard.cjs` invariants are NOT touched. When `starvation` is
+ * false the comparator is byte-identical to the prior catalyst-score sort
+ * (no behavior drift).
+ */
+export function compareWatchStarvationPriority(
+  a: { catalystScore: number; endDateIso: string | null },
+  b: { catalystScore: number; endDateIso: string | null },
+  now: number,
+  starvation: boolean,
+): number {
+  // EVERGREEN-INVARIANT house style: clamp non-finite scores to 0 so a NaN
+  // volume can never make the comparator return NaN (V8 sort would then treat
+  // it as 0 and order arbitrarily).
+  const aScore = Number.isFinite(a.catalystScore) ? a.catalystScore : 0;
+  const bScore = Number.isFinite(b.catalystScore) ? b.catalystScore : 0;
+  if (!starvation) return bScore - aScore;
+  const aDaily = isDailyResolvingMarket(a.endDateIso, now);
+  const bDaily = isDailyResolvingMarket(b.endDateIso, now);
+  if (aDaily !== bDaily) return aDaily ? -1 : 1;
+  return bScore - aScore;
+}
+
+/**
  * True when a market resolves within the daily-resolving band (24h..72h from
  * `now`). Defensive: a missing/unparseable `endDateIso` is NOT daily-resolving
  * (the band check fails closed, matching `passesCalibrationVolumeGate`).
