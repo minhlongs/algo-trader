@@ -7,6 +7,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { cappedSkipExpiryMs, resolveStarvationMode } from './poly-realtime-streamer-starvation';
 import type {
   PolyRunMode,
   PolySessionHandoff,
@@ -16,6 +17,28 @@ import type {
 
 export const DEFAULT_POLY_HANDOFF_PATH =
   process.env['POLY_HANDOFF_PATH'] || path.resolve(process.cwd(), 'data/poly-next-input.json');
+
+/**
+ * PM-LIVE-LINTER (wave 91): raw (uncapped, unpruned) skipMarkets map from the
+ * handoff file, used by the writer so carried-forward entries keep their full
+ * on-disk TTL. Returns `{}` when the file is missing or unreadable.
+ */
+function readRawSkipMarkets(filePath: string): Record<string, PolySkipEntry> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<PolySessionHandoff>;
+    const raw = parsed.skipMarkets ?? {};
+    const out: Record<string, PolySkipEntry> = {};
+    for (const [cid, entry] of Object.entries(raw)) {
+      if (!entry || typeof entry.expiresAt !== 'number' || !Number.isFinite(entry.expiresAt)) {
+        continue;
+      }
+      out[cid] = { ...entry };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 /** Read live cross-session PolyKit handoff contract, pruning expired skipMarket cooldowns. */
 export function readPolySessionHandoff(
@@ -38,11 +61,27 @@ export function readPolySessionHandoff(
   if (!fs.existsSync(filePath)) return fallback;
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<PolySessionHandoff>;
+    // PM-LIVE-LINTER (wave 91): under an active starvation streak the effective
+    // skip TTL is capped so a blanket of `skipped-low-edge` cooldowns cannot
+    // starve the watch loop (see STARVATION_SKIP_CAP_MINUTES). The on-disk
+    // contract keeps the caller's full TTL; only the effective expiry is capped.
+    const starvation = resolveStarvationMode(parsed.consecutiveZeroTradeTurns);
+    const writtenAtMs =
+      typeof parsed.updatedAtMs === 'number' && Number.isFinite(parsed.updatedAtMs)
+        ? parsed.updatedAtMs
+        : undefined;
     const rawSkips = parsed.skipMarkets ?? {};
     const activeSkips: Record<string, PolySkipEntry> = {};
     for (const [cid, entry] of Object.entries(rawSkips)) {
-      if (entry && typeof entry.expiresAt === 'number' && entry.expiresAt > nowMs) {
-        activeSkips[cid] = entry;
+      if (!entry || typeof entry.expiresAt !== 'number') continue;
+      const effectiveExpiry = cappedSkipExpiryMs(
+        entry.expiresAt,
+        writtenAtMs,
+        starvation,
+        entry.reason,
+      );
+      if (effectiveExpiry > nowMs) {
+        activeSkips[cid] = { ...entry, expiresAt: effectiveExpiry };
       }
     }
     return {
@@ -79,6 +118,11 @@ export function writePolySessionHandoff(
   nowMs = Date.now(),
 ): PolySessionHandoff {
   const prev = readPolySessionHandoff(filePath, nowMs);
+  // PM-LIVE-LINTER (wave 91): merge carried skips from the RAW file, not the
+  // capped reader output, so the on-disk TTL contract keeps the caller's full
+  // expiry. The starvation cap is applied reader-side only (see
+  // STARVATION_SKIP_CAP_MINUTES) and must never truncate persisted entries.
+  const rawPrevSkips = readRawSkipMarkets(filePath);
   const lastMode: PolyRunMode = input.lastMode ?? 'watch';
   const entered = Math.max(0, Math.floor(input.tradesEnteredLastTurn ?? 0));
   const consecutiveZeroTradeTurns = entered > 0 ? 0 : prev.consecutiveZeroTradeTurns + 1;
@@ -94,8 +138,11 @@ export function writePolySessionHandoff(
     recommendedNextMode = 'watch';
   }
 
+  // PM-LIVE-LINTER (wave 91): the on-disk skip TTL stays the caller's full
+  // value; the starvation cap is applied reader-side in `readPolySessionHandoff`
+  // (see STARVATION_SKIP_CAP_MINUTES) so the persisted contract is unchanged.
   const skipTtlMs = Math.max(1, input.skipTtlMin ?? 30) * 60_000;
-  const mergedSkips: Record<string, PolySkipEntry> = { ...prev.skipMarkets };
+  const mergedSkips: Record<string, PolySkipEntry> = { ...rawPrevSkips };
   for (const rawCid of input.skipMarketIds ?? []) {
     const cid = rawCid.trim();
     if (!cid) continue;

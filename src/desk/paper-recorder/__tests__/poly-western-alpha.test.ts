@@ -1585,6 +1585,136 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     expect(DEFAULT_POLY_HANDOFF_PATH).toBeTypeOf('string');
   });
 
+  // ── PM-LIVE-LINTER (wave 91): skip-map blanket starvation replay ─────────────
+  //
+  // Root cause of the residual L4_ZERO_STREAK hits after wave 90: the live
+  // handoff accumulates `skipped-low-edge` cooldowns (30 active in the live
+  // file at wave-91 scout time) and `isMarketActionableCandidate` rejects
+  // EVERY skipped market unconditionally. During a quiet market phase the
+  // skip map blankets the whole candidate pool, so the watch loop can never
+  // surface an entry -> streak climbs past 20 -> L4 fires on every relay
+  // cycle. Wave 90 relaxed discovery floors, but the skip blanket neutralized
+  // them exactly when starvation was active. Fix: under an active starvation
+  // streak the effective skip TTL is capped at SKIP_CAP_MINUTES so cooldowns
+  // expire and candidates flow again; non-starvation behavior is unchanged.
+
+  const writeStreakHandoff = (file: string, streak: number, atMs: number): void => {
+    for (let i = 0; i < streak; i += 1) {
+      writePolySessionHandoff(
+        {
+          lastMode: 'watch',
+          lastSummary: `Zero-trade turn ${i + 1}`,
+          tradesEnteredLastTurn: 0,
+          firstSafeStep: 'Keep watching',
+        },
+        file,
+        atMs + i * 60_000,
+      );
+    }
+  };
+
+  it('skip-map blanket no longer starves the watch loop under an active streak (wave 91 PM-LIVE-LINTER replay)', async () => {
+    const handoffFile = path.join(tmpDir, 'poly-next-input.json');
+    writeStreakHandoff(handoffFile, L4_ZERO_STREAK_THRESHOLD, now);
+
+    // Simulate the live handoff state: the daily-resolving candidate sits on a
+    // 30-minute `skipped-low-edge` cooldown written one minute ago.
+    const seeded = writePolySessionHandoff(
+      {
+        lastMode: 'watch',
+        lastSummary: 'Skipped the daily candidate on low edge',
+        tradesEnteredLastTurn: 0,
+        skipMarketIds: ['0xlive-starve-daily'],
+        skipReason: 'skipped-low-edge',
+        skipTtlMin: 30,
+        firstSafeStep: 'Keep watching',
+      },
+      handoffFile,
+      now + 60_000,
+    );
+    expect(seeded.consecutiveZeroTradeTurns).toBe(L4_ZERO_STREAK_THRESHOLD + 1);
+    // Raw contract keeps the full 30-min TTL on disk (writer is not capped).
+    const raw = JSON.parse(fs.readFileSync(handoffFile, 'utf8')) as {
+      skipMarkets: Record<string, { expiresAt: number; reason: string }>;
+    };
+    expect(raw.skipMarkets['0xlive-starve-daily'].expiresAt).toBe(now + 60_000 + 30 * 60_000);
+
+    // Reader caps the effective TTL under starvation: the 30-min entry written
+    // at now+60s is capped to now+60s+10min, so it is still active at now+2min
+    // but already drained by now+11min (the raw contract would keep it until
+    // now+31min).
+    const cappedRead = readPolySessionHandoff(handoffFile, now + 2 * 60_000);
+    expect(cappedRead.skipMarkets['0xlive-starve-daily']?.expiresAt).toBe(
+      now + 60_000 + 10 * 60_000,
+    );
+    expect(cappedRead.consecutiveZeroTradeTurns).toBe(L4_ZERO_STREAK_THRESHOLD + 1);
+    const drained = readPolySessionHandoff(handoffFile, now + 11 * 60_000);
+    expect(drained.skipMarkets['0xlive-starve-daily']).toBeUndefined();
+
+    // The watch loop now wakes on the daily-resolving market once the capped
+    // cooldown window passes (the wave-90 relaxation is no longer neutralized
+    // by the skip blanket).
+    const rep = await runRealtimeWatchSensor(store, {
+      timeoutSec: 5,
+      topK: 1,
+      enableNews: false,
+      noWs: true,
+      now: now + 11 * 60_000,
+      handoffPath: handoffFile,
+      resolutionFetcher: async () => null,
+      marketFetcher: async () => liveStarvationFixture(),
+      inspectFn: async (cid) => liveInspection(cid),
+    });
+    expect(rep.trigger).toBe('UNCALIBRATED_OR_NEWS_CATALYST');
+    expect(rep.focusMarkets.map((f) => f.conditionId)).toContain('0xlive-starve-daily');
+  });
+
+  it('skip cooldowns keep their full TTL when the streak is below threshold (no drift)', async () => {
+    const handoffFile = path.join(tmpDir, 'poly-next-input.json');
+    // Seed 18 zero-trade turns so the skip write below lands the streak at 19
+    // (< 20): the cap must NOT engage and the 30-min TTL is respected in full.
+    writeStreakHandoff(handoffFile, L4_ZERO_STREAK_THRESHOLD - 2, now);
+    const seeded = writePolySessionHandoff(
+      {
+        lastMode: 'watch',
+        lastSummary: 'Skipped the daily candidate on low edge',
+        tradesEnteredLastTurn: 0,
+        skipMarketIds: ['0xlive-starve-daily'],
+        skipReason: 'skipped-low-edge',
+        skipTtlMin: 30,
+        firstSafeStep: 'Keep watching',
+      },
+      handoffFile,
+      now + 60_000,
+    );
+    expect(seeded.consecutiveZeroTradeTurns).toBe(L4_ZERO_STREAK_THRESHOLD - 1);
+
+    // Streak 19 < 20: the 30-min TTL is respected in full — the skip is still
+    // active at now+2min AND still active at now+15min, where the capped
+    // starvation variant would have drained it (true negative control).
+    const read = readPolySessionHandoff(handoffFile, now + 2 * 60_000);
+    expect(read.skipMarkets['0xlive-starve-daily']).toBeDefined();
+    expect(read.skipMarkets['0xlive-starve-daily'].reason).toBe('skipped-low-edge');
+    const late = readPolySessionHandoff(handoffFile, now + 15 * 60_000);
+    expect(late.skipMarkets['0xlive-starve-daily']).toBeDefined();
+    expect(late.skipMarkets['0xlive-starve-daily'].expiresAt).toBe(
+      now + 60_000 + 30 * 60_000,
+    );
+
+    const rep = await runRealtimeWatchSensor(store, {
+      timeoutSec: 5,
+      topK: 1,
+      enableNews: false,
+      noWs: true,
+      now: now + 2 * 60_000,
+      handoffPath: handoffFile,
+      resolutionFetcher: async () => null,
+      marketFetcher: async () => liveStarvationFixture(),
+      inspectFn: async (cid) => liveInspection(cid),
+    });
+    expect(rep.trigger).toBe('WATCH_TIMEOUT');
+  });
+
   it('Gamma universe fetch floor drops 8k->2.5k only under starvation (fetch-level pin)', async () => {
     // Pins the engine-universe ternary that marketFetcher-injection tests bypass:
     // with NO marketFetcher, refreshMarketUniverse must call fetchLiquidBinaryMarkets

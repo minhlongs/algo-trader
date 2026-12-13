@@ -29,6 +29,21 @@ export const L4_ZERO_STREAK_THRESHOLD = 20;
 export const DAILY_RESOLVING_UNIVERSE_FLOOR_USD = 2_500;
 
 /**
+ * PM-LIVE-LINTER (wave 91): effective cap on `skipped-low-edge` cooldown TTL
+ * (minutes) while starvation mode is active. The live handoff accumulates
+ * skip entries every quiet cycle (30 active `skipped-low-edge` skips at
+ * wave-91 scout time) and `isMarketActionableCandidate` rejects every skipped
+ * market unconditionally — during a quiet market phase the skip map blankets
+ * the whole candidate pool, so the watch loop can never surface an entry and
+ * the streak climbs past the L4 threshold. Capping the EFFECTIVE TTL at 10
+ * minutes under an active streak lets cooldowns expire so candidates flow
+ * again; the on-disk contract keeps the caller's full TTL and non-starvation
+ * behavior is untouched. Discovery-side only: entry-gate edge floors, UMA
+ * traps, longshot guards and `poly-risk-guard.cjs` are NOT touched.
+ */
+export const STARVATION_SKIP_CAP_MINUTES = 10;
+
+/**
  * Volume floor (USD) for daily-resolving (24h..72h) markets in the brain-queue
  * calibration gate and the watch-window uncalibrated-catalyst trigger while
  * starvation mode is active: 10k -> 2.5k. Non-daily markets keep the strict
@@ -40,4 +55,32 @@ export const DAILY_RESOLVING_CALIBRATION_FLOOR_USD = 2_500;
 export function resolveStarvationMode(consecutiveZeroTradeTurns: number | undefined): boolean {
   const streak = Number.isFinite(consecutiveZeroTradeTurns) ? Number(consecutiveZeroTradeTurns) : 0;
   return streak >= L4_ZERO_STREAK_THRESHOLD;
+}
+
+/**
+ * PM-LIVE-LINTER (wave 91): effective skip-expiry cutoff (ms) for a handoff
+ * read. Under an active starvation streak the entry's effective expiry is
+ * capped at `writtenAtMs + STARVATION_SKIP_CAP_MINUTES` so every cooldown is
+ * at most 10 minutes away from expiring regardless of when it was written.
+ * This keeps the on-disk TTL contract untouched while guaranteeing the skip
+ * blanket drains within the cap window. Entries already expiring sooner keep
+ * their raw expiry; entries without a known write time keep their raw expiry
+ * (fail-open to the pre-wave-91 behavior).
+ *
+ * Scope: only `skipped-low-edge` cooldowns are capped — the wave-91 root cause
+ * is the low-edge blanket that neutralized the wave-90 discovery relaxation.
+ * Risk-based skips (e.g. `skipped-uma-trap`, `skipped-risk-guard`) keep their
+ * full TTL so a starvation streak never shortens a deliberate risk cooldown.
+ */
+export function cappedSkipExpiryMs(
+  expiresAt: number,
+  writtenAtMs: number | undefined,
+  starvation: boolean,
+  reason: string | undefined,
+): number {
+  if (reason !== 'skipped-low-edge') return expiresAt;
+  if (!starvation || writtenAtMs === undefined || !Number.isFinite(writtenAtMs)) {
+    return expiresAt;
+  }
+  return Math.min(expiresAt, writtenAtMs + STARVATION_SKIP_CAP_MINUTES * 60_000);
 }
