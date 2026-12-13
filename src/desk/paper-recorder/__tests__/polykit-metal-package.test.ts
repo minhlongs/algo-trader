@@ -74,7 +74,11 @@ describe('polykit-metal portable Apple Silicon package', () => {
     expect(m1Max64.ctxSize).toBe(73728);
     expect(m1Max64.ubatchSize).toBe(1024);
     expect(m1Max64.kvType).toBe('q8_0');
-    expect(m1Max64.args).toContain('--no-reasoning-preserve');
+    // e5b8c039 intentionally flipped this to --reasoning-preserve so bounded
+    // (<=256-tok) thinking blocks survive Stop-hook relays and keep the Metal
+    // KV cache prefix intact; assert the current flag, not the stale one.
+    expect(m1Max64.args).toContain('--reasoning-preserve');
+    expect(m1Max64.args).not.toContain('--no-reasoning-preserve');
     expect(m1Max64.args).toContain('--api-key-file');
     expect(m1Max64.args).not.toContain('--lazy-mode');
 

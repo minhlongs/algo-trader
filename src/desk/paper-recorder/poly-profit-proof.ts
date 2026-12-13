@@ -19,7 +19,7 @@ import {
   round2,
   type PolyProfitProofReport,
 } from './poly-profit-proof-types';
-import { loadAllTradesFromStore, scanObservedL2Coverage } from './poly-profit-proof-io';
+import { scanObservedL2Coverage } from './poly-profit-proof-io';
 import { aggregateProofTrades } from './poly-profit-proof-arm-buckets';
 
 // Re-export the untouched public API surface from the original module path.

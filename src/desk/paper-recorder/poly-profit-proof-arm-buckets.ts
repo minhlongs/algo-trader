@@ -155,8 +155,20 @@ export function aggregateProofTrades(trades: readonly PaperTradeRow[]): PolyProf
         else if (pnl < 0) modernLosses += 1;
         else modernBreakevens += 1;
 
+        // BUG-5 (EVERGREEN-INVARIANT-POLY-PROFIT-PROOF-ARM-BUCKET): `closeEarly()`
+        // stamps resolution_source='clob-early-exit' on EVERY early exit (stop-loss,
+        // thesis-broken, auto-tp-95c, capital-rotation, manual-early-exit). The old
+        // truthy check treated that stamp as proof of on-chain resolution, so real
+        // low-entry (<0.30) early stop-outs — the exact population this diagnostic
+        // exists to surface — were silently excluded whenever they exited through
+        // closeEarly (the dominant live path). Only the resolution-tracker tag
+        // ('clob-api' default, or an explicit non-early tag) plus the
+        // exit_reason='clob-resolved' marker prove on-chain resolution.
+        const resolutionSource =
+          typeof row.resolution_source === 'string' ? row.resolution_source.trim().toLowerCase() : '';
         const isResolvedOnChain =
-          reason === 'clob-resolved' || Boolean(row.resolution_source?.trim());
+          reason === 'clob-resolved' ||
+          (resolutionSource !== '' && resolutionSource !== 'clob-early-exit');
         if (row.entry_price < 0.3 && !isResolvedOnChain && pnl < 0) {
           lowEntryEarlyStopLossCount += 1;
           lowEntryEarlyStopLossPnl += pnl;
