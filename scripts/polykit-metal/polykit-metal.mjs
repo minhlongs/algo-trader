@@ -1118,13 +1118,15 @@ export function ensureCompiledDeskFresh(repoRoot) {
   return true;
 }
 
-async function cmdSetup(cfg, { skipModel = false, installLlama = false } = {}) {
+async function cmdSetup(cfg, { skipModel = false, installLlama = false, skipBuild = false } = {}) {
   const hw = detectAppleHardware(cfg.repoRoot);
   console.log(`[polykit-metal] Provisioning on ${hw.chipBrand} (${hw.totalRamGb} GB RAM)...`);
   const apiToken = ensureApiKey(cfg.apiKeyFile);
   materializeRuntimeFiles(cfg, apiToken);
   touchNeverIndex(cfg.modelDir, false);
-  ensureCompiledDeskFresh(cfg.repoRoot);
+  if (!skipBuild) {
+    ensureCompiledDeskFresh(cfg.repoRoot);
+  }
 
   if (!cfg.isRemoteEndpoint) {
     let llamaBin = resolveLlamaBin(cfg);
@@ -1893,6 +1895,7 @@ async function main() {
       await cmdSetup(cfg, {
         skipModel: argv.includes('--skip-model'),
         installLlama: argv.includes('--install-llama'),
+        skipBuild: argv.includes('--skip-build'),
       });
       break;
     case 'start':
