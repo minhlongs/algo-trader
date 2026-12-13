@@ -13,9 +13,9 @@
  * Idempotent (INSERT OR REPLACE) and safe to re-run.
  * Logs to ~/Library/Logs/algo-trader-sync-d1.log when called from launchd.
  */
-import { execSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname as osHostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const DB_NAME = 'algo-trader-prod';
@@ -31,15 +31,8 @@ function resolveNodeId(): string {
     process.env.POLYKIT_NODE_ID ||
     process.env.POLYKIT_STATE_DIR;
   if (envId) return String(envId).replace(/[^a-zA-Z0-9._-]/g, '_');
-  try {
-    const hostname = execSync('hostname -s 2>/dev/null || hostname', {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
-    return hostname || 'unknown-node';
-  } catch {
-    return 'unknown-node';
-  }
+  const host = osHostname().split('.')[0]?.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return host || 'unknown-node';
 }
 
 function resolveShardKey(): string {
@@ -87,34 +80,39 @@ interface SourceRow {
 }
 
 function sqliteJson<T = unknown>(query: string): T[] {
-  const out = execSync(`sqlite3 -json "${SOURCE_DB}" "${query.replace(/"/g, '\\"')}"`, {
+  const out = execFileSync('sqlite3', ['-json', SOURCE_DB, query], {
     encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
   if (!out) return [];
   return JSON.parse(out) as T[];
 }
 
 function wrangler(args: string[]): string {
-  const cmd = `npx wrangler ${args.join(' ')}`;
-  return execSync(cmd, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return execFileSync('npx', ['wrangler', ...args], {
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 }
 
 /** Read this node's last synced id from D1 sync_state (keyed by source_table + node_id). */
-function getLastSyncedId(): number {
+function getLastSyncedId(): string {
   const out = wrangler([
     'd1',
     'execute',
     DB_NAME,
     '--remote',
     '--json',
-    `--command="SELECT last_synced_id FROM sync_state WHERE source_table='${SOURCE_TABLE}' AND node_id='${NODE_ID}'"`,
+    '--command',
+    `SELECT last_synced_id FROM sync_state WHERE source_table=${esc(SOURCE_TABLE)} AND node_id=${esc(NODE_ID)}`,
   ]);
   try {
     const parsed = JSON.parse(out);
     const rows = parsed[0]?.results ?? [];
-    return rows[0]?.last_synced_id ?? 0;
+    const val = rows[0]?.last_synced_id;
+    return val === null || val === undefined ? '0' : String(val);
   } catch {
-    return 0;
+    return '0';
   }
 }
 
@@ -143,7 +141,7 @@ function buildInsertSql(rows: SourceRow[]): string {
   return `INSERT OR REPLACE INTO ${TARGET_TABLE} (
     id,timestamp,condition_id,slug,category,market_question,
     market_prob,our_prob,edge,direction,confidence,reasoning,
-    strategy,resolved,outcome,resolution_source,resolved_outcome,
+    strategy,resolved,outcome,correct,resolution_source,resolved_outcome,
     est_prob,thesis,theme,taker_fee,slippage_bps,venue,mode,
     mtm_price,mtm_pnl,clv_bps,mtm_updated_at,exit_reason,
     node_id,shard_key,synced_at
@@ -156,10 +154,10 @@ function main() {
 
   const cols = 'id,timestamp,condition_id,slug,category,market_question,'
     + 'market_prob,our_prob,edge,direction,confidence,reasoning,strategy,'
-    + 'resolved,outcome,resolution_source,resolved_outcome,est_prob,thesis,theme,'
+    + 'resolved,outcome,correct,resolution_source,resolved_outcome,est_prob,thesis,theme,'
     + 'taker_fee,slippage_bps,venue,mode,mtm_price,mtm_pnl,clv_bps,mtm_updated_at,exit_reason';
   const rows = sqliteJson<SourceRow>(
-    `SELECT ${cols} FROM ${SOURCE_TABLE} WHERE id > '${lastId}' `
+    `SELECT ${cols} FROM ${SOURCE_TABLE} WHERE id > ${esc(lastId)} `
     + `ORDER BY id ASC LIMIT ${BATCH_LIMIT};`,
   );
 
@@ -172,16 +170,20 @@ function main() {
   console.log(`[sync] Pushing ${rows.length} rows (id > ${lastId} .. ${maxId})`);
 
   const dir = mkdtempSync(join(tmpdir(), 'd1-sync-'));
-  const sqlFile = join(dir, 'batch.sql');
-  const insertSql = buildInsertSql(rows);
-  const stateSql = `INSERT INTO sync_state (source_table,node_id,last_synced_id,last_synced_at) `
-    + `VALUES ('${SOURCE_TABLE}','${NODE_ID}','${maxId}',${Math.floor(Date.now() / 1000)}) `
-    + `ON CONFLICT(source_table,node_id) DO UPDATE SET `
-    + `last_synced_id=excluded.last_synced_id,last_synced_at=excluded.last_synced_at;`;
-  writeFileSync(sqlFile, `BEGIN;\n${insertSql}\n${stateSql}\nCOMMIT;\n`);
+  try {
+    const sqlFile = join(dir, 'batch.sql');
+    const insertSql = buildInsertSql(rows);
+    const stateSql = `INSERT INTO sync_state (source_table,node_id,last_synced_id,last_synced_at) `
+      + `VALUES (${esc(SOURCE_TABLE)},${esc(NODE_ID)},${esc(maxId)},${Math.floor(Date.now() / 1000)}) `
+      + `ON CONFLICT(source_table,node_id) DO UPDATE SET `
+      + `last_synced_id=excluded.last_synced_id,last_synced_at=excluded.last_synced_at;`;
+    writeFileSync(sqlFile, `BEGIN;\n${insertSql}\n${stateSql}\nCOMMIT;\n`, { mode: 0o600 });
 
-  wrangler(['d1', 'execute', DB_NAME, '--remote', `--file="${sqlFile}"`]);
-  console.log(`[sync] Pushed. New last_synced_id=${maxId} for node=${NODE_ID}`);
+    wrangler(['d1', 'execute', DB_NAME, '--remote', '--file', sqlFile]);
+    console.log(`[sync] Pushed. New last_synced_id=${maxId} for node=${NODE_ID}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 main();

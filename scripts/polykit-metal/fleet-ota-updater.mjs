@@ -186,6 +186,9 @@ export function computeCanaryRollout({
   version,
   targetTier = process.env.FLEET_CANARY_TIER || 'full', // canary1pct | canary10pct | full
 }) {
+  if (typeof nodeId !== 'string' || !nodeId.trim() || typeof version !== 'string' || !VERSION_RE.test(version)) {
+    return { tier: targetTier, bucket: 99, shouldRollout: false, rolloutPercent: 0 };
+  }
   const hash = crypto
     .createHash('sha256')
     .update(`${nodeId}:${version}`)
@@ -197,7 +200,10 @@ export function computeCanaryRollout({
     canary10pct: 10,
     full: 100,
   };
-  const threshold = tierThresholds[targetTier] ?? 100;
+  // Fail-closed: unknown/typo targetTier defaults to 0% instead of accidental 100% fleet rollout.
+  const threshold = Object.prototype.hasOwnProperty.call(tierThresholds, targetTier)
+    ? tierThresholds[targetTier]
+    : 0;
 
   const shouldRollout = bucket < threshold;
   const rolloutPercent = threshold;
