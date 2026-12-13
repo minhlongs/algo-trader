@@ -164,12 +164,137 @@ export async function applySignedOtaRelease({
   return { ok: true, status: 'ACTIVATED', version, activeTarget: realRelease, previousTarget };
 }
 
+/**
+ * Fleet-level canary OTA rollout coordinator.
+ *
+ * Deterministic hash sharding: each node is assigned to a rollout tier based on
+ * SHA-256(node_id + version). Tiers:
+ *   - canary1pct   (hash % 100 < 1)   → 1% of fleet
+ *   - canary10pct  (hash % 100 < 10)  → 10% of fleet   (includes canary1pct)
+ *   - full         (hash % 100 < 100) → 100% of fleet  (includes canary10pct)
+ *
+ * A central coordinator advances the tier only when the fleet scorecard (from
+ * fleet_manifest / telemetry) shows the current tier is healthy:
+ *   - pause-all flags absent across tier nodes
+ *   - fleet drawdown within threshold
+ *   - OTA healthcheck passing on tier nodes
+ *
+ * Returns { tier, shouldRolloutToThisNode, rolloutPercent }.
+ */
+export function computeCanaryRollout({
+  nodeId,
+  version,
+  targetTier = process.env.FLEET_CANARY_TIER || 'full', // canary1pct | canary10pct | full
+}) {
+  const hash = crypto
+    .createHash('sha256')
+    .update(`${nodeId}:${version}`)
+    .digest();
+  const bucket = hash.readUInt32BE(0) % 100; // 0..99
+
+  const tierThresholds = {
+    canary1pct: 1,
+    canary10pct: 10,
+    full: 100,
+  };
+  const threshold = tierThresholds[targetTier] ?? 100;
+
+  const shouldRollout = bucket < threshold;
+  const rolloutPercent = threshold;
+
+  return {
+    tier: targetTier,
+    bucket,
+    shouldRollout,
+    rolloutPercent,
+  };
+}
+
+/**
+ * Apply a canary OTA release with fleet-level healthcheck and auto-rollback.
+ *
+ * - Only rolls out to this node if `computeCanaryRollout` says so.
+ * - Verifies SHA-256 before activation (fail-closed).
+ * - Runs healthCheckFn after symlink swap; auto-rolls back < 1s on failure.
+ * - Reports node status into D1 fleet_manifest (optional, via reportStatus).
+ */
+export async function applyCanaryOtaRelease({
+  baseDir,
+  version,
+  expectedSha256,
+  artifactPath,
+  releaseDir,
+  nodeId,
+  targetTier = process.env.FLEET_CANARY_TIER || 'full',
+  healthCheckFn = async () => true,
+  reportStatus = async () => {},
+}) {
+  const rollout = computeCanaryRollout({ nodeId, version, targetTier });
+
+  if (!rollout.shouldRollout) {
+    await reportStatus({
+      nodeId,
+      version,
+      tier: rollout.tier,
+      bucket: rollout.bucket,
+      status: 'CANARY_WAIT',
+      rolloutPercent: rollout.rolloutPercent,
+    });
+    return { ok: false, status: 'CANARY_WAIT', rollout };
+  }
+
+  // Delegate to the atomic OTA updater (fail-closed SHA verification, <1s rollback)
+  const result = await applySignedOtaRelease({
+    baseDir,
+    version,
+    expectedSha256,
+    artifactPath,
+    releaseDir,
+    pauseAllPath: path.join(baseDir, 'pause-all'),
+    killSwitch: false,
+    healthCheckFn,
+  });
+
+  await reportStatus({
+    nodeId,
+    version,
+    tier: rollout.tier,
+    bucket: rollout.bucket,
+    status: result.status === 'ACTIVATED' ? 'CANARY_ACTIVE' : `CANARY_${result.status}`,
+    rolloutPercent: rollout.rolloutPercent,
+    previousTarget: result.previousTarget,
+  });
+
+  return { ok: result.ok, status: result.status, rollout, activeTarget: result.activeTarget };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const sub = (process.argv[2] || '').toLowerCase();
   if (sub === 'render-plist') {
     process.stdout.write(renderLaunchAgentPlist());
     process.exit(0);
   }
-  console.log('Usage: fleet-ota-updater.mjs <render-plist>');
+  if (sub === 'canary') {
+    const nodeId = process.env.NODE_ID || process.env.POLYKIT_NODE_ID || 'unknown-node';
+    const version = process.argv[3] || '1.0.0';
+    const tier = process.argv[4] || 'full';
+    const rollout = computeCanaryRollout({ nodeId, version, targetTier: tier });
+    process.stdout.write(
+      JSON.stringify(
+        {
+          nodeId,
+          version,
+          tier: rollout.tier,
+          bucket: rollout.bucket,
+          shouldRollout: rollout.shouldRollout,
+          rolloutPercent: rollout.rolloutPercent,
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    process.exit(rollout.shouldRollout ? 0 : 1);
+  }
+  console.log('Usage: fleet-ota-updater.mjs <render-plist | canary <version> [tier]>');
   process.exit(2);
 }

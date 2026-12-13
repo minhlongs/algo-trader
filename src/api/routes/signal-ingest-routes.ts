@@ -16,7 +16,7 @@
 
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
-import { verifyHmacSha256 } from '../../shared/utils/hmac-verifier';
+import { verifyHmacSha256, deriveNodeHmacSecret } from '../../shared/utils/hmac-verifier';
 import { SignalPublisher } from '../../signal/signal-publisher';
 import type { SignalStore } from '../../signal/signal-publisher';
 import { logger } from '../../shared/utils/logger';
@@ -58,8 +58,8 @@ export function createSignalIngestRouter(store: SignalStore): Router {
    * Headers: X-Signature-256: sha256=<hex>, X-Timestamp: <unix_seconds>
    */
   router.post('/ingest', async (req: Request, res: Response) => {
-    const secret = process.env.QWEN_INGEST_HMAC_SECRET;
-    if (!secret) {
+    const masterSecret = process.env.QWEN_INGEST_HMAC_SECRET;
+    if (!masterSecret) {
       logger.error('[SignalIngest] QWEN_INGEST_HMAC_SECRET not configured');
       res.status(500).json({ error: 'Endpoint not configured' });
       return;
@@ -68,6 +68,7 @@ export function createSignalIngestRouter(store: SignalStore): Router {
     // Extract HMAC headers
     const signature = req.headers['x-signature-256'] as string | undefined;
     const tsHeader = req.headers['x-timestamp'] as string | undefined;
+    const nodeId = req.headers['x-node-id'] as string | undefined;
 
     if (!signature || !tsHeader) {
       res.status(401).json({ error: 'Missing authentication headers' });
@@ -79,6 +80,10 @@ export function createSignalIngestRouter(store: SignalStore): Router {
       res.status(401).json({ error: 'Invalid X-Timestamp header' });
       return;
     }
+
+    // Derive per-node HMAC secret from fleet master + node_id (server computes
+    // the same secret each node derives locally — no secret distribution needed).
+    const secret = nodeId ? deriveNodeHmacSecret(masterSecret, nodeId) : masterSecret;
 
     // Raw body needed for HMAC — express.json() already parsed, re-stringify consistently
     const rawBody = JSON.stringify(req.body);
