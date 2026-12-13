@@ -35,6 +35,7 @@ function buildSessionBriefText(opts = {}) {
   let dailyPnl = 0;
   let totalClosedPnl = 0;
   let openMtm = 0;
+  let openExposure = 0;
   let openCount = 0;
   let topPositions = [];
   let brierScore = null;
@@ -64,10 +65,12 @@ function buildSessionBriefText(opts = {}) {
         totalClosedPnl = Number(closedRow?.total ?? 0);
 
         if (cols.has('mtm_pnl')) {
+          const expCol = cols.has('size_usd') ? 'COALESCE(SUM(size_usd), 0)' : '0';
           const mtmRow = db
-            .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(mtm_pnl), 0) AS mtm FROM paper_trades_v3 WHERE status = 'open'${activeSql}`)
+            .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(mtm_pnl), 0) AS mtm, ${expCol} AS exp FROM paper_trades_v3 WHERE status = 'open'${activeSql}`)
             .get();
           openMtm = Number(mtmRow?.mtm ?? 0);
+          openExposure = Number(mtmRow?.exp ?? 0);
           openCount = Number(mtmRow?.cnt ?? 0);
           const posRows = db
             .prepare(
@@ -126,12 +129,15 @@ function buildSessionBriefText(opts = {}) {
     equity: 1000 + totalClosedPnl + openMtm,
     dailyPnl,
     openMtm,
+    openExposure,
     openPositions: openCount,
     maxPositions: 8,
     topPositions,
     ambushCount: restingCount,
     brierScore,
     seq: handoff?.sessionSeq ?? 0,
+    relayCount: 0,
+    maxRelays: Number(process.env.POLYKIT_MAX_RELAYS_PER_SESSION) || 3,
     lastMode: handoff?.lastMode || 'watch',
     nextMode: handoff?.recommendedNextMode || handoff?.lastMode || 'watch',
     status: 'ACTIVE',

@@ -45,7 +45,7 @@ function cleanText(val, fallback) {
   return String(val ?? fallback).replace(/[\x00-\x1f\x7f]/g, '').trim() || fallback;
 }
 
-function readHudPortfolioSnapshot(dbPath, limit = 3) {
+function readHudPortfolioSnapshot(dbPath, limit = 3, nowMs = Date.now()) {
   if (!dbPath || !fs.existsSync(dbPath)) return null;
   let db;
   try {
@@ -55,8 +55,16 @@ function readHudPortfolioSnapshot(dbPath, limit = 3) {
     if (!cols.has('status')) return null;
     const activeSql = cols.has('mode') ? " AND COALESCE(mode, 'active') = 'active'" : '';
     const mtmCol = cols.has('mtm_pnl') ? 'COALESCE(SUM(mtm_pnl), 0)' : '0';
-    const openRow = db.prepare(`SELECT COUNT(*) AS cnt, ${mtmCol} AS mtm FROM paper_trades_v3 WHERE status = 'open'${activeSql}`).get();
+    const expCol = cols.has('size_usd') ? 'COALESCE(SUM(size_usd), 0)' : '0';
+    const openRow = db
+      .prepare(`SELECT COUNT(*) AS cnt, ${mtmCol} AS mtm, ${expCol} AS exp FROM paper_trades_v3 WHERE status = 'open'${activeSql}`)
+      .get();
     const closedRow = db.prepare(`SELECT COALESCE(SUM(pnl), 0) AS total FROM paper_trades_v3 WHERE status = 'closed'${activeSql}`).get();
+    const d = new Date(nowMs);
+    const utcDayStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    const dailyRow = cols.has('closed_at')
+      ? db.prepare(`SELECT COALESCE(SUM(pnl), 0) AS daily FROM paper_trades_v3 WHERE status = 'closed' AND closed_at >= ?${activeSql}`).get(utcDayStart)
+      : { daily: 0 };
     const rows = cols.has('mtm_pnl')
       ? db
           .prepare(
@@ -68,10 +76,13 @@ function readHudPortfolioSnapshot(dbPath, limit = 3) {
       : [];
     const openCount = Number(openRow?.cnt ?? rows.length);
     const openMtm = Number(openRow?.mtm ?? 0);
+    const openExposure = Number(openRow?.exp ?? 0);
     const totalClosedPnl = Number(closedRow?.total ?? 0);
     return {
       openPositions: openCount,
+      openExposure,
       openMtm,
+      dailyPnl: Number(dailyRow?.daily ?? 0),
       equity: 1000 + totalClosedPnl + openMtm,
       topPositions: rows.map((r) => ({
         label: cleanText(r.theme || r.strategy || r.market_id || r.id, 'pos'),
@@ -112,14 +123,19 @@ function formatHudLines(state) {
       : 'n/a';
   const eqText = fmtEquity(state.equity);
   const eqSeg = eqText ? `Eq ${eqText} | ` : '';
+  const rawTop = Array.isArray(state.topPositions) ? state.topPositions.slice(0, 3) : [];
+  const positionLines = rawTop.map((pos, idx) => formatPositionLine(pos, idx));
+  const expNum = Number(state.openExposure);
+  const hidden = rawTop.length > 0 && openPos > rawTop.length ? openPos - rawTop.length : 0;
+  const posMeta = [];
+  if (Number.isFinite(expNum) && expNum > 0) posMeta.push(`$${Math.round(expNum)}`);
+  if (hidden > 0) posMeta.push(`+${hidden}`);
+  const posExtra = posMeta.length > 0 ? ` (${posMeta.join(', ')})` : '';
 
   const line1 =
     `${ANSI.bold}${postureColor(posture)}[${posture}]${ANSI.reset} ` +
-    `${eqSeg}Pos ${openPos}/${maxPos} | Daily ${fmtSignedUsd(state.dailyPnl)} | MTM ${fmtSignedUsd(state.openMtm)} | ` +
+    `${eqSeg}Pos ${openPos}/${maxPos}${posExtra} | Daily ${fmtSignedUsd(state.dailyPnl)} | MTM ${fmtSignedUsd(state.openMtm)} | ` +
     `Ambush ${ANSI.cyan}${ambush}${ANSI.reset} | Brier ${brier}`;
-
-  const rawTop = Array.isArray(state.topPositions) ? state.topPositions.slice(0, 3) : [];
-  const positionLines = rawTop.map((pos, idx) => formatPositionLine(pos, idx));
 
   const lastMode = cleanText(state.lastMode, 'watch');
   const nextMode = cleanText(state.nextMode, lastMode);
@@ -142,9 +158,7 @@ function writeHudSnapshot(stateDir, patch = {}) {
     const jsonPath = path.join(stateDir, 'hud-state.json');
     const ansiPath = path.join(stateDir, 'hud.ansi');
     let prev = {};
-    try {
-      if (fs.existsSync(jsonPath)) prev = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-    } catch { prev = {}; }
+    try { if (fs.existsSync(jsonPath)) prev = JSON.parse(fs.readFileSync(jsonPath, 'utf8')); } catch { prev = {}; }
     const next = { ...prev, ...patch, updatedAtMs: Date.now() };
     const { line1, positionLines, line2, lines } = formatHudLines(next);
     atomicWriteFile(jsonPath, `${JSON.stringify(next)}\n`, 0o600);
@@ -165,8 +179,7 @@ function emitTerminalTabTitle(state) {
     const sign = daily > 0 ? '+' : daily < 0 ? '-' : '';
     const seq = Number.isFinite(Number(state?.seq)) ? `#${Number(state.seq)}` : '';
     const safe = `[${posture}] ${openPos}/${maxPos} ${sign}$${Math.abs(daily).toFixed(1)} ${seq}`
-      .trim()
-      .replace(/[\x00-\x1f\x7f]/g, '');
+      .trim().replace(/[\x00-\x1f\x7f]/g, '');
     const fd = fs.openSync('/dev/tty', 'w');
     try { fs.writeSync(fd, `\x1b]0;${safe}\x07`); } finally { fs.closeSync(fd); }
     return true;
@@ -175,10 +188,4 @@ function emitTerminalTabTitle(state) {
   }
 }
 
-module.exports = {
-  writeHudSnapshot,
-  formatHudLines,
-  emitTerminalTabTitle,
-  atomicWriteFile,
-  readHudPortfolioSnapshot,
-};
+module.exports = { writeHudSnapshot, formatHudLines, emitTerminalTabTitle, atomicWriteFile, readHudPortfolioSnapshot };

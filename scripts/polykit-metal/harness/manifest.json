@@ -2,10 +2,10 @@
   "version": 1,
   "files": {
     "hooks/poly-context-firewall.cjs": "199ddd844683dae567ad48ede7c62a2e2db4c31ee85aff0fc9386cfaa2fc6aab",
-    "hooks/poly-metal-relay.cjs": "cd295840ec3f966e60ae14cb47fc2c4bb827a403ca483c78430ddc4037972bd5",
+    "hooks/poly-metal-relay.cjs": "357a67a30e008839d1ea10d8f4db37bc6a22202ce52555e2fefc871296b4c531",
     "hooks/poly-quant-linter.cjs": "a25f5f913bf5126bdce0c7d44741c50b6d37a2c0936101a65dce11ab2873c05f",
     "hooks/poly-risk-guard.cjs": "50d0b0326383d36a4e88a0db1fef5ad69bf4bb1526fc95d9dd50caad4d4e55df",
-    "hooks/poly-session-brief.cjs": "340a7300afd306dce6f9440797782605c2b3d9192fea61056d9725b6fcd7e7df",
+    "hooks/poly-session-brief.cjs": "b220984fdd3c6828d3a560a9c19826ef2f0db6080df21a45531d1b5365d626ab",
     "skills/poly-autoresearch/SKILL.md": "85b612e28e4700921678fd100ab2221ec0efa87edda312eae1266846e90e5cd3",
     "skills/poly-binh-phap/SKILL.md": "8bf09e62d49c4b7da1516f65b247ff652547dde4406f6ec279177a3aa58d494f",
     "skills/poly-microstructure/SKILL.md": "97de31e41027a21df67e129e06e881ec596376154326260a171d1d7d86904a54",

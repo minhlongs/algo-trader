@@ -73,7 +73,7 @@ export function resolveConfig(env = process.env) {
   );
   const binDir = path.resolve(env.POLYKIT_BIN_DIR || path.join(home, '.local', 'bin'));
   const stateDir = path.resolve(
-    env.POLYKIT_STATE_DIR || path.join(os.tmpdir(), `polykit-metal-${username}`),
+    env.POLYKIT_STATE_DIR || path.join(home, '.local', 'share', 'polykit-metal', 'state'),
   );
   const rawPort = Number(env.POLYKIT_PORT) || 8090;
   const port = rawPort >= 1 && rawPort <= 65535 ? rawPort : 8090;
@@ -438,17 +438,24 @@ async function isBackendHealthy(cfg, token = '') {
   }
 }
 
-async function isGatewayHealthy(cfg) {
+async function probeGatewayHealth(cfg) {
   try {
     const res = await httpRequestJson({
       baseUrl: cfg.gatewayUrl || `http://${cfg.host}:${cfg.gatewayPort}`,
       reqPath: '/gateway/health',
       timeoutMs: 2000,
     });
-    return res.status === 200 && res.json?.gateway === 'up';
+    return {
+      ok: res.status === 200 && res.json?.gateway === 'up',
+      gatewayVersion: typeof res.json?.gatewayVersion === 'string' ? res.json.gatewayVersion : null,
+    };
   } catch {
-    return false;
+    return { ok: false, gatewayVersion: null };
   }
+}
+
+async function isGatewayHealthy(cfg) {
+  return (await probeGatewayHealth(cfg)).ok;
 }
 
 export const LEAN_DESK_SYSTEM_PROMPT = [
@@ -875,6 +882,7 @@ function isPidMatchingCommand(pid, pattern) {
     const cmd = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
       encoding: 'utf8',
       timeout: 1500,
+      stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     return Boolean(cmd && pattern.test(cmd));
   } catch {
@@ -899,8 +907,16 @@ function hasOtherActiveStartLock(lockPath) {
 
 async function ensureGatewayRunning(cfg, restartGateway = false) {
   if (cfg.isRemoteEndpoint) return;
-  if (!restartGateway && (await isGatewayHealthy(cfg))) {
-    return;
+  if (!restartGateway) {
+    const health = await probeGatewayHealth(cfg);
+    if (health.ok) {
+      let expectedVer = null;
+      try { expectedVer = String(Math.trunc(fs.statSync(cfg.gatewayScriptPath).mtimeMs)); } catch { /* ignore */ }
+      if (process.env.POLYKIT_NO_GW_RESTART === '1' || !expectedVer || health.gatewayVersion === expectedVer) {
+        return;
+      }
+      console.log('[polykit-metal] Gateway code updated; restarting stale gateway...');
+    }
   }
   const existingGw = findRunningGatewayPids(cfg.gatewayPort);
   for (const p of existingGw) {
@@ -1649,7 +1665,60 @@ export function pruneOldTranscripts(claudeHome, keepCount = 20) {
   return removed;
 }
 
+export function findRunningPolyUiPid(stateDir) {
+  const pidPath = path.join(stateDir, 'poly-ui.pid');
+  try {
+    if (!fs.existsSync(pidPath)) return null;
+    const pid = Number(fs.readFileSync(pidPath, 'utf8').trim());
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return null;
+    return isPidMatchingCommand(pid, /polykit-metal\.mjs\s+ui/) ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
 async function cmdUi(cfg, openTerminal = false, headless = false, dock = false) {
+  ensureSecureDir(cfg.stateDir);
+  const uiPidPath = path.join(cfg.stateDir, 'poly-ui.pid');
+  const existingUiPid = findRunningPolyUiPid(cfg.stateDir);
+  if (existingUiPid) {
+    console.error(
+      `[polykit-metal] Already running (PID ${existingUiPid}). Use \`polykit-metal hud\` for read-only view or \`polykit-metal stop\` first.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  const releaseUiPid = () => {
+    try {
+      if (fs.existsSync(uiPidPath) && Number(fs.readFileSync(uiPidPath, 'utf8').trim()) === process.pid) {
+        fs.unlinkSync(uiPidPath);
+      }
+    } catch { /* ignore */ }
+  };
+  if (!openTerminal) {
+    assertNotSymlink(uiPidPath);
+    try {
+      if (fs.existsSync(uiPidPath) && !findRunningPolyUiPid(cfg.stateDir)) fs.unlinkSync(uiPidPath);
+    } catch { /* ignore */ }
+    try {
+      const fd = fs.openSync(uiPidPath, 'wx', 0o600);
+      try { fs.writeFileSync(fd, `${process.pid}\n`, 'utf8'); } finally { fs.closeSync(fd); }
+    } catch (err) {
+      if (err && err.code === 'EEXIST') {
+        const holder = findRunningPolyUiPid(cfg.stateDir);
+        console.error(
+          `[polykit-metal] Already running${holder ? ` (PID ${holder})` : ''}. Use \`polykit-metal hud\` for read-only view or \`polykit-metal stop\` first.`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      throw err;
+    }
+    process.once('exit', releaseUiPid);
+    for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+      process.once(sig, () => { releaseUiPid(); process.exit(code); });
+    }
+  }
   await cmdStart(cfg, false);
   const apiToken = resolveActiveApiToken(cfg, true);
   materializeRuntimeFiles(cfg, apiToken);
@@ -1850,7 +1919,7 @@ async function cmdUi(cfg, openTerminal = false, headless = false, dock = false) 
       process.stdout.write(
         `\x1b[1;36m+========================================================================+\x1b[0m\n` +
           `\x1b[1;36m|\x1b[0m \x1b[1mPOLYKIT v4 METAL DESK\x1b[0m  Seq #${seqLabel} | Model: Qwen4-35B-A3B | Paper Mode\n` +
-          `\x1b[1;36m|\x1b[0m \x1b[2mTip: run \`polykit-metal hud\` in a top split pane for live 10-row HUD\x1b[0m\n` +
+          `\x1b[1;36m|\x1b[0m \x1b[2mRead-only monitor: \`polykit-metal hud\` | Fleet daemon: \`install.sh --install-service\`\x1b[0m\n` +
           `\x1b[1;36m+========================================================================+\x1b[0m\n`,
       );
     }
