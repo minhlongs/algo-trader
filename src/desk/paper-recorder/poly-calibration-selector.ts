@@ -45,11 +45,11 @@ export function selectCalibrationHoldCandidate(input: {
   readonly maxHoursToExpiry?: number;
   readonly targetResolvedCount?: number;
 }): CalibrationHoldPick | null {
-  // Fail-closed gate hygiene: a non-finite target/count must NOT silently disable the
-  // calibration-target gate (`NaN >= x` is always false), so fall back to the default.
+  // Fail-closed gate hygiene: corrupt telemetry (non-finite or negative count) halts selection
+  // rather than emitting calibration picks indefinitely; non-finite target falls back to 10.
+  if (!Number.isFinite(input.resolvedBrierCount) || input.resolvedBrierCount < 0) return null;
   const target = Number.isFinite(input.targetResolvedCount) ? (input.targetResolvedCount as number) : 10;
-  const resolvedCount = Number.isFinite(input.resolvedBrierCount) ? input.resolvedBrierCount : 0;
-  if (resolvedCount >= target) return null;
+  if (input.resolvedBrierCount >= target) return null;
   // A non-finite/negative posture stake is a degraded posture, not a licence to size: halt.
   if (input.posture.mode === 'AN_BINH' || !Number.isFinite(input.posture.maxStakeUsd) || input.posture.maxStakeUsd < 10) return null;
 
@@ -71,9 +71,8 @@ export function selectCalibrationHoldCandidate(input: {
     }
     if (!Number.isFinite(c.entryPrice) || c.entryPrice < 0.15 || c.entryPrice > 0.85) continue;
     if (!Number.isFinite(c.estProbYes) || c.estProbYes <= 0.01 || c.estProbYes >= 0.99) continue;
-    // Non-finite posture.minNetEdge would make the lower bound NaN and silently drop every
-    // candidate; fall back to the selector's own floor rather than trusting a degraded posture.
-    const minNetEdge = Number.isFinite(input.posture.minNetEdge) ? input.posture.minNetEdge : 0.05;
+    // Clamp posture.minNetEdge to the selector's own 0.05 floor even on degraded finite or NaN values.
+    const minNetEdge = Number.isFinite(input.posture.minNetEdge) ? Math.max(0.05, input.posture.minNetEdge) : 0.05;
     if (!Number.isFinite(c.netEdge) || c.netEdge < minNetEdge - 1e-6 || c.netEdge > 0.35) continue;
 
     const normTheme = String(c.theme ?? '').trim().toLowerCase();

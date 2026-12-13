@@ -101,15 +101,16 @@ describe('poly-calibration-selector invariants', () => {
     expect(select({ targetResolvedCount: 0 })).toBeNull();
   });
 
-  it('I1 regression: non-finite resolvedBrierCount does not disable the target gate', () => {
-    // NaN >= 10 is false — previously this kept emitting picks with a corrupt count.
-    expect(select({ resolvedBrierCount: Number.NaN })).not.toBeNull();
-    // A negative count is not a real sample either; it must still select (below target),
-    // and must never be treated as "target already met".
-    expect(select({ resolvedBrierCount: -5 })).not.toBeNull();
-    // A NaN count is treated as "no samples yet" (0), so it stays below any positive target
-    // rather than being read as "target already met".
-    expect(select({ resolvedBrierCount: Number.NaN, targetResolvedCount: 1 })).not.toBeNull();
+  it('I1 regression: corrupt resolvedBrierCount fails closed and non-finite target falls back to 10', () => {
+    // NaN/Infinity/negative telemetry must halt selection rather than emitting picks indefinitely.
+    expect(select({ resolvedBrierCount: Number.NaN })).toBeNull();
+    expect(select({ resolvedBrierCount: Number.POSITIVE_INFINITY })).toBeNull();
+    expect(select({ resolvedBrierCount: -5 })).toBeNull();
+    expect(select({ resolvedBrierCount: Number.NaN, targetResolvedCount: 1 })).toBeNull();
+    // A non-finite targetResolvedCount must fall back to the 10-sample gate rather than disabling it.
+    expect(select({ resolvedBrierCount: 9, targetResolvedCount: Number.NaN })).not.toBeNull();
+    expect(select({ resolvedBrierCount: 10, targetResolvedCount: Number.NaN })).toBeNull();
+    expect(select({ resolvedBrierCount: 10, targetResolvedCount: Number.POSITIVE_INFINITY })).toBeNull();
   });
 
   it('I2 posture halt: AN_BINH mode halts selection', () => {
@@ -205,9 +206,14 @@ describe('poly-calibration-selector invariants', () => {
     const pick = select({ candidates: [cand({ netEdge: 0.08 })], posture: degraded });
     expect(pick).not.toBeNull();
     expect(pick!.netEdge).toBe(0.08);
-    // The selector's own 0.05 floor still applies when the posture is untrustworthy.
+    // The selector's own 0.05 floor still applies when the posture is NaN or degraded below 0.05.
     expect(select({ candidates: [cand({ netEdge: 0.04 })], posture: degraded })).toBeNull();
     expect(select({ candidates: [cand({ netEdge: -1 })], posture: degraded })).toBeNull();
+    for (const subFloor of [0.02, 0, -0.1]) {
+      const subPosture: WarPostureState = { ...POSTURE, minNetEdge: subFloor };
+      expect(select({ candidates: [cand({ netEdge: 0.03 })], posture: subPosture })).toBeNull();
+      expect(select({ candidates: [cand({ netEdge: 0.05 })], posture: subPosture })).not.toBeNull();
+    }
   });
 
   it('I6 theme hygiene: blank/general/untagged themes rejected, theme normalized on output', () => {
