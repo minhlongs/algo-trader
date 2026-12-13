@@ -114,6 +114,14 @@ export {
   writePolySessionHandoff,
 } from './poly-realtime-streamer-handoff';
 
+// ── PM-LIVE-LINTER (wave 90): live-loop starvation-mode constants ────────────
+export {
+  DAILY_RESOLVING_CALIBRATION_FLOOR_USD,
+  DAILY_RESOLVING_UNIVERSE_FLOOR_USD,
+  L4_ZERO_STREAK_THRESHOLD,
+  resolveStarvationMode,
+} from './poly-realtime-streamer-starvation';
+
 // ── Fair-value arming ────────────────────────────────────────────────────────
 export { armMarketFairValue } from './poly-realtime-streamer-fair-value';
 

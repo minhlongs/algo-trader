@@ -30,6 +30,8 @@ export interface PolyStreamerOptions {
   silentLogs?: boolean;
   marketFetcher?: () => Promise<GammaBinaryMarket[]>;
   batchBooksFetcher?: BatchBooksFetcher;
+  /** PM-LIVE-LINTER (wave 90): handoff file used for starvation-streak detection. */
+  handoffPath?: string;
 }
 
 export type WatchTriggerEvent =

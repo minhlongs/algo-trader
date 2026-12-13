@@ -11,7 +11,7 @@ import { ensureTournamentStrategies, evaluateStrategyTournament } from './strate
 import { inspectMarketLive, type InspectMarketOptions } from './poly-desk-inspector';
 import { fetchMarketNewsHeadlines, type GammaBinaryMarket, type NewsHeadline } from './qwen-batch-runner';
 import { resolveOpenPaperTrades } from './resolution-tracker';
-import { readPolySessionHandoff } from './poly-realtime-streamer-handoff';
+import { resolveStarvationMode } from './poly-realtime-streamer-starvation';
 import type {
   WatchAdverseAlert,
   WatchBotExecution,
@@ -42,8 +42,15 @@ export class StreamerWatch extends StreamerMaintenance {
     const warmupMs = opts.noWs ? 0 : Math.min(timeoutMs, opts.warmupMs ?? 3500);
     const topK = Math.max(1, Math.min(5, opts.topK ?? 2));
     const enableNews = opts.enableNews ?? true;
-    const priorHandoff = readPolySessionHandoff(opts.handoffPath, now);
+    // PM-LIVE-LINTER (wave 90): when the caller pins a handoff file for this
+    // watch window, the engine (and its universe refresh / calibration gates)
+    // must read the SAME file for starvation detection.
+    if (opts.handoffPath) this.handoffPath = opts.handoffPath;
+    const priorHandoff = this.readHandoff(now);
     const activeSkipMap = priorHandoff.skipMarkets;
+    // PM-LIVE-LINTER (wave 90): starvation streak from the same handoff gates
+    // the relaxed daily-resolving calibration volume inside this watch window.
+    const starvation = resolveStarvationMode(priorHandoff.consecutiveZeroTradeTurns);
     const isActionable = (
       tm: Parameters<typeof isMarketActionableCandidate>[0],
       curNow: number,
@@ -149,9 +156,12 @@ export class StreamerWatch extends StreamerMaintenance {
         const hasPruned = evaluateStrategyTournament(this.store, { now: curNow }).some(
           (s) => s.status === 'pruned',
         );
+        // PM-LIVE-LINTER (wave 90): under an active starvation streak the
+        // calibration-volume gate also relaxes for daily-resolving markets so
+        // the uncalibrated-catalyst trigger can wake Qwen 4 on them.
         const uncalibrated = Array.from(this.marketsByCondition.values())
           .filter((tm) => {
-            if (tm.barrierSpec || tm.volume24hr < 10_000) return false;
+            if (tm.barrierSpec || !this.passesCalibrationVolumeGate(tm, curNow, starvation)) return false;
             return isActionable(tm, curNow, saturated, hasPruned);
           })
           .sort((a, b) => scoreTrackedCatalyst(b) - scoreTrackedCatalyst(a));

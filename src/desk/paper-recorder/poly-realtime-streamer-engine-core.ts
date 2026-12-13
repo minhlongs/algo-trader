@@ -12,8 +12,11 @@ import WebSocket from 'ws';
 import { logger } from '../../shared/utils/logger';
 import type { FairValueRow, PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
 import type { GammaBinaryMarket } from './qwen-batch-runner';
+import { DEFAULT_POLY_HANDOFF_PATH, readPolySessionHandoff } from './poly-realtime-streamer-handoff';
+import { resolveStarvationMode } from './poly-realtime-streamer-starvation';
 import type { BatchBooksFetcher, BrainTask, TrackedMarket } from './poly-realtime-streamer-types';
 import type {
+  PolySessionHandoff,
   PolyStreamerOptions,
   WatchAdverseAlert,
   WatchBotExecution,
@@ -36,6 +39,8 @@ export class StreamerCore {
   protected readonly silentLogs: boolean;
   protected readonly marketFetcher?: () => Promise<GammaBinaryMarket[]>;
   protected readonly batchBooksFetcher?: BatchBooksFetcher;
+  /** PM-LIVE-LINTER (wave 90): handoff file backing starvation detection in the live loop. */
+  protected handoffPath: string;
   protected readonly pendingAsyncOps = new Set<Promise<unknown>>();
   protected onWatchEvent?: (ev: {
     trigger: WatchTriggerEvent;
@@ -98,6 +103,21 @@ export class StreamerCore {
     this.silentLogs = opts.silentLogs ?? false;
     this.marketFetcher = opts.marketFetcher;
     this.batchBooksFetcher = opts.batchBooksFetcher;
+    this.handoffPath = opts.handoffPath ?? DEFAULT_POLY_HANDOFF_PATH;
+  }
+
+  /** PM-LIVE-LINTER (wave 90): read the cross-session handoff defensively. */
+  protected readHandoff(now: number): PolySessionHandoff {
+    return readPolySessionHandoff(this.handoffPath, now);
+  }
+
+  /**
+   * PM-LIVE-LINTER (wave 90): starvation-mode resolution for the live loop.
+   * True once the handoff streak crosses the L4_ZERO_STREAK threshold, which
+   * relaxes discovery/calibration floors for daily-resolving markets only.
+   */
+  protected resolveStarvation(now: number): boolean {
+    return resolveStarvationMode(this.readHandoff(now).consecutiveZeroTradeTurns);
   }
 
   protected logInfo(msg: string): void {

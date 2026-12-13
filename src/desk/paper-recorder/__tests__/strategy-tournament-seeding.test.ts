@@ -214,7 +214,6 @@ describe('strategy-tournament-seeding', () => {
         pruneReason: null,
       });
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const db = (store as any).db;
       db.prepare(`UPDATE poly_strategies SET rule_directive = 'stale-directive-v1' WHERE name = 'catalyst-news-lag'`).run();
 

@@ -27,6 +27,21 @@ import { scanSmartMoneyWhaleFlow } from '../poly-western-alpha-whale-flow';
 import { scanHighVelocityEndgame } from '../poly-western-alpha-endgame';
 import { runWesternAlphaScan as runWesternAlphaScanDirect } from '../poly-western-alpha-scan';
 import type { ScanContext } from '../poly-western-alpha-types';
+import {
+  DAILY_RESOLVING_CALIBRATION_FLOOR_USD,
+  DAILY_RESOLVING_UNIVERSE_FLOOR_USD,
+  L4_ZERO_STREAK_THRESHOLD,
+  resolveStarvationMode,
+} from '../poly-realtime-streamer-starvation';
+import {
+  DEFAULT_POLY_HANDOFF_PATH,
+  PolyRealtimeStreamer,
+  readPolySessionHandoff,
+  writePolySessionHandoff,
+} from '../poly-realtime-streamer';
+import type { GammaBinaryMarket } from '../qwen-batch-runner';
+import type { MarketInspectionReport } from '../poly-desk-inspector-types';
+import { runRealtimeWatchSensor } from '../poly-realtime-streamer-engine';
 
 describe('poly-western-alpha engines', () => {
   let tmpDir: string;
@@ -1313,5 +1328,321 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     expect(signals[0].recommendedSide).toBe('NO');
     expect(signals[0].strategyArm).toBe('negrisk-structural-arb-starvation');
     expect(signals[0].alphaSummary).toContain('Daily-resolving fallback');
+  });
+
+  // ── PM-LIVE-LINTER (wave 90): live-loop starvation discovery relaxation ──────
+  //
+  // Root cause of the 125 L4_ZERO_STREAK hits / 24h: wave 86 relaxed the CLI
+  // alpha scan only. The live watch loop qwen-poly actually runs
+  // (`runWatchWindow` -> `refreshMarketUniverse`) hard-floored discovery at
+  // 8k volume / 4k liquidity and gated brain-queue calibration + the
+  // uncalibrated-catalyst trigger at 10k volume, with ZERO handoff awareness.
+  // Low-volume daily-resolving (24h..72h) markets therefore never received a
+  // fair value and Bot 1 never fired on them -> persistent zero-trade streak.
+  // The fix mirrors the wave-86 endgame relaxation into the live loop:
+  // starvation (streak >= 20) drops the universe fetch floor to 2.5k and the
+  // calibration gate to 2.5k for daily-resolving markets ONLY. Entry-gate edge
+  // floors, UMA traps and poly-risk-guard.cjs stay untouched.
+
+  const liveStarvationFixture = (): GammaBinaryMarket[] => [
+    {
+      // Daily-resolving (36h), 3k volume: passes the relaxed 2.5k calibration
+      // floor but fails the strict 10k gate. Question must NOT parse as a
+      // crypto barrier market (parseCryptoBarrierSpec) — barrier markets are
+      // intentionally excluded from brain-queue calibration + the uncalibrated
+      // catalyst trigger.
+      conditionId: '0xlive-starve-daily',
+      question: 'Will the S&P 500 close green today?',
+      description: 'Resolves Yes per the official daily close price published by major exchanges at 23:59 UTC.',
+      yesPrice: 0.5,
+      noPrice: 0.5,
+      volume24hr: 3_000,
+      liquidity: 3_000,
+      endDateIso: new Date(now + 36 * 3_600_000).toISOString(),
+      bestBid: 0.49,
+      bestAsk: 0.51,
+      yesTokenId: 'tok-lsd-y',
+      noTokenId: 'tok-lsd-n',
+    },
+    {
+      // Non-daily (120h), same 3k volume: must stay gated out even under starvation.
+      conditionId: '0xlive-starve-nondaily',
+      question: 'Will the Fed signal a rate cut this week?',
+      description: 'Resolves Yes per the official FOMC statement published after the meeting concludes.',
+      yesPrice: 0.5,
+      noPrice: 0.5,
+      volume24hr: 3_000,
+      liquidity: 3_000,
+      endDateIso: new Date(now + 120 * 3_600_000).toISOString(),
+      bestBid: 0.49,
+      bestAsk: 0.51,
+      yesTokenId: 'tok-lsn-y',
+      noTokenId: 'tok-lsn-n',
+    },
+    {
+      // Daily-resolving (48h) but below even the relaxed 2.5k floor: gated out.
+      conditionId: '0xlive-starve-dry',
+      question: 'Will gold close above $4,200 today?',
+      description: 'Resolves Yes per the official daily close price at 23:59 UTC.',
+      yesPrice: 0.5,
+      noPrice: 0.5,
+      volume24hr: 1_200,
+      liquidity: 1_200,
+      endDateIso: new Date(now + 48 * 3_600_000).toISOString(),
+      bestBid: 0.49,
+      bestAsk: 0.51,
+      yesTokenId: 'tok-lse-y',
+      noTokenId: 'tok-lse-n',
+    },
+  ];
+
+  const liveInspection = (cid: string): MarketInspectionReport => ({
+    conditionId: cid,
+    question: cid === '0xlive-starve-daily' ? 'Will the S&P 500 close green today?' : 'Live starvation probe',
+    description: 'Resolves Yes per the official daily close price published by major exchanges at 23:59 UTC.',
+    endDateIso: new Date(now + 36 * 3_600_000).toISOString(),
+    hoursToExpiry: 36,
+    velocityDays: 1.5,
+    category: 'crypto',
+    theme: 'central-banks',
+    targetSizeUsd: 35,
+    yes: {
+      bestBid: 0.49,
+      bestAsk: 0.51,
+      spread: 0.02,
+      vwapPrice: 0.51,
+      filledUsd: 35,
+      filledShares: 68.6,
+      unfilledUsd: 0,
+      sufficientDepth: true,
+      depthWithin4cUsd: 250,
+      bidDepthWithin4cUsd: 250,
+      obi4c: 0,
+      microPrice: 0.5,
+      microLeadBps: 0,
+      executionRegime: 'TAKER_OK',
+      slippageBps: 0,
+      takerFeeRate: 0,
+      effectiveCostWithFee: 0.51,
+      minRequiredWinProb: 0.56,
+    },
+    no: {
+      bestBid: 0.49,
+      bestAsk: 0.51,
+      spread: 0.02,
+      vwapPrice: 0.51,
+      filledUsd: 35,
+      filledShares: 68.6,
+      unfilledUsd: 0,
+      sufficientDepth: true,
+      depthWithin4cUsd: 250,
+      bidDepthWithin4cUsd: 250,
+      obi4c: 0,
+      microPrice: 0.5,
+      microLeadBps: 0,
+      executionRegime: 'TAKER_OK',
+      slippageBps: 0,
+      takerFeeRate: 0,
+      effectiveCostWithFee: 0.51,
+      minRequiredWinProb: 0.56,
+    },
+    uma: { riskLevel: 'LOW', flags: [], theme: 'central-banks' },
+    tape: null,
+  });
+
+  it('resolveStarvationMode fires exactly at the L4_ZERO_STREAK threshold and coerces junk defensively', () => {
+    expect(L4_ZERO_STREAK_THRESHOLD).toBe(20);
+    expect(resolveStarvationMode(19)).toBe(false);
+    expect(resolveStarvationMode(20)).toBe(true);
+    expect(resolveStarvationMode(76)).toBe(true);
+    expect(resolveStarvationMode(undefined)).toBe(false);
+    expect(resolveStarvationMode(Number.NaN)).toBe(false);
+    // Wave-90 floors mirror the wave-86 deep daily floor (2.5k)
+    expect(DAILY_RESOLVING_UNIVERSE_FLOOR_USD).toBe(2_500);
+    expect(DAILY_RESOLVING_CALIBRATION_FLOOR_USD).toBe(2_500);
+  });
+
+  it('live watch loop wakes on a 3k-volume daily-resolving market under starvation (wave 90 PM-LIVE-LINTER replay)', async () => {
+    const handoffFile = path.join(tmpDir, 'poly-next-input.json');
+    // 20 consecutive zero-trade turns = the exact L4_ZERO_STREAK threshold.
+    for (let i = 0; i < L4_ZERO_STREAK_THRESHOLD; i += 1) {
+      writePolySessionHandoff(
+        {
+          lastMode: 'watch',
+          lastSummary: `Zero-trade turn ${i + 1}`,
+          tradesEnteredLastTurn: 0,
+          firstSafeStep: 'Keep watching',
+        },
+        handoffFile,
+        now + i * 60_000,
+      );
+    }
+    expect(readPolySessionHandoff(handoffFile, now).consecutiveZeroTradeTurns).toBe(
+      L4_ZERO_STREAK_THRESHOLD,
+    );
+
+    const rep = await runRealtimeWatchSensor(store, {
+      timeoutSec: 5,
+      topK: 1,
+      enableNews: false,
+      noWs: true,
+      now,
+      handoffPath: handoffFile,
+      resolutionFetcher: async () => null,
+      marketFetcher: async () => liveStarvationFixture(),
+      inspectFn: async (cid) => liveInspection(cid),
+    });
+
+    expect(rep.trigger).toBe('UNCALIBRATED_OR_NEWS_CATALYST');
+    const focused = rep.focusMarkets.map((f) => f.conditionId);
+    expect(focused).toContain('0xlive-starve-daily');
+    // Non-daily and sub-floor markets stay gated out even under starvation.
+    expect(focused).not.toContain('0xlive-starve-nondaily');
+    expect(focused).not.toContain('0xlive-starve-dry');
+  });
+
+  it('live watch loop keeps the strict 10k calibration gate when the streak is below threshold (no drift)', async () => {
+    const handoffFile = path.join(tmpDir, 'poly-next-input.json');
+    for (let i = 0; i < L4_ZERO_STREAK_THRESHOLD - 1; i += 1) {
+      writePolySessionHandoff(
+        {
+          lastMode: 'watch',
+          lastSummary: `Zero-trade turn ${i + 1}`,
+          tradesEnteredLastTurn: 0,
+          firstSafeStep: 'Keep watching',
+        },
+        handoffFile,
+        now + i * 60_000,
+      );
+    }
+    expect(readPolySessionHandoff(handoffFile, now).consecutiveZeroTradeTurns).toBe(
+      L4_ZERO_STREAK_THRESHOLD - 1,
+    );
+
+    const rep = await runRealtimeWatchSensor(store, {
+      timeoutSec: 5,
+      topK: 1,
+      enableNews: false,
+      noWs: true,
+      now,
+      handoffPath: handoffFile,
+      resolutionFetcher: async () => null,
+      marketFetcher: async () => liveStarvationFixture(),
+      inspectFn: async (cid) => liveInspection(cid),
+    });
+
+    // Strict 10k gate: no 3k-volume market is calibration-eligible, so the
+    // uncalibrated-catalyst trigger must NOT fire on the starvation fixture.
+    // (focusMarkets is a briefing pool built from actionable markets and is
+    // intentionally NOT volume-gated — only the trigger and brain-queue
+    // calibration respect the gate.)
+    expect(rep.trigger).not.toBe('UNCALIBRATED_OR_NEWS_CATALYST');
+    expect(rep.trigger).toBe('WATCH_TIMEOUT');
+  });
+
+  it('starvation relaxes the universe discovery floor for the live streamer but never the entry gate', async () => {
+    const handoffFile = path.join(tmpDir, 'poly-next-input.json');
+    for (let i = 0; i < L4_ZERO_STREAK_THRESHOLD; i += 1) {
+      writePolySessionHandoff(
+        {
+          lastMode: 'watch',
+          lastSummary: `Zero-trade turn ${i + 1}`,
+          tradesEnteredLastTurn: 0,
+          firstSafeStep: 'Keep watching',
+        },
+        handoffFile,
+        now + i * 60_000,
+      );
+    }
+
+    // Direct engine construction with a pinned handoff: refreshMarketUniverse
+    // must register the 3k-volume daily market and enqueue it for calibration.
+    const streamer = new PolyRealtimeStreamer(store, {
+      silentLogs: true,
+      handoffPath: handoffFile,
+      marketFetcher: async () => liveStarvationFixture(),
+    });
+    const refresh = (streamer as unknown as {
+      refreshMarketUniverse(now: number): Promise<void>;
+    }).refreshMarketUniverse.bind(streamer);
+    await refresh(now);
+
+    const tracked = (streamer as unknown as {
+      marketsByCondition: Map<string, GammaBinaryMarket>;
+    }).marketsByCondition;
+    expect(tracked.has('0xlive-starve-daily')).toBe(true);
+    const brainQueue = (streamer as unknown as {
+      brainQueue: Array<{ conditionId: string; priority: number; reason: string }>;
+    }).brainQueue;
+    expect(
+      brainQueue.some((t) => t.conditionId === '0xlive-starve-daily' && t.priority === 3),
+    ).toBe(true);
+    // Sub-floor daily market (1.2k) still never enters the universe path.
+    expect(brainQueue.some((t) => t.conditionId === '0xlive-starve-dry')).toBe(false);
+    streamer.stop();
+
+    // The default handoff path stays the shared live contract file.
+    expect(DEFAULT_POLY_HANDOFF_PATH).toBeTypeOf('string');
+  });
+
+  it('Gamma universe fetch floor drops 8k->2.5k only under starvation (fetch-level pin)', async () => {
+    // Pins the engine-universe ternary that marketFetcher-injection tests bypass:
+    // with NO marketFetcher, refreshMarketUniverse must call fetchLiquidBinaryMarkets
+    // with the relaxed 2.5k floors under starvation and the strict 8k/4k floors otherwise.
+    const gammaRaw = {
+      conditionId: '0xgamma-floor-3k',
+      question: 'Will the S&P 500 close green today?',
+      description: 'Resolves Yes per the official daily close.',
+      outcomes: '["Yes", "No"]',
+      outcomePrices: '["0.5", "0.5"]',
+      volume24hr: 3_000,
+      liquidity: 3_000,
+      spread: 0.02,
+      endDate: new Date(now + 36 * 3_600_000).toISOString(),
+      clobTokenIds: '["tok-gf-y", "tok-gf-n"]',
+      bestBid: 0.49,
+      bestAsk: 0.51,
+    };
+    const fetchSpy = vi.fn(async () => ({
+      ok: true,
+      json: async () => [gammaRaw],
+    }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const refreshOf = (streamer: PolyRealtimeStreamer) =>
+      (streamer as unknown as { refreshMarketUniverse(now: number): Promise<void> })
+        .refreshMarketUniverse.bind(streamer);
+    const trackedOf = (streamer: PolyRealtimeStreamer) =>
+      (streamer as unknown as { marketsByCondition: Map<string, unknown> }).marketsByCondition;
+
+    // Starvation active (streak 20): the 2.5k fetch floor admits the 3k market.
+    const starveHandoff = path.join(tmpDir, 'starve-floor.json');
+    for (let i = 0; i < L4_ZERO_STREAK_THRESHOLD; i += 1) {
+      writePolySessionHandoff(
+        {
+          lastMode: 'watch',
+          lastSummary: `Zero-trade turn ${i + 1}`,
+          tradesEnteredLastTurn: 0,
+          firstSafeStep: 'Keep watching',
+        },
+        starveHandoff,
+        now + i * 60_000,
+      );
+    }
+    const starved = new PolyRealtimeStreamer(store, { silentLogs: true, handoffPath: starveHandoff });
+    await refreshOf(starved)(now);
+    expect(trackedOf(starved).has('0xgamma-floor-3k')).toBe(true);
+    starved.stop();
+
+    // No handoff file (streak 0): the strict 8k floor rejects the same 3k market.
+    const strict = new PolyRealtimeStreamer(store, {
+      silentLogs: true,
+      handoffPath: path.join(tmpDir, 'strict-floor.json'),
+    });
+    await refreshOf(strict)(now);
+    expect(trackedOf(strict).has('0xgamma-floor-3k')).toBe(false);
+    strict.stop();
+
+    expect(fetchSpy.mock.calls.length).toBeGreaterThan(0);
   });
 });

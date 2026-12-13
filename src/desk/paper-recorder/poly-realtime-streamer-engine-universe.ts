@@ -9,7 +9,16 @@
 import { fetchBinance1mSigma, fetchClobMarketMeta } from './poly-realtime-streamer-ws';
 import { fetchLiquidBinaryMarkets, type GammaBinaryMarket } from './qwen-batch-runner';
 import { inferMarketTheme } from './poly-desk-inspector';
-import { parseCryptoBarrierSpec, round4 } from './poly-realtime-streamer-quant';
+import {
+  candidateHoursLeft,
+  parseCryptoBarrierSpec,
+  round4,
+} from './poly-realtime-streamer-quant';
+import {
+  DAILY_RESOLVING_CALIBRATION_FLOOR_USD,
+  DAILY_RESOLVING_UNIVERSE_FLOOR_USD,
+} from './poly-realtime-streamer-starvation';
+import type { TrackedMarket } from './poly-realtime-streamer-types';
 import { StreamerCore } from './poly-realtime-streamer-engine-core';
 
 export class StreamerUniverse extends StreamerCore {
@@ -91,11 +100,19 @@ export class StreamerUniverse extends StreamerCore {
   }
 
   protected async refreshMarketUniverse(now = Date.now()): Promise<void> {
+    // PM-LIVE-LINTER (wave 90): under an active starvation streak (handoff
+    // `consecutiveZeroTradeTurns >= 20`, the L4_ZERO_STREAK threshold) the
+    // discovery floors relax so daily-resolving (24h..72h) markets can enter
+    // the tracked universe and receive fair-value calibration. Mirrors the
+    // wave-86 endgame relaxation in poly-western-alpha-endgame.ts. Discovery
+    // only — entry-gate edge floors, UMA traps and `poly-risk-guard.cjs`
+    // invariants stay untouched.
+    const starvation = this.resolveStarvation(now);
     const gammaMarkets = this.marketFetcher
       ? await this.marketFetcher()
       : await fetchLiquidBinaryMarkets({
-          minVolume24h: 8_000,
-          minLiquidity: 4_000,
+          minVolume24h: starvation ? DAILY_RESOLVING_UNIVERSE_FLOOR_USD : 8_000,
+          minLiquidity: starvation ? DAILY_RESOLVING_UNIVERSE_FLOOR_USD : 4_000,
           maxSpread: 0.05,
           maxDaysToExpiry: 45,
           now,
@@ -178,7 +195,7 @@ export class StreamerUniverse extends StreamerCore {
 
     // Enqueue uncalibrated or expired liquid markets at P3 so Qwen 4 constantly refreshes watchbook
     for (const tm of this.marketsByCondition.values()) {
-      if (tm.barrierSpec || tm.volume24hr < 10_000) continue;
+      if (tm.barrierSpec || !this.passesCalibrationVolumeGate(tm, now, starvation)) continue;
       const fv = this.fairValues.get(tm.conditionId.trim().toLowerCase());
       if (!fv || fv.expires_at <= now + 3 * 60_000) {
         this.enqueueBrainTask({ conditionId: tm.conditionId, priority: 3, reason: 'initial-or-ttl-refresh', queuedAt: now });
@@ -186,7 +203,23 @@ export class StreamerUniverse extends StreamerCore {
     }
 
     this.logInfo(
-      `[UNIVERSE] Synced trackedMarkets=${this.marketsByCondition.size}, tokens=${this.tokenToMarket.size}, barrierBots=${Array.from(this.marketsByCondition.values()).filter((m) => m.barrierSpec !== null).length}, brainQueue=${this.brainQueue.length}`,
+      `[UNIVERSE] Synced trackedMarkets=${this.marketsByCondition.size}, tokens=${this.tokenToMarket.size}, barrierBots=${Array.from(this.marketsByCondition.values()).filter((m) => m.barrierSpec !== null).length}, brainQueue=${this.brainQueue.length}${starvation ? ', starvationMode=deep' : ''}`,
     );
+  }
+
+  /**
+   * PM-LIVE-LINTER (wave 90): volume gate for brain-queue calibration and the
+   * watch-window uncalibrated-catalyst trigger. Non-daily markets keep the
+   * strict 10k floor; daily-resolving (24h..72h) markets keep the 10k floor
+   * normally but drop to DAILY_RESOLVING_CALIBRATION_FLOOR_USD under an active
+   * starvation streak so the desk keeps calibrating the markets that resolve
+   * soonest. Discovery-only relaxation — no entry/edge floor is touched.
+   */
+  protected passesCalibrationVolumeGate(tm: TrackedMarket, now: number, starvation: boolean): boolean {
+    if (tm.volume24hr >= 10_000) return true;
+    if (!starvation) return false;
+    const hoursLeft = candidateHoursLeft(tm.endDateIso, now);
+    if (hoursLeft === null || hoursLeft < 24 || hoursLeft > 72) return false;
+    return tm.volume24hr >= DAILY_RESOLVING_CALIBRATION_FLOOR_USD;
   }
 }
