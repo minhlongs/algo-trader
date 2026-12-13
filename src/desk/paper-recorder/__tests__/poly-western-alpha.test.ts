@@ -31,6 +31,8 @@ import {
   DAILY_RESOLVING_CALIBRATION_FLOOR_USD,
   DAILY_RESOLVING_UNIVERSE_FLOOR_USD,
   L4_ZERO_STREAK_THRESHOLD,
+  compareUniverseStarvationPriority,
+  isDailyResolvingMarket,
   resolveStarvationMode,
 } from '../poly-realtime-streamer-starvation';
 import {
@@ -1883,5 +1885,136 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     strict.stop();
 
     expect(fetchSpy.mock.calls.length).toBeGreaterThan(0);
+  });
+
+  // ── PM-LIVE-LINTER (wave 107): universe-cap starvation priority ──────────────
+  //
+  // Residual root cause after waves 90/91/93: `refreshMarketUniverse` sorts the
+  // tracked universe by RAW `volume24hr` and slices to `maxMarkets` (default
+  // 60/80). Under an active starvation streak the relaxed 2.5k discovery floor
+  // admits many low-volume daily-resolving (24h..72h) markets, but they sort
+  // BELOW the high-volume non-daily markets, so the `maxMarkets` cap evicts
+  // exactly the daily-resolving candidates the starvation relaxation was meant
+  // to surface — the wave-90 relaxation is neutralized at the universe-cap stage
+  // and the zero-trade streak keeps climbing (49 L4_ZERO_STREAK hits / 24h).
+  // Fix: under starvation the universe sort prioritizes daily-resolving markets
+  // so they survive the cap. Discovery-side only — entry-gate edge floors, UMA
+  // traps and `poly-risk-guard.cjs` are untouched; non-starvation sort is
+  // byte-identical to the prior raw-volume order.
+
+  it('isDailyResolvingMarket flags the 24h..72h band and fails closed on missing/junk dates', () => {
+    const base = Date.UTC(2026, 11, 11, 10, 0, 0);
+    expect(isDailyResolvingMarket(new Date(base + 24 * 3_600_000).toISOString(), base)).toBe(true);
+    expect(isDailyResolvingMarket(new Date(base + 48 * 3_600_000).toISOString(), base)).toBe(true);
+    expect(isDailyResolvingMarket(new Date(base + 72 * 3_600_000).toISOString(), base)).toBe(true);
+    // Boundaries: just outside the band are NOT daily-resolving.
+    expect(isDailyResolvingMarket(new Date(base + 23 * 3_600_000).toISOString(), base)).toBe(false);
+    expect(isDailyResolvingMarket(new Date(base + 73 * 3_600_000).toISOString(), base)).toBe(false);
+    expect(isDailyResolvingMarket(new Date(base + 6 * 3_600_000).toISOString(), base)).toBe(false);
+    // Fail-closed on missing / unparseable dates.
+    expect(isDailyResolvingMarket(null, base)).toBe(false);
+    expect(isDailyResolvingMarket('not-a-date', base)).toBe(false);
+  });
+
+  it('compareUniverseStarvationPriority is byte-identical to raw-volume sort when starvation is off', () => {
+    const base = Date.UTC(2026, 11, 11, 10, 0, 0);
+    const daily = { volume24hr: 3_000, endDateIso: new Date(base + 36 * 3_600_000).toISOString() };
+    const big = { volume24hr: 500_000, endDateIso: new Date(base + 200 * 3_600_000).toISOString() };
+    // Non-starvation: pure volume order, daily market stays BELOW the big market.
+    expect(compareUniverseStarvationPriority(daily, big, base, false)).toBeGreaterThan(0);
+    expect(compareUniverseStarvationPriority(big, daily, base, false)).toBeLessThan(0);
+    // Equal volume -> 0 (stable tie).
+    const a = { volume24hr: 9_000, endDateIso: null };
+    const b = { volume24hr: 9_000, endDateIso: new Date(base + 36 * 3_600_000).toISOString() };
+    expect(compareUniverseStarvationPriority(a, b, base, false)).toBe(0);
+  });
+
+  it('compareUniverseStarvationPriority floats daily-resolving markets above high-volume non-daily under starvation', () => {
+    const base = Date.UTC(2026, 11, 11, 10, 0, 0);
+    const daily = { volume24hr: 3_000, endDateIso: new Date(base + 36 * 3_600_000).toISOString() };
+    const big = { volume24hr: 500_000, endDateIso: new Date(base + 200 * 3_600_000).toISOString() };
+    // Starvation: the 3k daily market sorts ABOVE the 500k non-daily market.
+    expect(compareUniverseStarvationPriority(daily, big, base, true)).toBeLessThan(0);
+    expect(compareUniverseStarvationPriority(big, daily, base, true)).toBeGreaterThan(0);
+    // Two daily markets keep their relative volume order.
+    const dailyHi = { volume24hr: 9_000, endDateIso: new Date(base + 30 * 3_600_000).toISOString() };
+    const dailyLo = { volume24hr: 3_000, endDateIso: new Date(base + 60 * 3_600_000).toISOString() };
+    expect(compareUniverseStarvationPriority(dailyHi, dailyLo, base, true)).toBeLessThan(0);
+    // Two non-daily markets keep their relative volume order.
+    const nonDailyHi = { volume24hr: 500_000, endDateIso: new Date(base + 200 * 3_600_000).toISOString() };
+    const nonDailyLo = { volume24hr: 100_000, endDateIso: new Date(base + 300 * 3_600_000).toISOString() };
+    expect(compareUniverseStarvationPriority(nonDailyHi, nonDailyLo, base, true)).toBeLessThan(0);
+  });
+
+  it('universe cap keeps a low-volume daily-resolving market under starvation but evicts it when starvation is off (wave 107 PM-LIVE-LINTER replay)', async () => {
+    // Build a universe where the daily-resolving 3k market would be evicted by
+    // the maxMarkets cap under a raw-volume sort (many high-volume non-daily
+    // markets ahead of it). Under starvation the daily market must survive.
+    const mkGamma = (cid: string, vol: number, hoursToExpiry: number): GammaBinaryMarket => ({
+      conditionId: cid,
+      question: `Will ${cid} resolve by the official source?`,
+      description: 'Resolves Yes per the official published source at expiry.',
+      yesPrice: 0.5,
+      noPrice: 0.5,
+      volume24hr: vol,
+      liquidity: Math.max(2_500, vol * 0.8),
+      endDateIso: new Date(now + hoursToExpiry * 3_600_000).toISOString(),
+      bestBid: 0.49,
+      bestAsk: 0.51,
+      yesTokenId: `tok-${cid}-y`,
+      noTokenId: `tok-${cid}-n`,
+    });
+    // 5 high-volume non-daily markets + 1 low-volume daily-resolving market.
+    const universe: GammaBinaryMarket[] = [
+      mkGamma('0xcap-nondaily-1', 500_000, 200),
+      mkGamma('0xcap-nondaily-2', 400_000, 220),
+      mkGamma('0xcap-nondaily-3', 300_000, 240),
+      mkGamma('0xcap-nondaily-4', 200_000, 260),
+      mkGamma('0xcap-nondaily-5', 100_000, 280),
+      mkGamma('0xcap-daily-3k', 3_000, 36),
+    ];
+
+    const refreshOf = (streamer: PolyRealtimeStreamer) =>
+      (streamer as unknown as { refreshMarketUniverse(now: number): Promise<void> })
+        .refreshMarketUniverse.bind(streamer);
+    const trackedOf = (streamer: PolyRealtimeStreamer) =>
+      (streamer as unknown as { marketsByCondition: Map<string, unknown> }).marketsByCondition;
+
+    // Starvation active (streak 20) + maxMarkets=5: the daily 3k market is
+    // prioritized above the 5 non-daily markets, so it survives the cap.
+    const starveHandoff = path.join(tmpDir, 'cap-starve.json');
+    for (let i = 0; i < L4_ZERO_STREAK_THRESHOLD; i += 1) {
+      writePolySessionHandoff(
+        {
+          lastMode: 'watch',
+          lastSummary: `Zero-trade turn ${i + 1}`,
+          tradesEnteredLastTurn: 0,
+          firstSafeStep: 'Keep watching',
+        },
+        starveHandoff,
+        now + i * 60_000,
+      );
+    }
+    const starved = new PolyRealtimeStreamer(store, {
+      silentLogs: true,
+      handoffPath: starveHandoff,
+      maxMarkets: 5,
+      marketFetcher: async () => universe,
+    });
+    await refreshOf(starved)(now);
+    expect(trackedOf(starved).has('0xcap-daily-3k')).toBe(true);
+    starved.stop();
+
+    // No handoff file (streak 0) + maxMarkets=5: raw-volume sort evicts the 3k
+    // daily market (5 higher-volume non-daily markets fill the cap first).
+    const strict = new PolyRealtimeStreamer(store, {
+      silentLogs: true,
+      handoffPath: path.join(tmpDir, 'cap-strict.json'),
+      maxMarkets: 5,
+      marketFetcher: async () => universe,
+    });
+    await refreshOf(strict)(now);
+    expect(trackedOf(strict).has('0xcap-daily-3k')).toBe(false);
+    strict.stop();
   });
 });

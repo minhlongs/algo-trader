@@ -90,3 +90,47 @@ export function cappedSkipExpiryMs(
   }
   return Math.min(expiresAt, writtenAtMs + STARVATION_SKIP_CAP_MINUTES * 60_000);
 }
+
+/**
+ * PM-LIVE-LINTER (wave 107): universe-priority comparator for the live watch
+ * loop's `maxMarkets` cap. Root cause of the residual L4_ZERO_STREAK hits after
+ * waves 90/91/93: `refreshMarketUniverse` sorts the tracked universe by RAW
+ * `volume24hr` and slices to `maxMarkets` (default 60/80). Under an active
+ * starvation streak the relaxed 2.5k discovery floor admits many low-volume
+ * daily-resolving (24h..72h) markets, but they sort BELOW the high-volume
+ * non-daily markets, so the `maxMarkets` cap evicts exactly the daily-resolving
+ * candidates the starvation relaxation was meant to surface — the wave-90
+ * relaxation is neutralized at the universe-cap stage and the streak keeps
+ * climbing. Fix: under starvation, daily-resolving markets sort FIRST (then by
+ * volume), so they survive the cap; non-daily markets keep their relative order.
+ *
+ * Discovery-side ONLY: the entry-gate edge floors, UMA traps, longshot guards
+ * and `poly-risk-guard.cjs` invariants are NOT touched. When `starvation` is
+ * false the comparator is byte-identical to the prior raw-volume sort (no
+ * behavior drift).
+ */
+export function compareUniverseStarvationPriority(
+  a: { volume24hr: number; endDateIso: string | null },
+  b: { volume24hr: number; endDateIso: string | null },
+  now: number,
+  starvation: boolean,
+): number {
+  if (!starvation) return b.volume24hr - a.volume24hr;
+  const aDaily = isDailyResolvingMarket(a.endDateIso, now);
+  const bDaily = isDailyResolvingMarket(b.endDateIso, now);
+  if (aDaily !== bDaily) return aDaily ? -1 : 1;
+  return b.volume24hr - a.volume24hr;
+}
+
+/**
+ * True when a market resolves within the daily-resolving band (24h..72h from
+ * `now`). Defensive: a missing/unparseable `endDateIso` is NOT daily-resolving
+ * (the band check fails closed, matching `passesCalibrationVolumeGate`).
+ */
+export function isDailyResolvingMarket(endDateIso: string | null, now: number): boolean {
+  if (!endDateIso) return false;
+  const endMs = Date.parse(endDateIso);
+  if (!Number.isFinite(endMs)) return false;
+  const hoursLeft = (endMs - now) / 3_600_000;
+  return hoursLeft >= 24 && hoursLeft <= 72;
+}
