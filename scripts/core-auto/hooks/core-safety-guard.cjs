@@ -586,7 +586,7 @@ function checkBashCommand(cmd) {
   const sLower = s.toLowerCase();
   const sDeq = sLower.replace(/['"\\]/g, '');
   // Dedicated read-only lock for `~/trade-bot` (blocks git mutations, filesystem writes, and pkg installs)
-  if (/(?:^|[\/\s])trade-bot(?:\/|$|\s)/i.test(sDeq)) {
+  if (sDeq.includes('trade-bot')) {
     const mutatesTradeBot =
       /\bgit\b[\s\S]*\b(?:add|apply|checkout|cherry-pick|clean|commit|merge|mv|pull|rebase|reset|restore|revert|rm|stash|switch)\b/i.test(sDeq) ||
       /\b(?:sed|perl)\s+-[a-zA-Z]*i\b/i.test(sDeq) ||

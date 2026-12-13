@@ -73,6 +73,7 @@ test('core-safety-guard blocks writes/mutations to trade-bot and multi-asset-oos
   assert.equal(runGuard({ tool_name: 'Bash', tool_input: { command: 'rm -f /Users/macbook/trade-bot/README.md' } }).status, 2);
   assert.equal(runGuard({ tool_name: 'Bash', tool_input: { command: 'git -C /Users/macbook/trade-bot reset --hard' } }).status, 2);
   assert.equal(runGuard({ tool_name: 'Bash', tool_input: { command: 'cd /Users/macbook && git -C trade-bot restore .' } }).status, 2);
+  assert.equal(runGuard({ tool_name: 'Bash', tool_input: { command: 'DIR=~/trade-bot;rm -rf "$DIR/tmp"' } }).status, 2);
   // Read-only inspection of trade-bot via Bash MUST remain allowed
   assert.equal(runGuard({ tool_name: 'Bash', tool_input: { command: 'cat /Users/macbook/trade-bot/README.md' } }).status, 0);
   assert.equal(runGuard({ tool_name: 'Bash', tool_input: { command: 'git -C /Users/macbook/trade-bot status --short' } }).status, 0);
