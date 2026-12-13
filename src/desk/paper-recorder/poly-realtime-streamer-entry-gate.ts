@@ -18,6 +18,7 @@ import {
   evaluateLongshotCalibrationGuard,
   formatLongshotCalibrationLine,
 } from './poly-longshot-guard';
+import { checkPostStopLossCooldown } from './poly-post-sl-cooldown-guard';
 import type { SqlitePaperStore } from './sqlite-paper-store';
 import { resolveShortHorizonBarrierGuard, round4 } from './poly-realtime-streamer-quant';
 import {
@@ -93,6 +94,17 @@ export async function attemptLiveOrderbookEntry(
       return {
         entered: false,
         reason: `duplicate barrier strike ${candidateBarrierSig} already open (PM-04 theme-cap lockout guard)`,
+      };
+    }
+    const slCooldown = checkPostStopLossCooldown(store.getDb(), {
+      marketId: candidate.conditionId,
+      barrierSig: candidateBarrierSig ?? undefined,
+      nowMs: now,
+    });
+    if (slCooldown.blocked) {
+      return {
+        entered: false,
+        reason: slCooldown.reason ?? 'post-stop-loss cooldown active',
       };
     }
     if (store.countOpen() >= maxOpen) {
@@ -269,31 +281,38 @@ export async function attemptLiveOrderbookEntry(
     };
   }
 
-  // ALPHA-02: Jon-Becker favorite-longshot calibration guard — block unverified Taker YES
-  // entries below 0.15 and require passive Maker or >=8% adjusted edge on YES below 0.25
-  // (exempt verified oracle signals backed by METAR/Kalshi).
-  // TODO: When METAR/Weather oracle is wired into entry candidates, callers MUST set
-  // hasPrimarySourceOracle=true for oracle-backed signals to bypass the haircut.
+  // PM-01 guard: reject implausible raw edges (>35%) — almost always a thesis/probability
+  // side inversion (e.g. Qwen P(NO)=0.82 mislabelled as pYes=0.82 on a 0.19-YES market).
+  // Runs before evaluateLongshotCalibrationGuard so PM-01 inversions are classified as
+  // plausible cap violations rather than longshot blocks.
+  if (netEdge > MAX_PLAUSIBLE_RAW_EDGE) {
+    return {
+      entered: false,
+      reason: `rawEdge ${(netEdge * 100).toFixed(1)}% > ${(MAX_PLAUSIBLE_RAW_EDGE * 100).toFixed(0)}% plausible cap (prob/side inversion suspected)`,
+    };
+  }
+
+  // ALPHA-02 + P0-A: Jon-Becker favorite-longshot calibration guard & entry-vs-mid cap.
+  // Ensure preTradeMid is strictly inside (0, 1) before passing as referenceMid.
+  const preTradeMid =
+    finalVwap.bestBid !== null &&
+    finalVwap.bestAsk !== null &&
+    finalVwap.bestBid > 0 &&
+    finalVwap.bestAsk < 1
+      ? (finalVwap.bestBid + finalVwap.bestAsk) / 2
+      : undefined;
   const longshotGuard = evaluateLongshotCalibrationGuard({
     side,
     entryPrice: finalVwap.effectiveCostWithFee,
     rawNetEdge: netEdge,
     executionStyle: 'TAKER',
     hasPrimarySourceOracle: candidate.hasPrimarySourceOracle === true,
+    referenceMid: preTradeMid,
   });
   if (!longshotGuard.allowTaker) {
     return {
       entered: false,
       reason: formatLongshotCalibrationLine(longshotGuard),
-    };
-  }
-
-  // PM-01 guard: reject implausible raw edges (>35%) — almost always a thesis/probability
-  // side inversion (e.g. Qwen P(NO)=0.82 mislabelled as pYes=0.82 on a 0.19-YES market).
-  if (netEdge > MAX_PLAUSIBLE_RAW_EDGE) {
-    return {
-      entered: false,
-      reason: `rawEdge ${(netEdge * 100).toFixed(1)}% > ${(MAX_PLAUSIBLE_RAW_EDGE * 100).toFixed(0)}% plausible cap (prob/side inversion suspected)`,
     };
   }
 

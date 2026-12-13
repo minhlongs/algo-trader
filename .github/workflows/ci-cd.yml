@@ -37,6 +37,8 @@ jobs:
       - run: pnpm tsc --noEmit
       - run: npx eslint src --max-warnings 501
       - run: npx vitest run
+      - name: Run Node script harness tests
+        run: node --import tsx --test tests/scripts/*.test.mjs
 
   # ── Gate 2: Docker Build ────────────────────────────────────────────────────
   docker:

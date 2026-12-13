@@ -10,12 +10,19 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
+import { isBarrierOwnedTrade } from './poly-barrier-vol-anchor';
 import { computeBestBid } from './poly-desk-inspector';
 import type { ClobMarketMeta, RawBookLevel } from './poly-desk-inspector-types';
 import { defaultClobBookFetcher, defaultClobMarketFetcher } from './poly-desk-inspector-fetchers';
+import { detectInvertedExitAnomaly } from './poly-side-price-parity';
 import type { PaperTradeRow, SqlitePaperStore, StrategyArmRow } from './sqlite-paper-store';
 import { evaluateStrategyTournament } from './strategy-tournament-bandit';
 import { ensureTournamentStrategies } from './strategy-tournament-seeding';
+import { CALIBRATION_HOLD_STRATEGY, isCalibrationHoldPosition } from './strategy-tournament-tick';
+
+export const MIN_STOP_LOSS_HOLD_MS = 30 * 60_000;
+export const EXTREME_SL_CLV_BPS = -1200;
+export const EXTREME_SL_LOSS_RATIO = -0.25;
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -32,6 +39,8 @@ export async function closeTradeEarlyLive(
   opts: {
     reason: string;
     now?: number;
+    caller?: string;
+    allowCalibrationHoldOverride?: boolean;
     clobMarketFetcher?: (conditionId: string) => Promise<ClobMarketMeta | null>;
     clobBookFetcher?: (tokenId: string) => Promise<{ bids?: RawBookLevel[]; asks?: RawBookLevel[] } | null>;
   },
@@ -44,6 +53,17 @@ export async function closeTradeEarlyLive(
   // Mirrors the guard ordering in runTournamentTick (skip-before-mark).
   if (!(row.entry_price > 0) || !(row.size_usd > 0)) {
     throw new Error(`Invalid stored ledger entry_price/size_usd for "${tradeId}"`);
+  }
+
+  // Guard 1: Calibration-hold lock (fail-fast before CLOB fetch).
+  if (
+    !opts.allowCalibrationHoldOverride &&
+    (isCalibrationHoldPosition(row) ||
+      String(row.strategy ?? '').trim().toLowerCase() === CALIBRATION_HOLD_STRATEGY)
+  ) {
+    throw new Error(
+      `Early close blocked for calibration-hold trade "${tradeId}": hold to resolution unless allowCalibrationHoldOverride is true`,
+    );
   }
 
   const fetchMarket = opts.clobMarketFetcher ?? defaultClobMarketFetcher;
@@ -68,6 +88,51 @@ export async function closeTradeEarlyLive(
   const shares = row.size_usd / row.entry_price;
   const pnl = round2(shares * exitPrice - row.size_usd);
   const closedAt = opts.now ?? Date.now();
+  const holdMs = Math.max(0, closedAt - row.created_at);
+
+  const validAsks = (book?.asks ?? [])
+    .map((a) => Number(a.price))
+    .filter((p) => Number.isFinite(p) && p > 0);
+  const bestAsk = validAsks.length > 0 ? Math.min(...validAsks) : null;
+  const mid = bestAsk !== null && bestAsk > 0 ? (bestBid + bestAsk) / 2 : bestBid;
+  const clvBps = Math.round((mid - row.entry_price) * 10_000);
+
+  // Guard 2: Inverted-exit anomaly detection before persisting close.
+  const anomaly = detectInvertedExitAnomaly({
+    entryPrice: row.entry_price,
+    exitPrice,
+    holdMs,
+    clvBps,
+  });
+  if (anomaly.isAnomaly) {
+    throw new Error(
+      `Inverted-exit anomaly blocked for "${tradeId}": ${anomaly.reason ?? 'entry+exit near 1.00'}`,
+    );
+  }
+
+  const normalizedReason = opts.reason.trim().toLowerCase();
+  const isStopLoss = normalizedReason === 'stop-loss';
+  const lossRatio = pnl / row.size_usd;
+  const isExtremeAdverse = clvBps <= EXTREME_SL_CLV_BPS && lossRatio <= EXTREME_SL_LOSS_RATIO;
+
+  // Guard 3: Barrier-owned trade protection against qwen-poly non-extreme stop-loss.
+  if (
+    opts.caller?.trim().toLowerCase() === 'qwen-poly' &&
+    isStopLoss &&
+    isBarrierOwnedTrade(row) &&
+    !isExtremeAdverse
+  ) {
+    throw new Error(
+      `Stop-loss blocked for barrier-vol-quant trade "${tradeId}": qwen-poly cannot stop-loss barrier-owned position without extreme adverse move (clv=${clvBps}bps, lossRatio=${(lossRatio * 100).toFixed(1)}%)`,
+    );
+  }
+
+  // Guard 4: Minimum 30m hold guard for stop-loss unless extreme adverse move.
+  if (isStopLoss && holdMs < MIN_STOP_LOSS_HOLD_MS && !isExtremeAdverse) {
+    throw new Error(
+      `Stop-loss blocked for "${tradeId}": hold ${Math.round(holdMs / 60_000)}m < 30m minimum without extreme adverse move (clv=${clvBps}bps, lossRatio=${(lossRatio * 100).toFixed(1)}%)`,
+    );
+  }
 
   const ok = store.closeEarly(tradeId, {
     exitPrice,

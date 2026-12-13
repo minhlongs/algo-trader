@@ -11,6 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Command } from 'commander';
 import { logger } from '../../shared/utils/logger';
 import {
@@ -27,6 +28,8 @@ import {
   type WeatherOracleScanReport,
 } from '../paper-recorder/poly-weather-oracle';
 import { alignedGapBps, fetchCrossVenueIntel, formatIntelLine } from '../paper-recorder/poly-intel';
+import { toKalshiVenueL2Quote } from '../paper-recorder/poly-intel-kalshi';
+import { evaluateCrossVenueTransfer } from '../paper-recorder/poly-cross-venue-transfer-engine';
 import {
   evaluateScoutCrossVenueTransfer,
   formatScoutCrossVenueLine,
@@ -34,7 +37,7 @@ import {
 } from '../paper-recorder/poly-cross-venue-scout';
 // ALPHA-04: expose the Engine A cross-venue transfer evaluator on the CLI surface
 // (scout-packet wiring + integration contract tests).
-export { evaluateCrossVenueTransfer } from '../paper-recorder/poly-cross-venue-transfer-engine';
+export { evaluateCrossVenueTransfer };
 import { registerPolyDevilCommands } from './poly-devil-commands';
 import { registerPolyIntelCommands } from './poly-intel-commands';
 import { registerPolyProofCommands } from './poly-proof-commands';
@@ -118,6 +121,10 @@ import {
 } from '../paper-recorder/poly-binh-phap-ambush';
 import { executeKyChinhBasket } from '../paper-recorder/poly-binh-phap-basket';
 import type { BasketLegInput } from '../paper-recorder/poly-binh-phap-types';
+import {
+  evaluateSoloGraduationGates,
+  formatSoloPostMortemTable,
+} from '../paper-recorder/poly-solo-graduation-gates';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -169,7 +176,12 @@ async function probeLiveAmbushQuote(amb: {
   side: 'YES' | 'NO';
   size_usd: number;
   created_at: number;
-}): Promise<{ bestAsk: number | null; lowestPrintSincePlacement: number | null }> {
+}): Promise<{
+  bestAsk: number | null;
+  lowestPrintSincePlacement: number | null;
+  currentFairProbYes?: number | null;
+  toxicityScore?: number;
+}> {
   try {
     const snap = await inspectMarketLive(amb.condition_id, { sizeUsd: amb.size_usd, includeTape: false });
     const sideSnap = amb.side === 'YES' ? snap.yes : snap.no;
@@ -204,7 +216,15 @@ async function probeLiveAmbushQuote(amb: {
     } catch {
       // Fall back to live orderbook bestAsk only
     }
-    return { bestAsk: sideSnap.bestAsk, lowestPrintSincePlacement: lowestPrint };
+    const currentFairProbYes = snap.yes.microPrice ?? snap.yes.vwapPrice ?? snap.yes.bestBid ?? null;
+    const sideObi = sideSnap.obi4c ?? 0;
+    const toxicityScore = sideObi <= -0.45 ? Math.min(1, Math.abs(sideObi)) : 0;
+    return {
+      bestAsk: sideSnap.bestAsk,
+      lowestPrintSincePlacement: lowestPrint,
+      currentFairProbYes,
+      toxicityScore,
+    };
   } catch {
     return { bestAsk: null, lowestPrintSincePlacement: null };
   }
@@ -2201,6 +2221,32 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             packetLines.push(
               `   BinhPhap: [${terrain.terrain} | NgũGián=${spies.score}/5 (${spies.spiesAligned.join(',') || 'none'})] -> ${order.summary}`,
             );
+            if (intel?.kalshi && inspect.yes.bestBid !== null && inspect.yes.bestAsk !== null) {
+              const kalshiRef = toKalshiVenueL2Quote(intel.kalshi, intel.kalshi.observedAtMs ?? 0);
+              if (kalshiRef) {
+                const closeMs = inspect.endDateIso ? Date.parse(inspect.endDateIso) : NaN;
+                const xv = evaluateCrossVenueTransfer(
+                  {
+                    conditionId: inspect.conditionId,
+                    title: inspect.question,
+                    yesBid: inspect.yes.bestBid,
+                    yesAsk: inspect.yes.bestAsk,
+                    yesBidSizeUsd: inspect.yes.bidDepthWithin4cUsd ?? 100,
+                    yesAskSizeUsd: inspect.yes.depthWithin4cUsd ?? 100,
+                    closeTimeMs: Number.isFinite(closeMs) ? closeMs : null,
+                    oracleClass: inspect.uma.riskLevel === 'HIGH' ? 'UMA_SUBJECTIVE' : 'UMA_OBJECTIVE',
+                    yesObi4c: inspect.yes.obi4c ?? 0,
+                    tapeImbalance: inspect.tape?.tapeImbalance ?? null,
+                    tapeDominantSide: inspect.tape?.dominantSide ?? null,
+                    observedAtMs: Date.now(),
+                  },
+                  [kalshiRef],
+                );
+                packetLines.push(
+                  `   CrossVenue: [${xv.mode}${xv.side ? ` ${xv.side}` : ''}] edge=${xv.transferEdgeBps}bps${xv.makerLimitPrice !== null ? ` makerLimit=${xv.makerLimitPrice}` : ''}${xv.vetoReason ? ` veto=${xv.vetoReason}` : ''}`,
+                );
+              }
+            }
             if (item.alphaSummary) packetLines.push(`   Alpha: ${item.alphaSummary}`);
             if (inspect.yes.effectiveCostWithFee !== null) {
               packetLines.push(`   YES effPrice=${inspect.yes.effectiveCostWithFee.toFixed(4)} (VWAP=${inspect.yes.vwapPrice?.toFixed(4)}, ${inspect.yes.slippageBps}bps, fee=${(inspect.yes.takerFeeRate * 100).toFixed(2)}%, need>=${inspect.yes.minRequiredWinProb?.toFixed(4)}) OBI4c=${inspect.yes.obi4c.toFixed(2)} micro=${inspect.yes.microPrice?.toFixed(4) ?? '-'}(${inspect.yes.microLeadBps}bps) [${inspect.yes.executionRegime}]`);
@@ -2572,6 +2618,52 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         fail((err as Error).message);
       } finally {
         store.close();
+      }
+    });
+
+  // ── paper-ledger solo-postmortem (7 Hard Graduation Gates — read-only) ──────
+
+  ledgerCmd
+    .command('solo-postmortem')
+    .description('Evaluate 7 Solo High Quant graduation gates and export anonymized telemetry (read-only)')
+    .option('--db <path>', 'Path to SQLite paper-trades.db (default: local ledger)')
+    .option('--since-ms <ts>', 'Only evaluate active trades created at or after epoch ms')
+    .option('--out <path>', 'Optional file path to write anonymized JSON report')
+    .option('--json', 'Machine-readable JSON output')
+    .action((opts: { db?: string; sinceMs?: string; out?: string; json?: boolean }) => {
+      const dbPath = opts.db ? path.resolve(opts.db) : getPaperDbPath();
+      if (!fs.existsSync(dbPath)) fail(`Paper ledger DB not found at ${dbPath}`);
+      let sinceMs: number | undefined;
+      if (opts.sinceMs !== undefined) {
+        sinceMs = Number(opts.sinceMs);
+        if (!Number.isFinite(sinceMs) || sinceMs < 0) {
+          fail(`--since-ms must be a non-negative epoch ms (got "${opts.sinceMs}")`);
+        }
+      }
+      let codeSha = 'unknown';
+      try {
+        codeSha = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim() || 'unknown';
+      } catch {
+        // non-fatal outside git repo
+      }
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const report = evaluateSoloGraduationGates(db, { sinceMs, codeSha });
+        if (opts.out) {
+          const outPath = path.resolve(opts.out);
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          fs.writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+        }
+        if (opts.json) {
+          process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+        } else {
+          process.stdout.write(formatSoloPostMortemTable(report));
+        }
+      } finally {
+        db.close();
       }
     });
 

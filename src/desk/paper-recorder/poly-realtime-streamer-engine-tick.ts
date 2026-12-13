@@ -6,6 +6,7 @@
  * WS shock detector. Bodies verbatim from poly-realtime-streamer-engine.ts.
  */
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
+import { isEligibleBarrierTenor } from './poly-barrier-vol-anchor';
 import {
   computeCryptoBarrierProbYes,
   resolveShortHorizonBarrierGuard,
@@ -173,11 +174,12 @@ export class StreamerTick extends StreamerExecution {
 
   protected async evaluateBarrierBot(tm: TrackedMarket, now: number): Promise<void> {
     if (!tm.barrierSpec) return;
+    if (!isEligibleBarrierTenor(tm.barrierSpec.hoursLeft).eligible) return;
     const spot = this.spotPrices[tm.barrierSpec.asset];
     const sig = this.sigma1m[tm.barrierSpec.asset];
     if (!(spot > 0) || !(sig > 0)) return;
 
-    const pYes = computeCryptoBarrierProbYes(tm.barrierSpec, spot, sig);
+    const pYes = computeCryptoBarrierProbYes(tm.barrierSpec, spot, sig, { studentTDof: 5 });
     if (pYes === null) {
       this.enqueueBrainTask({
         conditionId: tm.conditionId,

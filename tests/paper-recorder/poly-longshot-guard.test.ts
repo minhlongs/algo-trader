@@ -44,17 +44,27 @@ describe('Jon-Becker Favorite-Longshot & YES/NO Calibration Guard', () => {
     expect(res.allowTaker).toBe(false);
   });
 
-  it('exempts primary-source oracle trades and applies 0bps haircut to calibrated NO favorites (>=0.70)', () => {
-    const oracleYes = evaluateLongshotCalibrationGuard({
+  it('blocks Taker below 0.25 even with oracle (P0-A), allows Maker with oracle, and applies 0bps haircut to calibrated NO favorites (>=0.70)', () => {
+    const oracleYesTaker = evaluateLongshotCalibrationGuard({
       side: 'YES',
       entryPrice: 0.14,
       rawNetEdge: 0.08,
       executionStyle: 'TAKER',
       hasPrimarySourceOracle: true,
     });
-    expect(oracleYes.action).toBe('ALLOW');
-    expect(oracleYes.haircutBps).toBe(0);
-    expect(oracleYes.allowTaker).toBe(true);
+    expect(oracleYesTaker.action).toBe('BLOCK_TAKER_LONGSHOT');
+    expect(oracleYesTaker.allowTaker).toBe(false);
+
+    const oracleYesMaker = evaluateLongshotCalibrationGuard({
+      side: 'YES',
+      entryPrice: 0.14,
+      rawNetEdge: 0.08,
+      executionStyle: 'MAKER',
+      hasPrimarySourceOracle: true,
+    });
+    expect(oracleYesMaker.action).toBe('ALLOW');
+    expect(oracleYesMaker.haircutBps).toBe(0);
+    expect(oracleYesMaker.allowTaker).toBe(false);
 
     const favNo = evaluateLongshotCalibrationGuard({
       side: 'NO',

@@ -23,16 +23,23 @@ import httpx
 
 # ── Configuration ────────────────────────────────────────────────────────────
 
-HMAC_SECRET = os.environ.get("QWEN_INGEST_HMAC_SECRET", "")
+HMAC_MASTER_SECRET = os.environ.get("QWEN_INGEST_HMAC_SECRET", "")
 INGEST_URL = os.environ.get(
     "QWEN_SIGNAL_INGEST_URL",
     "https://algo-trader.pages.dev/api/v1/signals/ingest",
 )
+
+# Per-node HMAC secret derived from fleet master + node id (matches server-side
+# deriveNodeHmacSecret). One compromised node does not compromise the whole fleet.
+def _derive_node_secret(master: str, node: str) -> str:
+    return hmac.new(master.encode(), f"node:{node}".encode(), hashlib.sha256).hexdigest()
+
+DAEMON_ID = f"qwen-m1max-{os.uname().nodename}"
+HMAC_SECRET = _derive_node_secret(HMAC_MASTER_SECRET, DAEMON_ID) if HMAC_MASTER_SECRET else ""
 QWEN_URL = os.environ.get("QWEN_SERVER_URL", "http://127.0.0.1:11437")
 QWEN_MODEL = os.environ.get("QWEN_MODEL", "mlx-community/Qwen3-30B-A3B-4bit")
 KILL_SWITCH_KEY = "QWEN_SIGNAL_KILL"  # daemon exits cleanly if set to non-empty
 POLL_INTERVAL_S = 60
-DAEMON_ID = f"qwen-m1max-{os.uname().nodename}"
 LOG_DIR = os.path.expanduser("~/.local/logs")
 LOG_FILE = os.path.join(LOG_DIR, "qwen-signal-daemon.log")
 
@@ -197,6 +204,7 @@ def post_signal(market: str, signal: dict, dry_run: bool, client: httpx.Client) 
                     "Content-Type": "application/json",
                     "X-Signature-256": sig,
                     "X-Timestamp": str(ts_seconds),
+                    "X-Node-Id": DAEMON_ID,
                 },
                 timeout=15,
             )

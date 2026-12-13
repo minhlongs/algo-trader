@@ -1309,14 +1309,16 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       return m;
     };
 
+    // P0-A: Taker YES < 0.25 is unconditionally blocked even with primary-source oracle
+    // (must route via passive Maker Ambush, not Taker sweep).
     const oracleResult = await attemptLiveOrderbookEntry(store, oracleExempt, {
       now: t0,
       batchBooksFetcher: oracleBooks,
     });
-    expect(oracleResult.entered).toBe(true);
+    expect(oracleResult.entered).toBe(false);
+    expect(oracleResult.entered === false && oracleResult.reason).toContain('BLOCK_TAKER_LONGSHOT');
 
-    // RETAIL_LONGSHOT_YES positive path: YES @ 0.20 with adjusted edge >= 8% — Taker allowed
-    // pYes=0.32 vs effPrice~0.20 -> raw edge 12%, haircut 3% -> adjusted edge 9% >= 8%
+    // P0-A: RETAIL_LONGSHOT_YES @ 0.20 is also blocked for Taker (< 0.25 floor)
     const retailPositive = {
       conditionId: '0xretail-positive',
       question: 'Will SOL reach $500?',
@@ -1349,7 +1351,8 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       now: t0,
       batchBooksFetcher: retailPositiveBooks,
     });
-    expect(retailPositiveResult.entered).toBe(true);
+    expect(retailPositiveResult.entered).toBe(false);
+    expect(retailPositiveResult.entered === false && retailPositiveResult.reason).toContain('PASSIVE_MAKER_ONLY');
 
     // Direct evaluateLongshotCalibrationGuard unit assertions — same math the entry gate uses:
     // EXTREME (YES < 0.15) Taker without oracle -> BLOCK_TAKER_LONGSHOT

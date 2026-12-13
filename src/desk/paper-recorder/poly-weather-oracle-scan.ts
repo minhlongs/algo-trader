@@ -14,8 +14,10 @@ import type {
   WeatherOracleScanReport,
   WeatherOracleSignal,
 } from './poly-weather-oracle-types';
+import type { RawGammaMarket } from './poly-western-alpha';
 import { round4, parseStrictFiniteNumber } from './poly-weather-oracle-math';
-import { parseTemperatureBucket, parseWeatherEventMeta, parseYesPrice } from './poly-weather-oracle-parse';
+import { parseTemperatureBucket, parseWeatherEventMeta } from './poly-weather-oracle-parse';
+import { assertSidePriceParity } from './poly-side-price-parity';
 import { computeLocalDayObservedMax, computeWeatherBucketProbability } from './poly-weather-oracle-metar';
 import {
   defaultWeatherEventsFetcher,
@@ -25,6 +27,58 @@ import {
 import { buildEnsembleFromSeries } from './poly-weather-oracle-ensemble';
 
 const FORECAST_CONCURRENCY = 4;
+
+/** Decodes YES and NO outcome prices from a Gamma market, falling back to `1 - yesPrice` when only 1 price is present. */
+function parseOutcomePrices(m: RawGammaMarket): { yesPrice: number; noPrice: number } | null {
+  let prices: unknown[] = [];
+  if (Array.isArray(m.outcomePrices)) {
+    prices = m.outcomePrices;
+  } else if (typeof m.outcomePrices === 'string') {
+    try {
+      const parsed = JSON.parse(m.outcomePrices) as unknown;
+      if (Array.isArray(parsed)) prices = parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  let yesIdx = 0;
+  let noIdx = 1;
+  let outcomes: unknown[] = [];
+  if (Array.isArray(m.outcomes)) {
+    outcomes = m.outcomes;
+  } else if (typeof m.outcomes === 'string') {
+    try {
+      const parsed = JSON.parse(m.outcomes) as unknown;
+      if (Array.isArray(parsed)) outcomes = parsed;
+    } catch {
+      outcomes = [];
+    }
+  }
+  if (outcomes.length > 0) {
+    const foundYes = outcomes.findIndex((o) => String(o).trim().toLowerCase() === 'yes');
+    if (foundYes >= 0) {
+      yesIdx = foundYes;
+      noIdx = foundYes === 0 ? 1 : 0;
+    }
+    const foundNo = outcomes.findIndex((o) => String(o).trim().toLowerCase() === 'no');
+    if (foundNo >= 0) noIdx = foundNo;
+  }
+
+  const yesPrice = parseStrictFiniteNumber(prices[yesIdx]);
+  if (yesPrice === null || yesPrice <= 0 || yesPrice >= 1) return null;
+
+  let noPrice: number;
+  if (prices.length > 1 && prices[noIdx] !== undefined) {
+    const parsedNo = parseStrictFiniteNumber(prices[noIdx]);
+    if (parsedNo === null || parsedNo <= 0 || parsedNo >= 1) return null;
+    noPrice = parsedNo;
+  } else {
+    noPrice = 1 - yesPrice;
+  }
+
+  return { yesPrice, noPrice };
+}
 
 /** Runs clean-room Weather/METAR + Multi-Model Ensemble alpha scan on live Polymarket events. */
 export async function runWeatherMetarAlphaScan(
@@ -119,8 +173,9 @@ export async function runWeatherMetarAlphaScan(
       const liquidityUsd = parseStrictFiniteNumber(m.liquidity) ?? 0;
       if (liquidityUsd < minLiquidityUsd) continue;
 
-      const marketYesPrice = parseYesPrice(m);
-      if (marketYesPrice === null) continue;
+      const parsedPrices = parseOutcomePrices(m);
+      if (parsedPrices === null) continue;
+      const { yesPrice: marketYesPrice, noPrice: marketNoPrice } = parsedPrices;
 
       const bucket = parseTemperatureBucket(m.groupItemTitle?.trim() || m.question || '');
       if (!bucket || bucket.unit !== meta.unit) continue;
@@ -133,12 +188,23 @@ export async function runWeatherMetarAlphaScan(
       });
 
       const yesEdgeBps = Math.round((probYes - marketYesPrice) * 10_000);
-      const recommendedSide: 'YES' | 'NO' = yesEdgeBps >= 0 ? 'YES' : 'NO';
-      const edgeBps = Math.abs(yesEdgeBps);
+      const noEdgeBps = Math.round((1 - probYes - marketNoPrice) * 10_000);
+      const recommendedSide: 'YES' | 'NO' = yesEdgeBps >= noEdgeBps ? 'YES' : 'NO';
+      const edgeBps = recommendedSide === 'YES' ? yesEdgeBps : noEdgeBps;
       if (edgeBps < minEdgeBps) continue;
 
       // Guard already-settled extreme markets (<0.015 or >0.985) unless deterministic METAR floor >= 200bps
-      const entryPrice = recommendedSide === 'YES' ? marketYesPrice : 1 - marketYesPrice;
+      const entryPrice = recommendedSide === 'YES' ? marketYesPrice : marketNoPrice;
+      try {
+        assertSidePriceParity({
+          side: recommendedSide,
+          entryPrice,
+          yesBestAsk: marketYesPrice,
+          noBestAsk: marketNoPrice,
+        });
+      } catch {
+        continue;
+      }
       const isExtremeSettled = entryPrice >= 0.985 || entryPrice <= 0.015;
       if (isExtremeSettled && !(edgeKind === 'DETERMINISTIC_METAR_FLOOR' && edgeBps >= 200)) {
         continue;

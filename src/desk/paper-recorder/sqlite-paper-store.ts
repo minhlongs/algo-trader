@@ -84,6 +84,11 @@ export class SqlitePaperStore {
     migrateColumns(this.db);
   }
 
+  /** Expose underlying SQLite handle for read-only guard/postmortem queries. */
+  getDb(): DatabaseSync {
+    return this.db;
+  }
+
   /** Insert a trade as open. Idempotent on id (INSERT OR IGNORE).
    *
    * Normalization + fail-fast validation live in sqlite-paper-store-record.ts;
@@ -103,7 +108,7 @@ export class SqlitePaperStore {
     return getTrade(this.db, id);
   }
 
-  /** Return true when the ledger already holds an open ACTIVE trade for marketId. */
+  /** Return true when the ledger already holds an open ACTIVE trade for marketId (case-insensitive, trimmed). */
   hasOpenTradeForMarket(marketId: string): boolean {
     return hasOpenTradeForMarket(this.db, marketId);
   }

@@ -4,7 +4,9 @@
  * Replaces 30s Gamma API polling with sub-second updates.
  */
 
-import WebSocket from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
+import http from 'node:http';
+import https from 'node:https';
 import { logger } from '../../shared/utils/logger';
 import { getMessageBus } from '../../shared/messaging/index';
 import { parseWsMessage } from './polymarket-websocket-message-parser';
@@ -19,6 +21,34 @@ import {
 
 export * from './polymarket-websocket-feed-types';
 
+/**
+ * Build an http.Agent that routes Polymarket CLOB WebSocket traffic through an
+ * optional forward proxy (HTTP_PROXY/HTTPS_PROXY) or Cloudflare Tunnel.
+ *
+ * Fleet-readiness (1.000 M1 Max nodes): without a shared proxy/tunnel every node
+ * would open its own outbound connection to Polymarket from the same egress IP,
+ * which triggers rate-limit/IP-block. Setting POLYKIT_PROXY_URL (or relying on a
+ * system-wide Cloudflare Tunnel) concentrates egress behind a single NAT and lets
+ * us add per-node auth/rate shaping later.
+ */
+function buildWsAgent(): http.Agent | https.Agent | undefined {
+  const proxyUrl = process.env.POLYKIT_PROXY_URL || process.env.HTTP_PROXY || process.env.HTTPS_PROXY;
+  if (!proxyUrl) return undefined;
+
+  const parsed = new URL(proxyUrl);
+  const isHttpsProxy = parsed.protocol === 'https:';
+  const Agent = isHttpsProxy ? https.Agent : http.Agent;
+
+  return new Agent({
+    host: parsed.hostname,
+    port: Number(parsed.port) || (isHttpsProxy ? 443 : 80),
+    keepAlive: true,
+    keepAliveMsecs: 30_000,
+    maxSockets: 50,
+    timeout: 10_000,
+  } as http.AgentOptions);
+}
+
 export class PolymarketWebSocketFeed {
   private ws: WebSocket | null = null;
   private subscribedTokenIds: Set<string> = new Set();
@@ -32,7 +62,8 @@ export class PolymarketWebSocketFeed {
   connect(): void {
     if (this.closed) return;
     logger.info('[PolyWsFeed] Connecting', { url: WS_URL });
-    this.ws = new WebSocket(WS_URL);
+    const agent = buildWsAgent();
+    this.ws = new WebSocket(WS_URL, { agent });
 
     this.ws.on('open', () => {
       logger.info('[PolyWsFeed] Connected');

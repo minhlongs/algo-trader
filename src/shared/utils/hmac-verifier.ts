@@ -19,6 +19,19 @@ export function computeHmacSha256(secret: string, payload: string): string {
 }
 
 /**
+ * Derive a per-node HMAC secret from a fleet-wide master secret + node_id.
+ *
+ * Fleet-readiness (1.000 M1 Max nodes): instead of every node sharing one
+ * QWEN_INGEST_HMAC_SECRET (one compromise = whole fleet compromised), each node
+ * derives its own secret deterministically: HMAC(master_secret, "node:${nodeId}").
+ * No secret distribution needed — every node computes it locally from its own
+ * node_id, and the server derives the same secret from the X-Node-Id header.
+ */
+export function deriveNodeHmacSecret(masterSecret: string, nodeId: string): string {
+  return computeHmacSha256(masterSecret, `node:${nodeId}`);
+}
+
+/**
  * Verify HMAC signature and timestamp window.
  *
  * @param rawBody     - Raw request body string (must match what daemon signed)

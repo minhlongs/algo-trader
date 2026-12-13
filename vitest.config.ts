@@ -27,6 +27,8 @@ export default defineConfig({
       // Playwright E2E tests have their own runner (npm run test:e2e).
       'tests/e2e/*.spec.ts',
       'tests/e2e/smoke.test.ts',
+      // Node built-in `node:test` script harness suites run via `node --import tsx --test tests/scripts/*.test.mjs`.
+      'tests/scripts/*.test.mjs',
       // .claude hooks tests reference deleted fixtures
       '**/.claude/hooks/__tests__/**',
       // Dashboard has its own vitest config (jsdom)

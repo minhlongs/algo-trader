@@ -5,6 +5,10 @@
  * clamp/round helpers. Extracted verbatim from poly-realtime-streamer.ts
  * (EVERGREEN-MOD-POLY-REALTIME-STREAMER). Pure math — no I/O.
  */
+import {
+  computeAnchoredAnnualizedVol,
+  type AnchoredVolInput,
+} from './poly-barrier-vol-anchor';
 import type {
   CryptoBarrierSpec,
   EntryCandidate,
@@ -202,12 +206,15 @@ export function computeCryptoBarrierProbYes(
   spec: CryptoBarrierSpec,
   spotPrice: number,
   sigma1m: number,
+  volAnchor?: Omit<AnchoredVolInput, 'sigma1m'>,
 ): number | null {
   if (!(spotPrice > 0) || !(spec.strike > 0) || !(sigma1m > 0) || !(spec.hoursLeft > 0)) {
     return null;
   }
 
-  const annualVol = Math.min(1.5, Math.max(0.35, sigma1m * Math.sqrt(525_600)));
+  const annualVol = volAnchor
+    ? computeAnchoredAnnualizedVol({ sigma1m, ...volAnchor }).annualVol
+    : Math.min(1.5, Math.max(0.35, sigma1m * Math.sqrt(525_600)));
   const sigmaT = annualVol * Math.sqrt(spec.hoursLeft / 8_760);
   if (!(sigmaT > 0.002)) return null;
 

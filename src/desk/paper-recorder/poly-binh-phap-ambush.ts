@@ -17,6 +17,92 @@ import { computeMicrostructureToxicity } from './poly-cross-venue-microprice';
 import type { MakerAmbushRow, WarPostureState } from './poly-binh-phap-types';
 import type { MakerMaintenanceReport, PolymarketTargetBook } from './poly-cross-venue-types';
 
+const MS_PER_MIN = 60_000;
+const MS_PER_HOUR = 3_600_000;
+const AMBUSH_MIN_TTL_MS = 4 * MS_PER_HOUR; // 4h (14_400_000ms)
+const AMBUSH_MAX_TTL_MS = 12 * MS_PER_HOUR; // 12h (43_200_000ms)
+const AMBUSH_DEFAULT_TTL_MS = 6 * MS_PER_HOUR; // 6h default when expiry unknown
+const AMBUSH_SHORT_EXPIRY_FLOOR_MS = 30 * MS_PER_MIN; // 30m floor for very short expiries
+const AMBUSH_TICK_SIZE = 0.01;
+
+/**
+ * Dynamic resting Maker Ambush TTL (4h–12h):
+ * - Unknown expiry -> 6h default.
+ * - < 8h to expiry -> capped at 50% of remaining expiry (floor 30m).
+ * - >= 8h to expiry -> scales at 50% of remaining expiry between 4h and 12h.
+ */
+export function computeAmbushTtlMs(hoursToExpiry?: number | null): number {
+  if (hoursToExpiry === undefined || hoursToExpiry === null || !Number.isFinite(hoursToExpiry) || hoursToExpiry <= 0) {
+    return AMBUSH_DEFAULT_TTL_MS;
+  }
+  const halfRemainingMs = Math.round(hoursToExpiry * 0.5 * MS_PER_HOUR);
+  if (hoursToExpiry < 8) {
+    return Math.max(AMBUSH_SHORT_EXPIRY_FLOOR_MS, Math.min(AMBUSH_MIN_TTL_MS, halfRemainingMs));
+  }
+  return Math.max(AMBUSH_MIN_TTL_MS, Math.min(AMBUSH_MAX_TTL_MS, halfRemainingMs));
+}
+
+/**
+ * Competitive post-only Maker placement:
+ * prefers `min(bestBid + 0.01, fairProb - minEdge)` clamped to `[0.01, bestAsk - 0.01]`
+ * so the resting bid improves queue priority without ever crossing the spread.
+ */
+export function computeCompetitiveAmbushLimitPrice(params: {
+  bestBid?: number | null;
+  bestAsk?: number | null;
+  fairProb: number;
+  minEdge: number;
+  fallbackLimitPrice?: number;
+}): number {
+  const maxByEdge = params.fairProb - params.minEdge;
+  const rawTarget =
+    typeof params.bestBid === 'number' && Number.isFinite(params.bestBid) && params.bestBid > 0 && params.bestBid < 1
+      ? Math.min(params.bestBid + AMBUSH_TICK_SIZE, maxByEdge)
+      : params.fallbackLimitPrice !== undefined
+        ? params.fallbackLimitPrice
+        : maxByEdge;
+  const maxByAsk =
+    typeof params.bestAsk === 'number' && Number.isFinite(params.bestAsk) && params.bestAsk > 0.02
+      ? Math.min(0.98, params.bestAsk - AMBUSH_TICK_SIZE)
+      : 0.98;
+  const clamped = Math.max(0.01, Math.min(maxByAsk, rawTarget));
+  return Number(clamped.toFixed(4));
+}
+
+/**
+ * Noise-resistant CANCEL_ADVERSE evaluation:
+ * only cancels for fair-value movement when fairProb moves against us by more than
+ * `max(0.015, 0.5 * initialEdge)` (i.e. max(150 bps, 50% initialEdge)), or when
+ * reference quote is stale / toxicity spikes.
+ */
+export function shouldCancelAdverseAmbush(params: {
+  side: 'YES' | 'NO';
+  entryFairProbYes: number;
+  currentFairProbYes: number;
+  restingLimitPrice: number;
+  refQuoteAgeMs?: number;
+  toxicityScore?: number;
+  maxRefAgeMs?: number;
+  maxToxicity?: number;
+}): { cancel: boolean; reason?: string; adverseMove: number; threshold: number } {
+  const sideEntryFair = params.side === 'YES' ? params.entryFairProbYes : 1 - params.entryFairProbYes;
+  const sideCurrentFair = params.side === 'YES' ? params.currentFairProbYes : 1 - params.currentFairProbYes;
+  const initialEdge = Math.max(0, sideEntryFair - params.restingLimitPrice);
+  const adverseMove = Number((sideEntryFair - sideCurrentFair).toFixed(6));
+  const threshold = Number(Math.max(0.015, 0.5 * initialEdge).toFixed(6));
+
+  if ((params.refQuoteAgeMs ?? 0) > (params.maxRefAgeMs ?? 15_000)) {
+    return { cancel: true, reason: 'stale_reference_quote', adverseMove, threshold };
+  }
+  if ((params.toxicityScore ?? 0) >= (params.maxToxicity ?? 0.75)) {
+    return { cancel: true, reason: 'high_toxicity', adverseMove, threshold };
+  }
+  if (adverseMove > threshold + 1e-9) {
+    return { cancel: true, reason: 'adverse_fair_value_move', adverseMove, threshold };
+  }
+  return { cancel: false, adverseMove, threshold };
+}
+
 function ensureAmbushTable(db: DatabaseSync): void {
   db.exec(`CREATE TABLE IF NOT EXISTS poly_maker_ambushes (
     id TEXT PRIMARY KEY, condition_id TEXT NOT NULL, question TEXT NOT NULL, token_id TEXT NOT NULL,
@@ -39,9 +125,10 @@ export function placeMakerAmbush(
   store: SqlitePaperStore,
   input: {
     conditionId: string; question: string; tokenId: string; side: 'YES' | 'NO';
-    limitPrice: number; currentBestAsk?: number | null; sizeUsd: number;
-    estProbYes: number; confidence: number; strategyArm: string;
-    theme: string; thesis: string; ttlMinutes?: number; nowMs?: number; bankrollUsd?: number;
+    limitPrice: number; currentBestBid?: number | null; currentBestAsk?: number | null;
+    sizeUsd: number; estProbYes: number; confidence: number; strategyArm: string;
+    theme: string; thesis: string; ttlMinutes?: number; hoursToExpiry?: number;
+    nowMs?: number; bankrollUsd?: number;
   },
 ): MakerAmbushRow {
   const now = input.nowMs ?? Date.now();
@@ -65,22 +152,32 @@ export function placeMakerAmbush(
   if (input.sizeUsd < 10 || input.sizeUsd > posture.maxStakeUsd) {
     throw new Error(`Ambush size $${input.sizeUsd} outside ${posture.mode} bounds [$10, $${posture.maxStakeUsd}]`);
   }
-  if (input.limitPrice <= 0.01 || input.limitPrice >= 0.98) throw new Error(`Invalid limitPrice ${input.limitPrice}`);
-  if (input.currentBestAsk !== null && input.currentBestAsk !== undefined && input.limitPrice >= input.currentBestAsk) {
-    throw new Error(`Passive Maker limitPrice ${input.limitPrice} must sit below current bestAsk ${input.currentBestAsk}`);
+  const pWin = input.side === 'YES' ? input.estProbYes : 1 - input.estProbYes;
+  const effectiveLimitPrice =
+    input.currentBestBid !== undefined && input.currentBestBid !== null
+      ? computeCompetitiveAmbushLimitPrice({
+          bestBid: input.currentBestBid,
+          bestAsk: input.currentBestAsk,
+          fairProb: pWin,
+          minEdge: posture.minNetEdge,
+          fallbackLimitPrice: input.limitPrice,
+        })
+      : input.limitPrice;
+  if (effectiveLimitPrice <= 0.01 || effectiveLimitPrice >= 0.98) throw new Error(`Invalid limitPrice ${effectiveLimitPrice}`);
+  if (input.currentBestAsk !== null && input.currentBestAsk !== undefined && effectiveLimitPrice >= input.currentBestAsk) {
+    throw new Error(`Passive Maker limitPrice ${effectiveLimitPrice} must sit below current bestAsk ${input.currentBestAsk}`);
   }
-  const yesProxy = input.side === 'YES' ? input.limitPrice : 1 - input.limitPrice;
+  const yesProxy = input.side === 'YES' ? effectiveLimitPrice : 1 - effectiveLimitPrice;
   const invErr = validateThesisSideConsistency(input.thesis, input.estProbYes, yesProxy);
   if (invErr) throw new Error(invErr);
 
-  const pWin = input.side === 'YES' ? input.estProbYes : 1 - input.estProbYes;
-  const edge = pWin - input.limitPrice;
+  const edge = pWin - effectiveLimitPrice;
   if (edge < posture.minNetEdge - 1e-6 || edge > 0.35 + 1e-6) {
     throw new Error(`Maker net edge ${(edge * 100).toFixed(2)}% outside [${(posture.minNetEdge * 100).toFixed(1)}%, 35.0%]`);
   }
   const scorecard = store.scorecard(now);
   const bankrollUsd = resolveEffectiveBankrollUsd(input.bankrollUsd, scorecard.totalRealizedPnl);
-  const kellyCap = Math.min(posture.maxStakeUsd, Math.max(10, Math.round(bankrollUsd * 0.25 * banditMult * (edge / (1 - input.limitPrice)) * 100) / 100));
+  const kellyCap = Math.min(posture.maxStakeUsd, Math.max(10, Math.round(bankrollUsd * 0.25 * banditMult * (edge / (1 - effectiveLimitPrice)) * 100) / 100));
   if (input.sizeUsd > kellyCap + 0.5) {
     throw new Error(`Ambush size $${input.sizeUsd} exceeds Bandit Quarter-Kelly ceiling $${kellyCap.toFixed(2)}`);
   }
@@ -99,19 +196,35 @@ export function placeMakerAmbush(
   try {
     db.exec('PRAGMA busy_timeout = 3000;');
     ensureAmbushTable(db);
+    db.prepare("UPDATE poly_maker_ambushes SET status = 'expired' WHERE status = 'resting' AND expires_at <= ?").run(now);
+
+    // Avoid self-cancellation churn: keep existing non-stale resting order on same market+side within 1 tick
+    const existing = db
+      .prepare(
+        "SELECT * FROM poly_maker_ambushes WHERE condition_id = ? AND side = ? AND status = 'resting' AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(input.conditionId, input.side, now) as unknown as MakerAmbushRow | undefined;
+    if (existing && Math.abs(existing.limit_price - effectiveLimitPrice) <= AMBUSH_TICK_SIZE + 1e-9) {
+      return existing;
+    }
+
     db.prepare(
       "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE condition_id = ? AND status = 'resting'",
     ).run(input.conditionId);
 
     const id = `ambush-${now}-${Math.random().toString(36).slice(2, 6)}`;
-    const expiresAt = now + Math.max(5, input.ttlMinutes ?? 45) * 60_000;
+    const ttlMs =
+      input.ttlMinutes !== undefined
+        ? Math.max(5, input.ttlMinutes) * MS_PER_MIN
+        : computeAmbushTtlMs(input.hoursToExpiry);
+    const expiresAt = now + ttlMs;
     db.prepare(
       `INSERT INTO poly_maker_ambushes
        (id, condition_id, question, token_id, side, limit_price, size_usd, est_prob_yes, confidence,
         strategy_arm, theme, thesis, status, created_at, expires_at, filled_trade_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'resting', ?, ?, NULL)`,
     ).run(
-      id, input.conditionId, input.question, input.tokenId, input.side, input.limitPrice,
+      id, input.conditionId, input.question, input.tokenId, input.side, effectiveLimitPrice,
       input.sizeUsd, input.estProbYes, input.confidence, input.strategyArm.toLowerCase(),
       input.theme.toLowerCase(), input.thesis.trim(), now, expiresAt,
     );
@@ -221,7 +334,14 @@ export async function sweepAndFillMakerAmbushes(
   store: SqlitePaperStore,
   opts: {
     nowMs?: number;
-    quoteProbe?: (ambush: MakerAmbushRow) => Promise<{ bestAsk: number | null; lowestPrintSincePlacement: number | null }>;
+    quoteProbe?: (ambush: MakerAmbushRow) => Promise<{
+      bestAsk: number | null;
+      lowestPrintSincePlacement: number | null;
+      currentFairProbYes?: number | null;
+      refQuoteAgeMs?: number;
+      toxicityScore?: number;
+      basisBufferBps?: number;
+    }>;
     /**
      * ALPHA-04 Engine C maker-quote maintenance (best-effort). CANCEL_ADVERSE cancels the
      * resting bid BEFORE fill evaluation; REPRICE lowers limit_price so the fill check uses
@@ -257,6 +377,28 @@ export async function sweepAndFillMakerAmbushes(
     }
     if (!opts.quoteProbe) continue;
     const quote = await opts.quoteProbe(current);
+    // Noise-resistant CANCEL_ADVERSE: only cancel when adverse fair-value move > max(150 bps, 50% initialEdge), stale quote, or toxicity spike
+    if (
+      quote.currentFairProbYes !== undefined ||
+      quote.toxicityScore !== undefined ||
+      quote.refQuoteAgeMs !== undefined
+    ) {
+      const adverseCheck = shouldCancelAdverseAmbush({
+        side: current.side,
+        entryFairProbYes: current.est_prob_yes,
+        currentFairProbYes:
+          quote.currentFairProbYes === undefined || quote.currentFairProbYes === null
+            ? current.est_prob_yes
+            : quote.currentFairProbYes,
+        restingLimitPrice: current.limit_price,
+        refQuoteAgeMs: quote.refQuoteAgeMs ?? 0,
+        toxicityScore: quote.toxicityScore ?? 0,
+      });
+      if (adverseCheck.cancel) {
+        cancelRestingAmbush(store, current.id);
+        continue;
+      }
+    }
     const crossedByAsk = quote.bestAsk !== null && quote.bestAsk > 0 && quote.bestAsk <= current.limit_price + 1e-6;
     const crossedByPrint =
       quote.lowestPrintSincePlacement !== null &&

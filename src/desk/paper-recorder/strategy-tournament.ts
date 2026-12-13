@@ -30,4 +30,10 @@ export type {
 export { ensureTournamentStrategies } from './strategy-tournament-seeding';
 export { evaluateStrategyTournament } from './strategy-tournament-bandit';
 export { CALIBRATION_HOLD_MAX_USD, CALIBRATION_HOLD_STRATEGY, isCalibrationHoldPosition, runTournamentTick } from './strategy-tournament-tick';
-export { closeTradeEarlyLive, evolveStrategyArm } from './strategy-tournament-exit';
+export {
+  MIN_STOP_LOSS_HOLD_MS,
+  EXTREME_SL_CLV_BPS,
+  EXTREME_SL_LOSS_RATIO,
+  closeTradeEarlyLive,
+  evolveStrategyArm,
+} from './strategy-tournament-exit';
