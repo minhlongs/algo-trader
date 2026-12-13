@@ -54,6 +54,7 @@ export function planPreemptiveThemeSwaps(
 
     const scoredHeld = held.map((t) => {
       const hrsMatch = String(t.thesis || '').match(/(\d+(?:\.\d+)?)\s*(?:h|d)\b/i);
+      const horizonExplicit = hrsMatch !== null;
       const estDaysLeft = hrsMatch
         ? String(hrsMatch[0]).toLowerCase().endsWith('d')
           ? Number(hrsMatch[1])
@@ -68,11 +69,34 @@ export function planPreemptiveThemeSwaps(
       const curPrice = t.mtm_price ?? t.entry_price;
       const remEdgeBps = Math.max(40, (pWin - curPrice) * 10_000);
       const vel = Math.round(remEdgeBps / Math.max(0.5, estDaysLeft));
-      return { trade: t, vel };
+      return { trade: t, vel, remEdgeBps, horizonExplicit };
     });
     scoredHeld.sort((a, b) => a.vel - b.vel || (a.trade.mtm_pnl ?? 0) - (b.trade.mtm_pnl ?? 0));
     const weakest = scoredHeld[0];
-    const ratio = r2(sig.velocityBpsPerDay / Math.max(10, weakest.vel));
+
+    // PM-LIVE-0ENQ7: horizon-symmetric velocity comparison. The candidate's
+    // `velocityBpsPerDay` is computed over the signal's REAL horizon
+    // (hoursToExpiry/24 — ~2d for daily-resolving endgame markets), but the
+    // held side falls back to a flat ~14-day horizon whenever the thesis lacks
+    // an explicit "Xh/Xd" marker (regex miss — e.g. "Musk 280-299 tweets
+    // Dec8-15"). That ~7x horizon asymmetry inflated the ratio (6.69x vs a
+    // true ~0.95x) and rotated out a healthy 34-minute-old endgame-bond
+    // position (calibrated pWin 0.965 vs entry 0.794, 1710bps remaining
+    // edge) at -390bps CLV via capital-rotation. When the weakest held
+    // trade's horizon is a fallback guess, recompute its velocity over the
+    // candidate's actual horizon so the 2.5x gate only fires on a like-for-like
+    // comparison. Explicit horizons keep the legacy path untouched.
+    let weakestVel = weakest.vel;
+    if (!weakest.horizonExplicit) {
+      // 0.25d floor mirrors the candidate velocity producers
+      // (poly-western-alpha-endgame.ts:85 / poly-western-alpha-monotonicity.ts:95)
+      // so both sides of the ratio divide by the SAME horizon basis (review M1).
+      const candidateDays = Math.max(0.25, sig.hoursToExpiry / 24);
+      if (Number.isFinite(candidateDays) && candidateDays > 0) {
+        weakestVel = Math.round(weakest.remEdgeBps / candidateDays);
+      }
+    }
+    const ratio = r2(sig.velocityBpsPerDay / Math.max(10, weakestVel));
     if (sig.velocityBpsPerDay >= 120 && ratio >= 2.5) {
       plans.push({
         theme: th,
@@ -80,7 +104,7 @@ export function planPreemptiveThemeSwaps(
         weakMarketId: weakest.trade.market_id,
         weakMtmPnl: r2(weakest.trade.mtm_pnl ?? 0),
         weakClvBps: Math.round(weakest.trade.clv_bps ?? 0),
-        weakVelocityBpsPerDay: weakest.vel,
+        weakVelocityBpsPerDay: weakestVel,
         candidateId: sig.conditionId,
         candidateQuestion: sig.question,
         candidateSide: sig.recommendedSide,
