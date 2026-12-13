@@ -170,7 +170,22 @@ export async function runDevilReview(opts: RunDevilReviewOpts): Promise<RunDevil
   const nowMs = opts.nowMs ?? Date.now();
   const arm = opts.forceArm ?? assignDevilArm(opts.marketId, nowMs);
   const report = await (opts.inspectFn ?? inspectMarketLive)(opts.marketId, { sizeUsd: opts.sizeUsd ?? 25, includeTape: true });
-  const priorPYes = clampProb(opts.priorProbYes ?? report.yes.microPrice ?? report.yes.vwapPrice ?? report.yes.bestAsk ?? 0.5);
+  const yesMid = report.yes.microPrice ?? report.yes.vwapPrice ?? report.yes.bestAsk ?? null;
+  const priorPYes = clampProb(opts.priorProbYes ?? yesMid ?? 0.5);
+  // Post-72h Sprint fix: reject obvious pYes/pNo side inversion on NO orders before polluting DB with -8800bps KILL
+  if (
+    opts.side === 'NO' &&
+    opts.priorProbYes !== undefined &&
+    yesMid !== null &&
+    Number.isFinite(yesMid) &&
+    yesMid < 0.35 &&
+    priorPYes > 0.7 &&
+    priorPYes - yesMid > 0.4
+  ) {
+    throw new Error(
+      `PROB_SIDE_INVERSION: side=NO received priorProbYes=${priorPYes.toFixed(2)} vs yesMid=${yesMid.toFixed(2)} (passed pNo instead of pYes; pass estimated YES probability)`,
+    );
+  }
   const query = opts.query?.trim() || report.question.split(/\s+/).filter(Boolean).slice(0, 4).join(' ');
   const news = query ? await (opts.newsFn ?? fetchCleanNewsDigest)(query, { maxItems: 4 }) : [];
   const evidence = (buildDevilEvidence(report, news, opts.side, priorPYes) + (opts.extraEvidence ? `\n${opts.extraEvidence}` : '')).slice(0, 2000);

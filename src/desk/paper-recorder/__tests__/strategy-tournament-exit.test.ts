@@ -685,13 +685,13 @@ describe('strategy-tournament-exit', () => {
         now: t0,
       });
 
-      // Second evolution (generation bumps to 2)
+      // Second evolution after 24h cooldown (generation bumps to 3)
       evolveStrategyArm(store, {
         strategy: 'endgame-bond',
         newRule: 'Second rule with at least 15 characters',
         hypothesis: 'Second hypothesis for testing',
         tsvPath,
-        now: t0 + 60_000,
+        now: t0 + 24 * 3_600_000 + 60_000,
       });
 
       const content = fs.readFileSync(tsvPath, 'utf8');

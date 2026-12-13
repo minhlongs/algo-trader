@@ -1869,6 +1869,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               .map((s) => s.trim())
               .filter(Boolean),
             skipTtlMin,
+            strictHexSkipIds: true,
             firstSafeStep:
               opts.firstStep ??
               (nextMode === 'deep-tournament' || (nextMode === 'auto' && entered === 0)

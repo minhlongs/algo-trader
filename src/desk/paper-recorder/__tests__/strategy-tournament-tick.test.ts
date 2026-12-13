@@ -294,7 +294,7 @@ describe('strategy-tournament-tick', () => {
   });
 
   describe('runTournamentTick — STOP_LOSS_WARNING', () => {
-    it('emits STOP_LOSS_WARNING when CLV <= -1200 bps', async () => {
+    it('emits STOP_LOSS_WARNING only when held >= 2h AND CLV <= -1500 bps AND drawdown <= -35%', async () => {
       store.record({
         id: 'tick-sl-clv',
         marketId: '0xslclv',
@@ -307,12 +307,22 @@ describe('strategy-tournament-tick', () => {
         createdAt: t0,
       });
 
-      // Book: bid=0.45, ask=0.47 → mid=0.46 → CLV=(0.46-0.6)*10000=-1400 bps
+      // Book: bid=0.35, ask=0.37 -> mid=0.36 -> CLV=-2400 bps, drawdown ~ -42%
       const clobMarketFetcher = async (cid: string) => makeClobMarket(cid);
-      const clobBookFetcher = async () => makeBook(0.45, 0.47);
+      const clobBookFetcher = async () => makeBook(0.35, 0.37);
 
-      const report = await runTournamentTick(store, {
+      // Suppressed before 2h hold
+      const earlyReport = await runTournamentTick(store, {
         now: t0 + 60_000,
+        clobMarketFetcher,
+        clobBookFetcher,
+        resolutionFetcher: async () => null,
+      });
+      expect(earlyReport.exitAlerts.some((a) => a.signal === 'STOP_LOSS_WARNING')).toBe(false);
+
+      // Fires at >= 2h hold
+      const report = await runTournamentTick(store, {
+        now: t0 + 2.5 * 3_600_000,
         clobMarketFetcher,
         clobBookFetcher,
         resolutionFetcher: async () => null,
@@ -320,30 +330,22 @@ describe('strategy-tournament-tick', () => {
 
       expect(report.exitAlerts.some((a) => a.signal === 'STOP_LOSS_WARNING')).toBe(true);
       const alert = report.exitAlerts.find((a) => a.signal === 'STOP_LOSS_WARNING')!;
-      expect(alert.clvBps).toBeLessThanOrEqual(-1200);
+      expect(alert.clvBps).toBeLessThanOrEqual(-1500);
     });
 
-    it('emits STOP_LOSS_WARNING when relative drawdown <= -25% (CLV > -1200)', async () => {
+    it('suppresses STOP_LOSS_WARNING on moderate -10%/-25% intraday noise even after 2h', async () => {
       store.record({
         id: 'tick-sl-drawdown',
         marketId: '0xsldraw',
         side: 'YES',
         sizeUsd: 100,
-        entryPrice: 0.6, // higher entry to make CLV less negative
+        entryPrice: 0.6,
         strategy: 'endgame-bond',
         source: 'unit-test',
         confidence: 0.8,
         createdAt: t0,
       });
 
-      // To isolate the drawdown branch (else-clause after CLV check), need:
-      // 1. CLV > -1200 bps (so the CLV branch doesn't fire)
-      // 2. Relative drawdown <= -25% (mtmPnl / size_usd <= -0.25)
-      //
-      // With entry=0.6, bid=0.44, ask=0.56:
-      // - mid=0.50 → CLV=(0.50-0.60)*10000=-1000 bps (above -1200, CLV branch skipped)
-      // - exitBidBase=0.44, fee-adjusted liqPrice≈0.4387
-      // - mtmPnl = (0.4387/0.6 - 1)*100 = -26.9% → drawdown <= -0.25 ✓
       const clobMarketFetcher = async (cid: string) => makeClobMarket(cid);
       const clobBookFetcher = async () => ({
         bids: [{ price: '0.44', size: '500' }],
@@ -351,15 +353,13 @@ describe('strategy-tournament-tick', () => {
       });
 
       const report = await runTournamentTick(store, {
-        now: t0 + 60_000,
+        now: t0 + 3 * 3_600_000,
         clobMarketFetcher,
         clobBookFetcher,
         resolutionFetcher: async () => null,
       });
 
-      expect(report.exitAlerts.some((a) => a.signal === 'STOP_LOSS_WARNING')).toBe(true);
-      const alert = report.exitAlerts.find((a) => a.signal === 'STOP_LOSS_WARNING')!;
-      expect(alert.note).toContain('Relative drawdown');
+      expect(report.exitAlerts.some((a) => a.signal === 'STOP_LOSS_WARNING')).toBe(false);
     });
   });
 
