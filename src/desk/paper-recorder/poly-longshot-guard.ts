@@ -33,9 +33,11 @@ export interface LongshotGuardInput {
   readonly hasPrimarySourceOracle?: boolean;
   /**
    * PM-LIVE-CALIBRATION: prevailing mid price (bid+ask)/2 at entry time. When provided,
-   * the guard enforces a hard cap on how far the entry price can sit above the mid —
-   * a wide-spread sweep that fills 1000bps above mid would pass the price-band check
-   * (MID_RANGE, ALLOW) but book a -1000bps CLV at fill, dragging meanCLV negative.
+   * the guard enforces a band-aware cap on how far the entry price can sit above the mid:
+   * the tolerance is `max(0, MAX_ENTRY_VS_MID_BPS - haircutBps)`, so a wide-spread sweep that
+   * fills 1000bps above mid would pass the price-band check (MID_RANGE, ALLOW) but book a
+   * -1000bps CLV at fill, dragging meanCLV negative. Longshot bands get a tighter tolerance
+   * because their quoted mid already embeds the favorite-longshot bias.
    */
   readonly referenceMid?: number;
 }
@@ -54,8 +56,10 @@ const RETAIL_YES_THRESHOLD = 0.25;
 const EXTREME_HAIRCUT_BPS = 500;
 const RETAIL_HAIRCUT_BPS = 300;
 /**
- * PM-LIVE-CALIBRATION: hard cap on entry-vs-mid cost (bps), derived from the desk's OWN
- * execution boundaries rather than tuned on the ledger (anti-overfit).
+ * PM-LIVE-CALIBRATION: base cap on entry-vs-mid cost (bps), derived from the desk's OWN
+ * execution boundaries rather than tuned on the ledger (anti-overfit). The effective cap for a
+ * given entry is `max(0, MAX_ENTRY_VS_MID_BPS - haircutBps)` — see the band-aware cap block in
+ * `evaluateLongshotCalibrationGuard`. A zero-haircut band (favorite / oracle) keeps the full 350.
  */
 export const MAX_ENTRY_VS_MID_BPS = 350;
 
@@ -107,21 +111,6 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
 
   const adjustedNetEdge = round4(input.rawNetEdge - haircutBps / 10_000);
 
-  // PM-LIVE-CALIBRATION: entry-vs-mid execution cost cap (applies on both sides, not bypassed by oracle).
-  if (input.referenceMid !== undefined) {
-    const entryVsMidBps = Math.round((input.entryPrice - input.referenceMid) * 10_000);
-    if (entryVsMidBps > MAX_ENTRY_VS_MID_BPS) {
-      return {
-        band,
-        action: 'SKIP_NEGATIVE_EDGE',
-        haircutBps,
-        adjustedNetEdge,
-        allowTaker: false,
-        reason: `Taker ${input.side}@${input.entryPrice.toFixed(3)} booked ${entryVsMidBps}bps above prevailing mid ${input.referenceMid.toFixed(3)} (> ${MAX_ENTRY_VS_MID_BPS}bps cap; wide-spread sweep worse than close price)`,
-      };
-    }
-  }
-
   if (adjustedNetEdge <= 0) {
     return {
       band,
@@ -160,6 +149,40 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
       allowTaker: false,
       reason: `Taker ${input.side}@${input.entryPrice.toFixed(3)} (<0.25) blocked (maker-only below 0.25); route to passive Maker`,
     };
+  }
+
+  // PM-LIVE-CALIBRATION: band-aware entry-vs-mid execution cost cap, applied ONLY to entries
+  // that cleared the taker/maker routing above (so longshot Takers keep their more specific
+  // BLOCK_TAKER_LONGSHOT / PASSIVE_MAKER_ONLY reason). A longshot's *quoted* mid already embeds
+  // the favorite-longshot bias, so the bias-adjusted tolerance above the quoted mid is
+  // MAX_ENTRY_VS_MID_BPS less the band haircut (floored at 0): a calibrated favorite (haircut=0)
+  // keeps the full 350bps cap, a retail longshot (300bps) only 50bps, and an extreme longshot
+  // (500bps) may not fill above its inflated mid at all. An oracle-backed entry (haircut=0)
+  // likewise trusts the quoted mid. The tolerance is derived from the existing haircut
+  // calibration — NOT tuned on the ledger (anti-overfit).
+  //
+  // REACHABILITY (honest scope): the live fill path (`poly-realtime-streamer-entry-gate.ts`)
+  // is the only caller that passes `referenceMid`, and it hardcodes `executionStyle: 'TAKER'`.
+  // There, sub-0.25 entries are already blocked by the routing above (so they never reach this
+  // cap) and >=0.25 entries land in MID_RANGE/FAVORITE bands with haircut=0 (so the cap stays
+  // the full 350bps, byte-identical to the old flat cap). The retail-50bps / extreme-0bps
+  // tightening therefore engages today only for a MAKER + referenceMid invocation (e.g. a
+  // future maker/ambush fill path that supplies the prevailing mid). This is a forward-looking
+  // guard: it strictly tightens (never loosens) and is correct for any caller that passes the
+  // mid, but it does not by itself change current live fill behavior.
+  if (input.referenceMid !== undefined) {
+    const entryVsMidBps = Math.round((input.entryPrice - input.referenceMid) * 10_000);
+    const biasAdjustedCapBps = Math.max(0, MAX_ENTRY_VS_MID_BPS - haircutBps);
+    if (entryVsMidBps > biasAdjustedCapBps) {
+      return {
+        band,
+        action: 'SKIP_NEGATIVE_EDGE',
+        haircutBps,
+        adjustedNetEdge,
+        allowTaker: false,
+        reason: `${input.side}@${input.entryPrice.toFixed(3)} booked ${entryVsMidBps}bps above prevailing mid ${input.referenceMid.toFixed(3)} (> ${biasAdjustedCapBps}bps bias-adjusted cap for ${band}, haircut=${haircutBps}bps; wide-spread sweep worse than close price)`,
+      };
+    }
   }
 
   return {

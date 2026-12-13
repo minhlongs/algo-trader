@@ -169,4 +169,123 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       }
     });
   });
+
+  describe('band-aware entry-vs-mid cap (PM-LIVE-CALIBRATION: bias-inflated longshot mid)', () => {
+    // Tolerance above the quoted mid = max(0, MAX_ENTRY_VS_MID_BPS - haircutBps).
+    // MID_RANGE/favorite (haircut=0) keeps 350bps; RETAIL (300bps) only 50bps;
+    // EXTREME (500bps) may not fill above its inflated mid at all (tolerance floored at 0).
+
+    it('retail longshot (<0.25, 300bps haircut) rejects 51bps above mid but allows 50bps', () => {
+      const rejected = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.22,
+        referenceMid: 0.2149, // (0.22 - 0.2149) * 1e4 = 51bps
+        rawNetEdge: 0.09,
+        executionStyle: 'MAKER',
+      });
+      expect(rejected.band).toBe('RETAIL_LONGSHOT_YES');
+      expect(rejected.haircutBps).toBe(300);
+      expect(rejected.action).toBe('SKIP_NEGATIVE_EDGE');
+      expect(rejected.allowTaker).toBe(false);
+      expect(rejected.reason).toContain('50bps bias-adjusted cap');
+
+      const allowed = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.22,
+        referenceMid: 0.215, // exactly 50bps above mid -> within the 50bps tolerance
+        rawNetEdge: 0.09,
+        executionStyle: 'MAKER',
+      });
+      expect(allowed.action).toBe('ALLOW');
+    });
+
+    it('extreme longshot (<0.15, 500bps haircut) rejects even 1bps above its inflated mid', () => {
+      const rejected = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.12,
+        referenceMid: 0.1199, // 1bps above mid; tolerance floored at 0
+        rawNetEdge: 0.1,
+        executionStyle: 'MAKER',
+      });
+      expect(rejected.band).toBe('EXTREME_LONGSHOT_YES');
+      expect(rejected.haircutBps).toBe(500);
+      expect(rejected.action).toBe('SKIP_NEGATIVE_EDGE');
+      expect(rejected.reason).toContain('0bps bias-adjusted cap');
+
+      // Filling exactly AT the (inflated) mid does not trip the cap; the taker block still does.
+      const atMid = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.12,
+        referenceMid: 0.12,
+        rawNetEdge: 0.1,
+        executionStyle: 'TAKER',
+      });
+      expect(atMid.action).toBe('BLOCK_TAKER_LONGSHOT');
+    });
+
+    it('oracle-backed longshot keeps the full 350bps tolerance (haircut=0 trusts the quoted mid)', () => {
+      const withinFullCap = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.12,
+        referenceMid: 0.085, // 350bps above mid; oracle haircut=0 -> cap stays 350
+        rawNetEdge: 0.12,
+        executionStyle: 'MAKER',
+        hasPrimarySourceOracle: true,
+      });
+      expect(withinFullCap.haircutBps).toBe(0);
+      expect(withinFullCap.action).toBe('ALLOW');
+
+      const beyondFullCap = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.12,
+        referenceMid: 0.0849, // 351bps above mid -> exceeds the full 350bps cap
+        rawNetEdge: 0.12,
+        executionStyle: 'MAKER',
+        hasPrimarySourceOracle: true,
+      });
+      expect(beyondFullCap.action).toBe('SKIP_NEGATIVE_EDGE');
+      expect(beyondFullCap.allowTaker).toBe(false);
+    });
+
+    it('mirrors the tightened cap on the NO side (favorite-longshot bias is side-agnostic)', () => {
+      const noRejected = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.2,
+        referenceMid: 0.1949, // 51bps above mid; retail NO haircut=300 -> 50bps tolerance
+        rawNetEdge: 0.09,
+        executionStyle: 'MAKER',
+      });
+      expect(noRejected.band).toBe('RETAIL_LONGSHOT_NO');
+      expect(noRejected.action).toBe('SKIP_NEGATIVE_EDGE');
+    });
+
+    it('locks cap-AFTER-routing order: a longshot Taker far above mid keeps its specific routing reason, not the cap', () => {
+      // Extreme Taker 400bps above mid: under the OLD flat cap (350) this would have been
+      // SKIP_NEGATIVE_EDGE from the cap; under a band-aware cap placed BEFORE routing it would
+      // also be SKIP (400 > 0). Correct order routes first -> BLOCK_TAKER_LONGSHOT.
+      const extremeTaker = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.12,
+        referenceMid: 0.08, // 400bps above mid
+        rawNetEdge: 0.1, // adjusted = 0.1 - 0.05 = +0.05 > 0, so routing is reached
+        executionStyle: 'TAKER',
+      });
+      expect(extremeTaker.band).toBe('EXTREME_LONGSHOT_YES');
+      expect(extremeTaker.action).toBe('BLOCK_TAKER_LONGSHOT');
+      expect(extremeTaker.allowTaker).toBe(false);
+
+      // Retail Taker 51bps above mid: a band-aware cap placed BEFORE routing would reject this
+      // (51 > 50 tolerance) as SKIP_NEGATIVE_EDGE; correct order routes first -> PASSIVE_MAKER_ONLY.
+      const retailTaker = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.22,
+        referenceMid: 0.2149, // 51bps above mid
+        rawNetEdge: 0.09, // adjusted = 0.09 - 0.03 = +0.06 > 0
+        executionStyle: 'TAKER',
+      });
+      expect(retailTaker.band).toBe('RETAIL_LONGSHOT_YES');
+      expect(retailTaker.action).toBe('PASSIVE_MAKER_ONLY');
+      expect(retailTaker.allowTaker).toBe(false);
+    });
+  });
 });
