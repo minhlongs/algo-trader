@@ -1458,9 +1458,14 @@ describe('poly-western-alpha companions (modularization regression)', () => {
   });
 
   it('resolveStarvationMode fires exactly at the L4_ZERO_STREAK threshold and coerces junk defensively', () => {
-    expect(L4_ZERO_STREAK_THRESHOLD).toBe(20);
-    expect(resolveStarvationMode(19)).toBe(false);
-    expect(resolveStarvationMode(20)).toBe(true);
+    // ALPHA-03 (wave 169): threshold lowered from 20 to 15 to engage starvation
+    // relief one full turn earlier. The live desk hit streak=15 before L4 fired,
+    // meaning the candidate pool was already starving for 5 turns while discovery
+    // floors stayed strict. Lowering to 15 engages relaxation at the first sign
+    // of sustained zero-trade behavior.
+    expect(L4_ZERO_STREAK_THRESHOLD).toBe(15);
+    expect(resolveStarvationMode(14)).toBe(false);
+    expect(resolveStarvationMode(15)).toBe(true);
     expect(resolveStarvationMode(76)).toBe(true);
     expect(resolveStarvationMode(undefined)).toBe(false);
     expect(resolveStarvationMode(Number.NaN)).toBe(false);
