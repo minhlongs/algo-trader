@@ -86,7 +86,16 @@ export function buildDevilEvidence(
       ? news.slice(0, 4).map((n, i) => `${i + 1}. [${n.source.slice(0, 24)}] ${n.title.replace(/\s+/g, ' ').slice(0, 120)}`).join('\n')
       : 'none';
   const sideBook = side === 'YES' ? report.yes : report.no;
-  const entryPx = sideBook.effectiveCostWithFee ?? sideBook.vwapPrice ?? sideBook.bestAsk;
+  // EVERGREEN-INVARIANT-POLY-DEVIL-REVIEW: sanitize non-finite entryPx with the SAME fall-through
+  // pattern as `evaluateDeterministicDevilGate` (poly-devil-deterministic-gate.ts). A plain `??`
+  // chain keeps NaN (NaN is neither null nor undefined), so a corrupted effectiveCostWithFee would
+  // mask valid vwapPrice/bestAsk fallbacks and render the calibration line "entry-price-unavailable"
+  // while the deterministic gate still computed a real entry price from the fallback — an evidence
+  // / gate information asymmetry. Falling through on non-finite values keeps the LLM evidence and
+  // the gate decision reading the same entry price.
+  const entryPx = [sideBook.effectiveCostWithFee, sideBook.vwapPrice, sideBook.bestAsk].find(
+    (v): v is number => v != null && Number.isFinite(v),
+  ) ?? null;
   const cleanPrior = clampProb(priorProbYes);
   const winProb = side === 'YES' ? cleanPrior : 1 - cleanPrior;
   const calibLine =
