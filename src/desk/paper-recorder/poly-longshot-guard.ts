@@ -186,17 +186,13 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
   }
 
   // PM-LIVE-CALIBRATION (model-overconfidence layer): reconstruct the model's CLAIMED win
-  // probability for the chosen side. `impliedWinProb = entryPrice + rawNetEdge` is exact for
-  // every caller in the desk (entry gate, devil gate, devil evidence all pass
-  // `rawNetEdge = winProb - entryPx`), so no new input field is needed.
-  // CAVEAT (review MEDIUM-1): the live entry gate passes
-  // `entryPrice = vwap * (1 + takerFeeRate)`, so the reconstruction understates the raw claim
-  // by ~fee*vwap (<= ~60 probability-bps at favorite prices) — a claim just above the 0.90
-  // decile boundary can slip through as ALLOW. Fail-SAFE direction: the block is a tightening
-  // and fee drag only weakens it; an explicit `claimedWinProb` input is the follow-up if
-  // boundary precision ever matters. Extremity is clamped to [0, 1] so corrupt/huge edges
-  // (MAX_VALUE passes the finite-validation gate) can never put Infinity/NaN into a reason
-  // string or the shrink factor.
+  // probability for the chosen side. `impliedWinProb = entryPrice + rawNetEdge` is EXACT for
+  // every caller in the desk: the live entry gate computes `netEdge = pWin - effectiveCostWithFee`
+  // and passes that SAME `effectiveCostWithFee` as `entryPrice`, so the taker-fee term cancels
+  // (fee drag affects realized PnL/CLV, NOT this reconstruction); the devil gate and devil
+  // evidence pass `rawNetEdge = winProb - entryPx`. No new input field is needed. Extremity is
+  // clamped to [0, 1] so corrupt/huge edges (MAX_VALUE passes the finite-validation gate) can
+  // never put Infinity/NaN into a reason string or the shrink factor.
   const impliedWinProb = input.entryPrice + input.rawNetEdge;
   const extremity = Math.min(1, Math.max(0, Math.abs(impliedWinProb - 0.5) * 2));
   const shrinkFactor = Math.max(
