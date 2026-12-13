@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { evaluateLivePolyLogTriggers } from '../../scripts/core-opt-live-triggers.mjs';
 import { evaluateExtendedAlphaMissions } from '../../scripts/core-opt-evergreen-queue.mjs';
-import { CURATED_AK_AGENTS, CURATED_AK_SKILLS } from '../../scripts/core-auto/qwen-code.mjs';
+import { CURATED_AK_AGENTS, CURATED_AK_SKILLS, findRunningQwenCodeUiPid } from '../../scripts/core-auto/qwen-code.mjs';
 import { runH3MakerOosBenchmark } from '../../scripts/multi-asset-oos-benchmark.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -47,6 +47,34 @@ test('PM-LIVE-LINTER snoozes in stage-only mode when already staged or recently 
     lastHandoff: { kept: false, nextTier: 'IDLE_SLEEP (0 active missions)', updatedAtMs: now - 5 * 60 * 1000 },
   });
   assert.ok(!held.some((f) => f.id === 'PM-LIVE-LINTER'));
+
+  // Real core-next-input.json schema uses completedSummary + updatedAt
+  const heldRealSchema = evaluateLivePolyLogTriggers({
+    cwd: REPO_ROOT,
+    postmortem,
+    nowMs: now,
+    stageOnly: true,
+    lastHandoff: {
+      kept: false,
+      completedSummary: 'HOLD no-code: PM-LIVE-LINTER already staged',
+      updatedAt: new Date(now - 30 * 60 * 1000).toISOString(),
+    },
+  });
+  assert.ok(!heldRealSchema.some((f) => f.id === 'PM-LIVE-LINTER'));
+
+  // Snooze expires after 6h window
+  const expired = evaluateLivePolyLogTriggers({
+    cwd: REPO_ROOT,
+    postmortem,
+    nowMs: now,
+    stageOnly: true,
+    lastHandoff: {
+      kept: false,
+      completedSummary: 'HOLD no-code: PM-LIVE-LINTER already staged',
+      updatedAt: new Date(now - 7 * 3600 * 1000).toISOString(),
+    },
+  });
+  assert.ok(expired.some((f) => f.id === 'PM-LIVE-LINTER'));
 });
 
 test('qwen-code curated weapons include 5 Quant Agents + 4 R&D Skills and exclude ship/deploy', () => {
@@ -77,6 +105,10 @@ test('core-safety-guard blocks writes/mutations to trade-bot and multi-asset-oos
   // Read-only inspection of trade-bot via Bash MUST remain allowed
   assert.equal(runGuard({ tool_name: 'Bash', tool_input: { command: 'cat /Users/macbook/trade-bot/README.md' } }).status, 0);
   assert.equal(runGuard({ tool_name: 'Bash', tool_input: { command: 'git -C /Users/macbook/trade-bot status --short' } }).status, 0);
+  // Forbidden project agents blocked; quant agents allowed
+  assert.equal(runGuard({ tool_name: 'Agent', tool_input: { subagent_type: 'trading-executor' } }).status, 2);
+  assert.equal(runGuard({ tool_name: 'Task', tool_input: { subagent_type: 'git-manager' } }).status, 2);
+  assert.equal(runGuard({ tool_name: 'Agent', tool_input: { subagent_type: 'quant-engineer' } }).status, 0);
 });
 
 test('Frozen H3_MAKER OOS Benchmark #2 passes baseline G5/G6 gates, fails closed on broken candidate, and Track B emits H3-MAKER-SHADOW-01', async () => {
@@ -95,12 +127,24 @@ test('Frozen H3_MAKER OOS Benchmark #2 passes baseline G5/G6 gates, fails closed
     const res = evaluateExtendedAlphaMissions(tmp);
     assert.ok(res.findings.some((f) => f.id === 'H3-MAKER-SHADOW-01'));
 
-    // Broken candidate module must fail closed rather than silently falling back to baseline
+    // Broken candidate module must fail closed via both API and CLI --repo-root
     fs.writeFileSync(path.join(tmp, 'src/desk/multi-asset/h3-maker-shadow-engine.ts'), 'export const broken = 1;\n');
     const brokenReport = await runH3MakerOosBenchmark({ repoRoot: tmp });
     assert.equal(brokenReport.ok, false);
     assert.equal(brokenReport.evaluatorSource, 'candidate');
     assert.ok(brokenReport.violations >= 1);
+    const cliRes = spawnSync(
+      process.execPath,
+      ['--import', 'tsx', path.join(REPO_ROOT, 'scripts/multi-asset-oos-benchmark.mjs'), '--repo-root', tmp],
+      { encoding: 'utf8' },
+    );
+    assert.equal(cliRes.status, 2);
+
+    // Singleton PID helper ignores missing/dead/self PIDs
+    const pidFile = path.join(tmp, 'qwen-code-ui.pid');
+    assert.equal(findRunningQwenCodeUiPid(pidFile), null);
+    fs.writeFileSync(pidFile, `${process.pid}\n`);
+    assert.equal(findRunningQwenCodeUiPid(pidFile, process.pid), null);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

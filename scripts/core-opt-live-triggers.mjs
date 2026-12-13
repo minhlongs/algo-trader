@@ -138,8 +138,10 @@ export function evaluateLivePolyLogTriggers({
       return true;
     }
     if (lastHandoff && lastHandoff.kept === false) {
-      const updatedMs = Number(lastHandoff.updatedAtMs || Date.parse(String(lastHandoff.updatedAtIso || '')) || 0);
-      const summaryText = `${lastHandoff.summary || ''} ${lastHandoff.nextTier || ''} ${lastHandoff.lastMissionId || ''}`;
+      const updatedMs = Number(
+        lastHandoff.updatedAtMs || Date.parse(String(lastHandoff.updatedAt || lastHandoff.updatedAtIso || '')) || 0,
+      );
+      const summaryText = `${lastHandoff.completedSummary || ''} ${lastHandoff.summary || ''} ${lastHandoff.nextTier || ''} ${lastHandoff.lastMissionId || ''}`;
       if (
         updatedMs > 0 &&
         nowMs - updatedMs < holdSnoozeMs &&

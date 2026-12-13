@@ -180,7 +180,9 @@ export async function runH3MakerOosBenchmark({ repoRoot = REPO_ROOT } = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
-  const report = await runH3MakerOosBenchmark();
+  const idx = process.argv.indexOf('--repo-root');
+  const repoRoot = idx >= 0 && process.argv[idx + 1] ? path.resolve(process.argv[idx + 1]) : REPO_ROOT;
+  const report = await runH3MakerOosBenchmark({ repoRoot });
   console.log(JSON.stringify(report, null, 2));
   process.exit(report.ok ? 0 : 2);
 }

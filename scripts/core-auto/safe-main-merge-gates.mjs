@@ -223,6 +223,30 @@ export function verifyOosNonRegression(mainRoot, worktreePath) {
       alphaFitnessAfter: candidate.alphaFitness,
     };
   }
+  const h3Candidate = path.join(worktreePath, 'src', 'desk', 'multi-asset', 'h3-maker-shadow-engine.ts');
+  const h3Bench = path.join(mainRoot, 'scripts', 'multi-asset-oos-benchmark.mjs');
+  if (fs.existsSync(h3Candidate) && fs.existsSync(h3Bench)) {
+    const h3 = spawnSync(process.execPath, ['--import', 'tsx', h3Bench, '--repo-root', worktreePath], {
+      cwd: worktreePath,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    if (h3.status !== 0) {
+      return { ok: false, code: 'OOS_MULTI_ASSET_FAILED', message: `H3_MAKER OOS #2 failed: ${h3.stderr || h3.stdout}` };
+    }
+    try {
+      const parsed = JSON.parse(String(h3.stdout || '').trim());
+      if (!parsed?.ok || Number(parsed?.violations ?? 1) > 0) {
+        return {
+          ok: false,
+          code: 'OOS_MULTI_ASSET_FAILED',
+          message: `H3_MAKER OOS #2 rejected candidate: ${parsed?.error || `violations=${parsed?.violations}`}`,
+        };
+      }
+    } catch {
+      return { ok: false, code: 'OOS_MULTI_ASSET_PARSE_FAILED', message: 'H3_MAKER OOS #2 emitted non-JSON output.' };
+    }
+  }
   return { ok: true, alphaFitnessBefore: baselineFitness, alphaFitnessAfter: candidate.alphaFitness };
 }
 
