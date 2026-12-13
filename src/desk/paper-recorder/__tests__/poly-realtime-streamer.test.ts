@@ -1469,9 +1469,10 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
       now: t0,
       batchBooksFetcher: retailNoBooks,
     });
-    // Strong-edge NO retail longshot clears the 8% hurdle and is allowed (no false positive).
-    expect(retailNoResult.entered).toBe(true);
-    expect(retailNoResult.entered === true && retailNoResult.side).toBe('NO');
+    // P0-A: RETAIL_LONGSHOT_NO @ 0.20 is blocked for Taker (< 0.25 floor) -> PASSIVE_MAKER_ONLY.
+    expect(retailNoResult.entered).toBe(false);
+    expect(retailNoResult.entered === false && retailNoResult.reason).toContain('RETAIL_LONGSHOT_NO');
+    expect(retailNoResult.entered === false && retailNoResult.reason).toContain('PASSIVE_MAKER_ONLY');
 
     // Direct guard unit assertions — the same math the entry gate uses, on the NO side.
     // EXTREME (NO < 0.15) Taker without oracle -> BLOCK_TAKER_LONGSHOT. Raw edge must stay
