@@ -17,6 +17,24 @@ import type { FairValueRow } from './sqlite-paper-store';
 import type { BrainTask, TrackedMarket } from './poly-realtime-streamer-types';
 import { StreamerWs } from './poly-realtime-streamer-engine-ws';
 
+/**
+ * Fail-closed numeric sanitizers (EVERGREEN-INVARIANT-POLY-REALTIME-STREAMER-ENGIN).
+ * The live CLOB report (`report.yes/no.bestBid|bestAsk`) and the tracked-market
+ * `lastMid` are externally sourced and can carry NaN/Infinity when a book price
+ * is malformed. `round4` and `??` do NOT guard against NaN, so an unsanitized
+ * value leaks into the persisted `fairValues.calibrated_mid` (REAL NOT NULL) and
+ * — worse — into the thesis-broken re-audit comparison, where `pWin < NaN` is
+ * always false and the early-exit silently never fires (fail-OPEN on a bleeding
+ * position). These helpers mirror the `finiteOr`/`seqLabel` pattern locked in
+ * poly-quant-mentor-explainer.ts: every consumed number is finite-checked.
+ */
+const finiteOr = (v: unknown, fb: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? v : fb;
+
+/** Finite-or-null: used where "no usable value" must short-circuit a comparison. */
+const finiteOrNull = (v: unknown): number | null =>
+  typeof v === 'number' && Number.isFinite(v) ? v : null;
+
 export class StreamerBrain extends StreamerWs {
   protected async runQwenBrainLoop(): Promise<void> {
     while (!this.stopped) {
@@ -44,7 +62,9 @@ export class StreamerBrain extends StreamerWs {
 
   private async calibrateWithQwenBrain(tm: TrackedMarket, task: BrainTask): Promise<void> {
     const now = Date.now();
-    const midApprox = tm.lastMid ?? 0.5;
+    // I-C: lastMid is externally sourced; coerce NaN/Infinity to the 0.5 prior
+    // so the news-prompt yesPrice/noPrice never carry NaN into the LLM query.
+    const midApprox = finiteOr(tm.lastMid, 0.5);
     const [inspectRes, newsRes] = await Promise.allSettled([
       inspectMarketLive(tm.conditionId, { sizeUsd: 40 }),
       this.disableNews
@@ -110,9 +130,15 @@ export class StreamerBrain extends StreamerWs {
     if (!verdict) return;
 
     this.qwenCalibrationsCount++;
-    const midNow = report.yes.bestBid !== null && report.yes.bestAsk !== null
-      ? round4((report.yes.bestBid + report.yes.bestAsk) / 2)
-      : tm.lastMid ?? 0.5;
+    // I-A: bestBid/bestAsk can be NaN from a malformed CLOB book. round4 does not
+    // guard NaN, so finite-check both sides before averaging; fall back to a
+    // finite lastMid (then 0.5) so calibrated_mid is ALWAYS finite.
+    const yesBid = finiteOrNull(report.yes.bestBid);
+    const yesAsk = finiteOrNull(report.yes.bestAsk);
+    const midNow =
+      yesBid !== null && yesAsk !== null
+        ? round4((yesBid + yesAsk) / 2)
+        : finiteOr(tm.lastMid, 0.5);
 
     const fvRow: FairValueRow = {
       condition_id: tm.conditionId,
@@ -154,7 +180,11 @@ export class StreamerBrain extends StreamerWs {
           return;
         }
         const pWin = openTrade.side === 'YES' ? verdict.probability : 1 - verdict.probability;
-        const liveBid = openTrade.side === 'YES' ? report.yes.bestBid : report.no.bestBid;
+        // I-B: liveBid can be NaN from a malformed book. `pWin < NaN` is always
+        // false, which would silently skip the thesis-broken re-audit exit
+        // (fail-OPEN). finiteOrNull coerces NaN to null so the guard below
+        // short-circuits deterministically instead of leaking the comparison.
+        const liveBid = finiteOrNull(openTrade.side === 'YES' ? report.yes.bestBid : report.no.bestBid);
         if (liveBid !== null && pWin < liveBid - 0.02) {
           await this.executeVerifiedEarlyExit(openTrade, tm, 'thesis-broken-reaudit', now);
           return;
@@ -230,8 +260,8 @@ export class StreamerBrain extends StreamerWs {
           conditionId: tm.conditionId,
           question: tm.question,
           description: tm.description,
-          yesPrice: tm.lastMid ?? 0.5,
-          noPrice: 1 - (tm.lastMid ?? 0.5),
+          yesPrice: finiteOr(tm.lastMid, 0.5),
+          noPrice: 1 - finiteOr(tm.lastMid, 0.5),
           volume24hr: tm.volume24hr,
           liquidity: tm.liquidity,
           endDateIso: tm.endDateIso,
