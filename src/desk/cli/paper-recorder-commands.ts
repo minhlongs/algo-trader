@@ -145,7 +145,69 @@ function openStore(): SqlitePaperStore {
 // scout-packet runs this to surface daily-resolving weather edges (METAR floor +
 // ensemble CDF). It must NEVER fail the packet: offline Gamma/METAR/Open-Meteo
 // upstreams or slow responses resolve to null via a short timeout race.
-const WEATHER_ORACLE_SCAN_TIMEOUT_MS = 8_000;
+const WEATHER_ORACLE_SCAN_TIMEOUT_MS = 15_000;
+
+export interface ScoutSelectedCandidate {
+  conditionId: string;
+  question: string;
+  theme: string;
+  sourceTag: string;
+  sourceKind?: string;
+  recommendedSide?: 'YES' | 'NO';
+  estimatedEdge?: number;
+  velocityBpsPerDay?: number;
+  alphaSummary?: string;
+}
+
+/**
+ * Inject top Weather/METAR daily-resolving edges into `selectedMap` so they pass through
+ * `inspectMarketLive` -> `classifyMarketTerrain` -> `## Candidates` (`actionableCount`).
+ */
+export function appendWeatherCandidatesToSelectedMap(
+  selectedMap: Map<string, ScoutSelectedCandidate>,
+  weather: WeatherOracleScanReport | null,
+  opts: {
+    inspectTop: number;
+    maxWeather?: number;
+    openMarketIds: ReadonlySet<string>;
+    restingAmbushIds?: ReadonlySet<string>;
+    skipSet: ReadonlySet<string>;
+    weatherThemeCapped: boolean;
+    nowMs?: number;
+  },
+): number {
+  if (!weather?.signals?.length || opts.weatherThemeCapped) return 0;
+  const maxWeather = opts.maxWeather ?? 3;
+  const nowMs = opts.nowMs ?? Date.now();
+  const existingIds = new Set(Array.from(selectedMap.keys()).map((k) => k.trim().toLowerCase()));
+  let added = 0;
+  for (const sig of weather.signals) {
+    if (selectedMap.size >= opts.inspectTop || added >= maxWeather) break;
+    const condLower = sig.conditionId.trim().toLowerCase();
+    if (!condLower) continue;
+    if (selectedMap.has(sig.conditionId) || existingIds.has(condLower)) continue;
+    if (opts.openMarketIds.has(condLower) || opts.restingAmbushIds?.has(condLower)) continue;
+    if (opts.skipSet.has(condLower)) continue;
+    existingIds.add(condLower);
+    const estimatedEdge = Math.max(0, sig.edgeBps / 10_000);
+    const targetEndMs = Date.parse(`${sig.targetDateIso}T23:59:59Z`);
+    const days = Number.isFinite(targetEndMs) ? Math.max(0.25, (targetEndMs - nowMs) / 86_400_000) : 1;
+    const velocityBpsPerDay = Math.round(sig.edgeBps / days);
+    selectedMap.set(sig.conditionId, {
+      conditionId: sig.conditionId,
+      question: sig.question,
+      theme: 'weather',
+      sourceTag: `WEATHER_METAR/${sig.edgeKind} (${(estimatedEdge * 100).toFixed(1)}% edge, ${velocityBpsPerDay}bps/d)`,
+      sourceKind: 'WEATHER_METAR',
+      recommendedSide: sig.recommendedSide,
+      estimatedEdge,
+      velocityBpsPerDay,
+      alphaSummary: `METAR ${sig.city}/${sig.icao} ${sig.targetDateIso} ${sig.bucketLabel} pYes=${sig.modelProbYes.toFixed(2)} vs mkt=${sig.marketYesPrice.toFixed(2)} (${sig.modelCount} models)`,
+    });
+    added += 1;
+  }
+  return added;
+}
 
 export async function scanWeatherOracleBestEffort(
   timeoutMs: number = WEATHER_ORACLE_SCAN_TIMEOUT_MS,
@@ -170,24 +232,31 @@ export async function scanWeatherOracleBestEffort(
   }
 }
 
-async function probeLiveAmbushQuote(amb: {
-  condition_id: string;
-  token_id: string;
-  side: 'YES' | 'NO';
-  size_usd: number;
-  created_at: number;
-}): Promise<{
+export async function probeLiveAmbushQuote(
+  amb: {
+    condition_id: string;
+    token_id: string;
+    side: 'YES' | 'NO';
+    size_usd: number;
+    created_at: number;
+  },
+  deps?: {
+    inspectFn?: typeof inspectMarketLive;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<{
   bestAsk: number | null;
   lowestPrintSincePlacement: number | null;
-  currentFairProbYes?: number | null;
   toxicityScore?: number;
 }> {
   try {
-    const snap = await inspectMarketLive(amb.condition_id, { sizeUsd: amb.size_usd, includeTape: false });
+    const inspectFn = deps?.inspectFn ?? inspectMarketLive;
+    const fetchImpl = deps?.fetchImpl ?? fetch;
+    const snap = await inspectFn(amb.condition_id, { sizeUsd: amb.size_usd, includeTape: false });
     const sideSnap = amb.side === 'YES' ? snap.yes : snap.no;
     let lowestPrint: number | null = null;
     try {
-      const resp = await fetch(
+      const resp = await fetchImpl(
         `https://data-api.polymarket.com/v2/trades?condition=${encodeURIComponent(amb.condition_id)}&limit=25`,
         { headers: { 'User-Agent': 'algo-trader/4.0' }, signal: AbortSignal.timeout(3500) },
       );
@@ -216,13 +285,14 @@ async function probeLiveAmbushQuote(amb: {
     } catch {
       // Fall back to live orderbook bestAsk only
     }
-    const currentFairProbYes = snap.yes.microPrice ?? snap.yes.vwapPrice ?? snap.yes.bestBid ?? null;
+    // P0-1: Never pass Polymarket internal microPrice/vwapPrice as `currentFairProbYes`
+    // into `shouldCancelAdverseAmbush` — doing so compares model est_prob against the
+    // venue's own mid and self-cancels every healthy Maker Ambush on the first sweep.
     const sideObi = sideSnap.obi4c ?? 0;
     const toxicityScore = sideObi <= -0.45 ? Math.min(1, Math.abs(sideObi)) : 0;
     return {
       bestAsk: sideSnap.bestAsk,
       lowestPrintSincePlacement: lowestPrint,
-      currentFairProbYes,
       toxicityScore,
     };
   } catch {
@@ -1845,17 +1915,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
         const satSet = new Set(radar.scorecard.saturatedThemes.map((t) => t.toLowerCase()));
         const prunedArms = strategies.filter((s) => s.status === 'pruned');
 
-        const selectedMap = new Map<string, {
-          conditionId: string;
-          question: string;
-          theme: string;
-          sourceTag: string;
-          sourceKind?: string;
-          recommendedSide?: 'YES' | 'NO';
-          estimatedEdge?: number;
-          velocityBpsPerDay?: number;
-          alphaSummary?: string;
-        }>();
+        const selectedMap = new Map<string, ScoutSelectedCandidate>();
 
         for (const sig of alpha.signals) {
           if (selectedMap.size >= inspectTop) break;
@@ -1877,6 +1937,18 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             alphaSummary: sig.alphaSummary,
           });
         }
+
+        // Inject daily-resolving Weather/METAR oracle edges into ## Candidates before generic radar
+        const openMarketIds = new Set(openTrades.map((t) => t.market_id.trim().toLowerCase()));
+        const restingAmbushIds = new Set(restingAmbushes.map((a) => a.condition_id.trim().toLowerCase()));
+        appendWeatherCandidatesToSelectedMap(selectedMap, weather, {
+          inspectTop,
+          maxWeather: 3,
+          openMarketIds,
+          restingAmbushIds,
+          skipSet,
+          weatherThemeCapped: satSet.has('weather') && posture.mode !== 'AN_BINH',
+        });
 
         for (const c of radar.candidates) {
           if (selectedMap.size >= inspectTop) break;
@@ -2140,7 +2212,7 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             const fallbackEdge = posture.mode === 'AN_BINH' ? 0 : Math.max(posture.minNetEdge, 0.06);
             const estPWin = Math.min(0.97, effCost + (item.estimatedEdge ?? fallbackEdge));
             const shadowEdgeBps = Math.round((estPWin - effCost) * 10_000);
-            if (shadowEdgeBps >= 200) {
+            if (shadowEdgeBps >= 200 && item.sourceKind !== 'WEATHER_METAR') {
               shadowCandidates.push({
                 conditionId: inspect.conditionId,
                 side: prefSide,
@@ -2177,7 +2249,12 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             });
             // P0 guard: ONLY feed calibrationCandidates when a real quantitative model edge exists
             // (never feed synthetic fallbackEdge +6% into calibration-hold or WS Sniper auto-seeding).
-            if (item.estimatedEdge !== undefined && Number.isFinite(item.estimatedEdge) && item.estimatedEdge > 0) {
+            if (
+              item.sourceKind !== 'WEATHER_METAR' &&
+              item.estimatedEdge !== undefined &&
+              Number.isFinite(item.estimatedEdge) &&
+              item.estimatedEdge > 0
+            ) {
               const realEstPWin = Math.min(0.97, effCost + item.estimatedEdge);
               calibrationCandidates.push({
                 conditionId: inspect.conditionId,
