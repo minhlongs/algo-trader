@@ -1433,10 +1433,9 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     expect(extremeNoResult.entered === false && extremeNoResult.reason).toContain('EXTREME_LONGSHOT_NO');
     expect(extremeNoResult.entered === false && extremeNoResult.reason).toContain('BLOCK_TAKER_LONGSHOT');
 
-    // RETAIL_LONGSHOT_NO: NO @ 0.20 (< 0.25) — Taker requires >=8% adjusted edge.
-    // pYes=0.68 -> NO win prob 0.32 vs NO effPrice~0.20 -> raw edge 12%, haircut 3% ->
-    // adjusted edge 9% >= 8% hurdle, so this one is ALLOWED (positive path, L2 false-positive
-    // guard). A thin-edge NO retail longshot is covered by the unit assertions below.
+    // P0-A: RETAIL_LONGSHOT_NO @ 0.20 (< 0.25 floor) — Taker is blocked and downgraded
+    // to PASSIVE_MAKER_ONLY even when edge passes the 8% hurdle (e.g. pYes=0.68 -> adjusted
+    // edge 9%); low-probability NO taker entries below 0.25 lose ~50% EV to skew & spread.
     const retailNoPositive = {
       conditionId: '0xretail-no-pos',
       question: 'Will ETH fail to reach $10k?',
@@ -2512,58 +2511,133 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     expect(fairNo - exitPrice).toBeCloseTo(0.3048, 3);
   });
 
-  // PM-LIVE-MUOCI: calibration-hold positions must be fully exempt from adverse CLV
-  // re-audit paths (not just take-profit). The trade paper-1797123227882-muoci
-  // (side=NO, entry=0.46, exit=0.4186, reason=stop-loss, pnl=$-1.35, clv=-350bps)
-  // was exited via thesis-broken-reaudit after the early-warning P1 re-audit fired
-  // at -350bps CLV. Calibration-hold is designed to "hold to binary settle" per the
-  // calibration selector, so triggering a brain re-audit that can fire thesis-broken
-  // defeats the hold-to-settle strategy. Fix: exempt calibration-hold from both the
-  // -1000bps hard stop-reaudit and the -500bps early-warning re-audit in the tick
-  // module, and from the thesis-broken-reaudit exit in the brain module.
-  it('PM-LIVE-MUOCI: calibration-hold exempt from adverse CLV re-audit (hold-to-settle invariant)', () => {
-    // Test the actual guard logic as implemented in the production code.
-    // The tick module now uses: `if (!isCalibrationHold) { enqueueBrainTask(...) }`
-    // inside the CLV threshold branches, so the watch event fires but the brain
-    // task does not.
+  // PM-LIVE-MUOCI: calibration-hold positions must stay exempt from adverse CLV brain
+  // re-audits (-500bps early-warning & -1000bps hard stop) and auto take-profit in the
+  // real PolyRealtimeStreamer tick path, while keeping ADVERSE_OPEN_POSITION telemetry.
+  it('PM-LIVE-MUOCI: PolyRealtimeStreamer exempts calibration-hold from adverse CLV re-audit and auto-TP', async () => {
+    const t0 = Date.UTC(2026, 11, 11, 9, 0, 0);
+    store.record({
+      id: 'muoci-calib',
+      marketId: '0xmuoci-cal',
+      side: 'NO',
+      sizeUsd: 10,
+      entryPrice: 0.46,
+      strategy: 'calibration-hold',
+      source: 'qwen',
+      confidence: 0.72,
+      theme: 'politics',
+      mode: 'active',
+      createdAt: t0,
+    });
+    store.record({
+      id: 'muoci-ctrl',
+      marketId: '0xmuoci-ctrl',
+      side: 'NO',
+      sizeUsd: 20,
+      entryPrice: 0.46,
+      strategy: 'barrier-vol-quant',
+      source: 'qwen',
+      confidence: 0.72,
+      theme: 'crypto',
+      mode: 'active',
+      createdAt: t0,
+    });
 
-    const EARLY_WARNING_CLV_BPS = -500;
+    const streamer = new PolyRealtimeStreamer(store, {
+      minEdge: 0.05,
+      minConfidence: 0.62,
+      batchBooksFetcher: async () => new Map(),
+    });
+    streamer.registerTrackedMarket(
+      {
+        conditionId: '0xmuoci-cal',
+        question: 'Will candidate A hold senate seat?',
+        description: 'Resolves per official result.',
+        yesPrice: 0.54,
+        noPrice: 0.46,
+        volume24hr: 50_000,
+        liquidity: 15_000,
+        endDateIso: new Date(t0 + 48 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-muoci-cal-y',
+        noTokenId: 'tok-muoci-cal-n',
+      },
+      t0,
+    );
+    streamer.registerTrackedMarket(
+      {
+        conditionId: '0xmuoci-ctrl',
+        question: 'Will BTC dip below $75k?',
+        description: 'Resolves per Binance.',
+        yesPrice: 0.54,
+        noPrice: 0.46,
+        volume24hr: 50_000,
+        liquidity: 15_000,
+        endDateIso: new Date(t0 + 48 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-muoci-ctrl-y',
+        noTokenId: 'tok-muoci-ctrl-n',
+      },
+      t0,
+    );
 
-    // Invariant 1: calibration-hold at -350bps (muoci trade) — no brain enqueue
-    const isCalibHold = (strategy: string) => String(strategy || '').trim().toLowerCase() === 'calibration-hold';
-    const calibTrade = { strategy: 'calibration-hold', clv_bps: -350 };
-    const shouldEnqueueCalibEarly = !isCalibHold(calibTrade.strategy) && calibTrade.clv_bps <= EARLY_WARNING_CLV_BPS;
-    expect(isCalibHold(calibTrade.strategy)).toBe(true);
-    expect(shouldEnqueueCalibEarly).toBe(false);
+    const watchEvents: Array<{ trigger: string; reason: string }> = [];
+    (streamer as unknown as { onWatchEvent?: (ev: { trigger: string; reason: string }) => void }).onWatchEvent = (ev) => {
+      watchEvents.push({ trigger: ev.trigger, reason: ev.reason });
+    };
 
-    // Invariant 2: calibration-hold at -1200bps (deep adverse) — still no brain enqueue
-    const deepCalibTrade = { strategy: 'calibration-hold', clv_bps: -1200 };
-    const shouldEnqueueCalibHard = !isCalibHold(deepCalibTrade.strategy) && deepCalibTrade.clv_bps <= -1000;
-    expect(shouldEnqueueCalibHard).toBe(false);
+    const brainQueue = (streamer as unknown as { brainQueue: Array<{ priority: number; reason: string; tradeId?: string }> }).brainQueue;
 
-    // Invariant 3: non-calibration-hold at -600bps — triggers early-warning enqueue
-    const normalTrade = { strategy: 'barrier-vol-quant', clv_bps: -600 };
-    const shouldEnqueueNormalEarly = !isCalibHold(normalTrade.strategy) && normalTrade.clv_bps <= EARLY_WARNING_CLV_BPS;
-    expect(isCalibHold(normalTrade.strategy)).toBe(false);
-    expect(shouldEnqueueNormalEarly).toBe(true);
+    // 1. Early-warning -600 bps tick (mid 0.40 vs entry 0.46): control enqueues P1, calibration-hold does not.
+    streamer.handlePolymarketMessage(
+      JSON.stringify({
+        market: '0xmuoci-cal',
+        price_changes: [{ asset_id: 'tok-muoci-cal-n', best_bid: '0.39', best_ask: '0.41', price: '0.40' }],
+      }),
+      t0 + 1000,
+    );
+    streamer.handlePolymarketMessage(
+      JSON.stringify({
+        market: '0xmuoci-ctrl',
+        price_changes: [{ asset_id: 'tok-muoci-ctrl-n', best_bid: '0.39', best_ask: '0.41', price: '0.40' }],
+      }),
+      t0 + 1000,
+    );
+    await streamer.flushPendingOps();
 
-    // Invariant 4: non-calibration-hold at -1100bps — triggers hard stop enqueue
-    const deepNormalTrade = { strategy: 'barrier-vol-quant', clv_bps: -1100 };
-    const shouldEnqueueNormalHard = !isCalibHold(deepNormalTrade.strategy) && deepNormalTrade.clv_bps <= -1000;
-    expect(shouldEnqueueNormalHard).toBe(true);
+    expect(brainQueue.filter((t) => t.tradeId === 'muoci-calib')).toHaveLength(0);
+    expect(
+      brainQueue.some((t) => t.tradeId === 'muoci-ctrl' && t.priority === 1 && t.reason.includes('early-warning-reaudit')),
+    ).toBe(true);
 
-    // Invariant 5: non-calibration-hold at -350bps — no trigger (above threshold)
-    const shallowNormalTrade = { strategy: 'barrier-vol-quant', clv_bps: -350 };
-    const shouldEnqueueShallowNormal = !isCalibHold(shallowNormalTrade.strategy) && shallowNormalTrade.clv_bps <= EARLY_WARNING_CLV_BPS;
-    expect(shouldEnqueueShallowNormal).toBe(false);
+    // 2. Hard-stop -1200 bps tick (mid 0.34): control upgrades to P0, calibration-hold still stays exempt.
+    streamer.handlePolymarketMessage(
+      JSON.stringify({
+        market: '0xmuoci-cal',
+        price_changes: [{ asset_id: 'tok-muoci-cal-n', best_bid: '0.33', best_ask: '0.35', price: '0.34' }],
+      }),
+      t0 + 2000,
+    );
+    streamer.handlePolymarketMessage(
+      JSON.stringify({
+        market: '0xmuoci-ctrl',
+        price_changes: [{ asset_id: 'tok-muoci-ctrl-n', best_bid: '0.33', best_ask: '0.35', price: '0.34' }],
+      }),
+      t0 + 2000,
+    );
+    // 3. Near-settlement NO tick >= 0.96 should not trigger auto-tp-95c on calibration-hold either.
+    streamer.handlePolymarketMessage(
+      JSON.stringify({
+        market: '0xmuoci-cal',
+        price_changes: [{ asset_id: 'tok-muoci-cal-n', best_bid: '0.96', best_ask: '0.98', price: '0.97' }],
+      }),
+      t0 + 3000,
+    );
+    await streamer.flushPendingOps();
 
-    // Invariant 6: brain module explicit return for calibration-hold prevents
-    // fall-through to entry evaluation (defensive guard added in brain module).
-    // This is a structural invariant, not a logic test — the brain module now has
-    // `if (isCalHold) { return; }` before the thesis-broken check.
-    const brainIsCalHold = isCalibHold('calibration-hold');
-    expect(brainIsCalHold).toBe(true);
-    // The explicit return ensures no second position opens on the same market
-    // even if a calibration-hold re-audit task somehow existed in the queue.
+    expect(watchEvents.some((ev) => ev.trigger === 'ADVERSE_OPEN_POSITION' && ev.reason.includes('muoci-calib'))).toBe(true);
+    expect(brainQueue.filter((t) => t.tradeId === 'muoci-calib')).toHaveLength(0);
+    expect(
+      brainQueue.some((t) => t.tradeId === 'muoci-ctrl' && t.priority === 0 && t.reason.includes('stop-reaudit')),
+    ).toBe(true);
+    expect(store.list({ status: 'open' }).map((t) => t.id)).toContain('muoci-calib');
   });
 });

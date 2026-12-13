@@ -13,13 +13,24 @@ set -euo pipefail
 
 resolve_llama_cmd() {
   local cand
+  if [[ -n "${LLAMA_BIN:-}" ]]; then
+    if [[ ! -x "${LLAMA_BIN}" ]]; then
+      echo "[colab-max-speed] ERROR: LLAMA_BIN='${LLAMA_BIN}' is not executable." >&2
+      exit 1
+    fi
+    if [[ "$(basename "${LLAMA_BIN}")" == "llama" ]]; then
+      LLAMA_CMD=("${LLAMA_BIN}" serve)
+    else
+      LLAMA_CMD=("${LLAMA_BIN}")
+    fi
+    return 0
+  fi
   for cand in \
-    "${LLAMA_BIN:-}" \
     "$(command -v llama-server 2>/dev/null || true)" \
     "$HOME/.local/bin/llama-server" \
     "/root/.local/bin/llama-server" \
     "/usr/local/bin/llama-server"; do
-    if [[ -n "${cand}" && -x "${cand}" && "$(basename "${cand}")" != "llama" ]]; then
+    if [[ -n "${cand}" && -x "${cand}" ]]; then
       LLAMA_CMD=("${cand}")
       return 0
     fi
@@ -102,7 +113,8 @@ else
 fi
 
 RAW_RBUDGET="${QWEN4_REASONING_BUDGET:-${REASONING_BUDGET:-${DEFAULT_RBUDGET}}}"
-RAW_RBUDGET="$(printf '%s' "${RAW_RBUDGET}" | tr -d '[:space:]')"
+RAW_RBUDGET="${RAW_RBUDGET#"${RAW_RBUDGET%%[![:space:]]*}"}"
+RAW_RBUDGET="${RAW_RBUDGET%"${RAW_RBUDGET##*[![:space:]]}"}"
 if [[ -z "${RAW_RBUDGET}" ]]; then
   RAW_RBUDGET="${DEFAULT_RBUDGET}"
 fi
@@ -112,7 +124,22 @@ if ! [[ "${RAW_RBUDGET}" =~ ^(-1|[0-9]+)$ ]]; then
 fi
 REASONING_BUDGET="${RAW_RBUDGET}"
 
-HELP_OUT="$("${LLAMA_CMD[@]}" --help 2>&1 || true)"
+if ! [[ "${CACHE_RAM}" =~ ^[0-9]+$ ]]; then
+  echo "[colab-max-speed] ERROR: invalid CACHE_RAM='${CACHE_RAM}' (expected integer >= 0)" >&2
+  exit 2
+fi
+
+HELP_OUT=""
+HELP_RC=0
+if command -v timeout >/dev/null 2>&1; then
+  HELP_OUT="$(timeout 15 "${LLAMA_CMD[@]}" --help 2>&1)" || HELP_RC=$?
+else
+  HELP_OUT="$("${LLAMA_CMD[@]}" --help 2>&1)" || HELP_RC=$?
+fi
+if (( HELP_RC != 0 )); then
+  echo "[colab-max-speed] ERROR: '${LLAMA_CMD[*]} --help' failed (rc=${HELP_RC})" >&2
+  exit 1
+fi
 has_flag() {
   grep -Eq "(^|[[:space:]])$1([[:space:],=]|$)" <<< "${HELP_OUT}"
 }
@@ -148,9 +175,9 @@ has_flag "--load-mode" && ARGS+=(--load-mode mmap)
 has_flag "--lazy-mode" && ARGS+=(--lazy-mode off)
 has_flag "--fit" && ARGS+=(--fit off)
 has_flag "--kv-unified-per-slot" && ARGS+=(--kv-unified-per-slot "${PER_SLOT_CTX}")
+has_flag "--cache-ram" && ARGS+=(--cache-ram "${CACHE_RAM}")
 if (( CACHE_RAM > 0 )); then
   has_flag "--cache-idle-slots" && ARGS+=(--cache-idle-slots)
-  has_flag "--cache-ram" && ARGS+=(--cache-ram "${CACHE_RAM}")
 fi
 if has_flag "--spec-type"; then
   ARGS+=(--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.50)
@@ -171,10 +198,32 @@ fi
 KEY_FILE=""
 LLAMA_LOG=""
 LLAMA_PID=""
+LLAMA_PGID=""
 cleanup() {
-  if [[ -n "${LLAMA_PID}" ]]; then
-    kill "${LLAMA_PID}" 2>/dev/null || true
-    wait "${LLAMA_PID}" 2>/dev/null || true
+  trap - EXIT INT TERM
+  local pid="${LLAMA_PID:-}"
+  local pgid="${LLAMA_PGID:-}"
+  LLAMA_PID=""
+  LLAMA_PGID=""
+  if [[ -n "${pid}" ]]; then
+    if [[ -n "${pgid}" ]]; then
+      kill -TERM -- "-${pgid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
+    else
+      kill -TERM "${pid}" 2>/dev/null || true
+    fi
+    local waited=0
+    while kill -0 "${pid}" 2>/dev/null && (( waited < 25 )); do
+      sleep 0.2
+      waited=$((waited + 1))
+    done
+    if kill -0 "${pid}" 2>/dev/null; then
+      if [[ -n "${pgid}" ]]; then
+        kill -KILL -- "-${pgid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
+      else
+        kill -KILL "${pid}" 2>/dev/null || true
+      fi
+    fi
+    wait "${pid}" 2>/dev/null || true
   fi
   [[ -n "${KEY_FILE}" ]] && rm -f "${KEY_FILE}" 2>/dev/null || true
   [[ -n "${LLAMA_LOG}" ]] && rm -f "${LLAMA_LOG}" 2>/dev/null || true
@@ -195,8 +244,14 @@ fi
 if [[ "${ENABLE_TUNNEL}" == "1" ]] && command -v cloudflared >/dev/null 2>&1; then
   LLAMA_LOG="$(umask 077 && mktemp /tmp/colab-llama.XXXXXX.log)"
   echo "[colab-max-speed] Starting llama-server + cloudflared (http2)..."
-  "${LLAMA_CMD[@]}" "${ARGS[@]}" >"${LLAMA_LOG}" 2>&1 &
-  LLAMA_PID=$!
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "${LLAMA_CMD[@]}" "${ARGS[@]}" >"${LLAMA_LOG}" 2>&1 &
+    LLAMA_PID=$!
+    LLAMA_PGID="${LLAMA_PID}"
+  else
+    "${LLAMA_CMD[@]}" "${ARGS[@]}" >"${LLAMA_LOG}" 2>&1 &
+    LLAMA_PID=$!
+  fi
   READY=0
   for _ in $(seq 1 90); do
     if ! kill -0 "${LLAMA_PID}" 2>/dev/null; then
