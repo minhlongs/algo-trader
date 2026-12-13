@@ -177,7 +177,10 @@ describe('StreamerTick invariant hunt (tick.ts)', () => {
 
   beforeEach(() => {
     store = createMockStore();
-    tick = new TestableStreamerTick(store, { silentLogs: true });
+    tick = new TestableStreamerTick(store, {
+      silentLogs: true,
+      batchBooksFetcher: async () => new Map(), // Kill real network calls in exit path (HIGH-1)
+    });
   });
 
   // ─── I1: Null bid guard ───────────────────────────────────────────────────
@@ -338,7 +341,7 @@ describe('StreamerTick invariant hunt (tick.ts)', () => {
   // ─── I6: Calibration-hold exemption ───────────────────────────────────────
 
   describe('I6 calibration-hold exemption', () => {
-    it('calibration-hold does NOT trigger auto-TP exit even at liqPrice >= 0.95', () => {
+    it('calibration-hold does NOT trigger auto-TP exit even at liqPrice >= 0.95', async () => {
       const trade = makeTrade({
         side: 'YES',
         strategy: 'calibration-hold',
@@ -346,13 +349,16 @@ describe('StreamerTick invariant hunt (tick.ts)', () => {
         size_usd: 10,
       });
       tick.getOpenTrades().set(trade.id, trade);
-      // bid 0.98 -> liqPrice ≈ 0.98 * (1 - 0.0168) ≈ 0.9635 >= 0.95 (auto-TP threshold)
+      // bid 0.98 -> liqPrice ≈ 0.98 * (1 - 0.0174) ≈ 0.9629 >= 0.95 (auto-TP threshold)
       const tm = makeMarket({ yesBestBid: 0.98, yesBestAsk: 0.99 });
 
       tick.exposeOnMarketTick(tm, 700000);
+      await tick.flushPendingOps();
 
       // Should NOT enqueue early exit for calibration-hold (strategy exemption)
       expect(trade.mtm_price).toBeGreaterThanOrEqual(0.95);
+      expect(store.closeEarly).not.toHaveBeenCalled();
+      expect(tick.getOpenTrades().has(trade.id)).toBe(true); // Trade still open
     });
 
     it('calibration-hold does NOT trigger hard-stop re-audit at clvBps <= -1000', () => {
