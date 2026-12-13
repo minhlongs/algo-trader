@@ -73,7 +73,9 @@ function buildArmStats(reviews: ReviewRawRow[], trades: TradeRawRow[], usedTrade
 
   for (const r of reviews) {
     s.reviews += 1;
-    latencySum += Number(r.latency_ms || 0);
+    // Sanitize non-finite latency_ms (text-typed rows can leak NaN via Number('abc'))
+    const latency = Number(r.latency_ms || 0);
+    if (Number.isFinite(latency)) latencySum += latency;
     const v = String(r.verdict || '').toUpperCase();
     if (v === 'PROCEED') s.proceed += 1;
     else if (v === 'CAUTION') s.caution += 1;
@@ -96,9 +98,11 @@ function buildArmStats(reviews: ReviewRawRow[], trades: TradeRawRow[], usedTrade
     }
     if (matched.status === 'closed') {
       s.closedTrades += 1;
+      // Sanitize non-finite pnl (text-typed rows can leak NaN via Number('abc'))
       const pnl = Number(matched.pnl || 0);
-      s.realizedPnl = Math.round((s.realizedPnl + pnl) * 100) / 100;
-      if (pnl > 0) s.wins += 1;
+      const safePnl = Number.isFinite(pnl) ? pnl : 0;
+      s.realizedPnl = Math.round((s.realizedPnl + safePnl) * 100) / 100;
+      if (safePnl > 0) s.wins += 1;
       if (
         matched.est_prob !== null &&
         Number.isFinite(Number(matched.est_prob)) &&
