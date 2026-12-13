@@ -147,6 +147,21 @@ describe('sanitizeFundingSnapshot (H3-MAKER-SHADOW-01)', () => {
     expect(emptyRes.rejectedCount).toBe(0);
   });
 
+  it('dedupes case/whitespace-variant duplicates of the same venue into one row (root-cause lock)', () => {
+    const res = sanitizeFundingSnapshot(
+      [
+        quote({ venueId: 'HYPERLIQUID', fundingRate: 0.0001, observedAtMs: NOW - 300_000 }),
+        quote({ venueId: ' hyperliquid ', fundingRate: 0.0009, observedAtMs: NOW - 60_000 }),
+      ],
+      { nowMs: NOW },
+    );
+    expect(res.quotes).toHaveLength(1);
+    expect(res.quotes[0]!.venueId).toBe('hyperliquid');
+    expect(res.quotes[0]!.fundingRate).toBe(0.0009); // freshest wins across case variants
+    expect(res.dedupedCount).toBe(1);
+    expect(res.rejectedCount).toBe(0);
+  });
+
   it('is deterministic: identical input produces identical output', () => {
     const input = [quote(), quote({ venueId: 'binance', fundingIntervalHours: 8 })];
     const a = sanitizeFundingSnapshot(input, { nowMs: NOW });
