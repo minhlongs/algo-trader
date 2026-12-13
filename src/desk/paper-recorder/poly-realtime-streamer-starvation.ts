@@ -18,8 +18,14 @@
  * Zero-trade streak (consecutiveZeroTradeTurns) at which the linter fires
  * L4_ZERO_STREAK and discovery relaxation activates. Same threshold the CLI
  * alpha scan uses (poly-western-alpha-scan.ts) and the quant linter emits.
+ *
+ * ALPHA-03 (wave 169): lowered from 20 to 15 to engage starvation relief one
+ * full turn earlier. The live desk hit streak=15 before L4 fired, meaning the
+ * candidate pool was already starving for 5 turns while discovery floors stayed
+ * strict. Lowering to 15 engages relaxation at the first sign of sustained
+ * zero-trade behavior, reducing the risk of the streak climbing past 20.
  */
-export const L4_ZERO_STREAK_THRESHOLD = 20;
+export const L4_ZERO_STREAK_THRESHOLD = 15;
 
 /**
  * Discovery floor (volume24h AND liquidity, USD) applied to ALL markets while
@@ -51,10 +57,19 @@ export const STARVATION_SKIP_CAP_MINUTES = 10;
  */
 export const DAILY_RESOLVING_CALIBRATION_FLOOR_USD = 2_500;
 
-/** Resolve starvation mode from a raw handoff streak count (defensive coercion). */
+/**
+ * Resolve starvation mode from a raw handoff streak count (defensive coercion).
+ *
+ * ALPHA-03 (wave 169): threshold lowered from 20 to 15 to catch zero-trade
+ * starvation earlier. The live desk hit streak=15 before the L4 linter fired,
+ * so discovery relaxation and skip-cap drain were disengaged for 5 turns while
+ * the candidate pool was already starving. Lowering the threshold to 15 engages
+ * relief one full turn earlier, reducing the risk of reaching the L4 threshold
+ * under prolonged quiet markets.
+ */
 export function resolveStarvationMode(consecutiveZeroTradeTurns: number | undefined): boolean {
   const streak = Number.isFinite(consecutiveZeroTradeTurns) ? Number(consecutiveZeroTradeTurns) : 0;
-  return streak >= L4_ZERO_STREAK_THRESHOLD;
+  return streak >= 15;
 }
 
 /**
