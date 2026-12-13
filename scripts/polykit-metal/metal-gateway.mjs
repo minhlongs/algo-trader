@@ -131,7 +131,28 @@ export function createMetalGatewayServer(opts = {}) {
   const authRequired = Boolean(apiKeyFile || explicitToken);
   const pauseAllPath = opts.pauseAllPath || '';
   const startLockPath = opts.startLockPath || '';
+  const stateDir = opts.stateDir || (pauseAllPath ? path.dirname(pauseAllPath) : '');
   const wakeCommand = opts.wakeCommand || null; // optional { bin, args, env }
+  let lastGwHudFlushMs = 0;
+
+  const flushGwHudThrottled = () => {
+    if (!stateDir) return;
+    const now = Date.now();
+    if (now - lastGwHudFlushMs < 10_000) return;
+    lastGwHudFlushMs = now;
+    try {
+      const denom = gwMetrics.inputTokens + gwMetrics.cacheReadTokens;
+      const kvStr = denom > 0 ? `${((gwMetrics.cacheReadTokens / denom) * 100).toFixed(1)}%` : '--';
+      const errs = gwMetrics.status503 + gwMetrics.status504;
+      const line = `KV ${kvStr} | req ${gwMetrics.messagesTotal}${errs > 0 ? ` | err ${errs}` : ''}\n`;
+      const target = path.join(stateDir, 'gw-hud.txt');
+      const tmp = `${target}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, line, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmp, target);
+    } catch {
+      // Non-fatal HUD flush
+    }
+  };
 
   const agent = new http.Agent({
     keepAlive: true,
@@ -412,7 +433,10 @@ export function createMetalGatewayServer(opts = {}) {
               if (isMessagesRoute) tapUsageChunk(chunk);
             });
             upRes.pipe(clientRes);
-            upRes.on('end', () => finish({ retry: false, shouldWake: false }));
+            upRes.on('end', () => {
+              if (isMessagesRoute) flushGwHudThrottled();
+              finish({ retry: false, shouldWake: false });
+            });
             upRes.on('close', () => finish({ retry: false, shouldWake: false }));
             upRes.on('error', () => {
               clientRes.destroy();

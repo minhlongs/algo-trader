@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
 const { resolvePaths, formatCompactPoly } = require('./poly-metal-relay.cjs');
 const { computeDynamicPostureLimits, queryActiveBrierAndAmbushes } = require('./poly-risk-guard.cjs');
+const { writeHudSnapshot, emitTerminalTabTitle } = require('../hud/poly-hud-writer.cjs');
 
 const MAX_BRIEF_CHARS = 1200;
 
@@ -33,6 +34,7 @@ function buildSessionBriefText(opts = {}) {
 
   let dailyPnl = 0;
   let openMtm = 0;
+  let openCount = 0;
   let brierScore = null;
   let restingCount = 0;
   let topArmsText = 'none';
@@ -57,9 +59,10 @@ function buildSessionBriefText(opts = {}) {
 
         if (cols.has('mtm_pnl')) {
           const mtmRow = db
-            .prepare(`SELECT COALESCE(SUM(mtm_pnl), 0) AS mtm FROM paper_trades_v3 WHERE status = 'open'${activeSql}`)
+            .prepare(`SELECT COUNT(*) AS cnt, COALESCE(SUM(mtm_pnl), 0) AS mtm FROM paper_trades_v3 WHERE status = 'open'${activeSql}`)
             .get();
           openMtm = Number(mtmRow?.mtm ?? 0);
+          openCount = Number(mtmRow?.cnt ?? 0);
         }
 
         const extra = queryActiveBrierAndAmbushes(db, cols, activeSql, nowMs);
@@ -95,6 +98,20 @@ function buildSessionBriefText(opts = {}) {
   }
 
   const posture = computeDynamicPostureLimits(dailyPnl, openMtm, 50, 0.05, 50, brierScore);
+  const hudRes = writeHudSnapshot(paths.stateDir, {
+    posture: posture.mode,
+    dailyPnl,
+    openMtm,
+    openPositions: openCount,
+    maxPositions: 8,
+    ambushCount: restingCount,
+    brierScore,
+    seq: handoff?.sessionSeq ?? 0,
+    lastMode: handoff?.lastMode || 'watch',
+    nextMode: handoff?.recommendedNextMode || handoff?.lastMode || 'watch',
+    status: 'ACTIVE',
+  });
+  if (hudRes?.state) emitTerminalTabTitle(hudRes.state);
   const brierText = brierScore !== null && Number.isFinite(brierScore) ? brierScore.toFixed(3) : 'n/a';
   const compactHandoff = formatCompactPoly(handoff);
   const playbookLine =

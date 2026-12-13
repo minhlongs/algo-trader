@@ -20,6 +20,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { lintCycle, appendLintRecord } = require('./poly-quant-linter.cjs');
+const { writeHudSnapshot, emitTerminalTabTitle } = require('../hud/poly-hud-writer.cjs');
 
 function readCyclePacketQuiet(maxBytes = 65536, minMtimeMs = 0) {
   const pktPath = process.env.POLYKIT_CYCLE_PACKET;
@@ -531,6 +532,14 @@ function main() {
   }
 
   if (nextRelayCount >= MAX_RELAYS_PER_SESSION || transcriptBytes >= MAX_TRANSCRIPT_BYTES) {
+    writeHudSnapshot(paths.stateDir, {
+      seq: handoff?.sessionSeq ?? 0,
+      relayCount: nextRelayCount,
+      maxRelays: MAX_RELAYS_PER_SESSION,
+      lastMode: handoff?.lastMode || 'watch',
+      nextMode: handoff?.recommendedNextMode || 'watch',
+      status: 'ROTATING',
+    });
     writeJson(paths.trackerPath, {
       sessionId,
       sessionStartedAtMs,
@@ -545,14 +554,34 @@ function main() {
     return;
   }
 
+  let quietMs = 0;
   if (hwVerdict.level === 'NORMAL') {
     const hasActiveAlerts = /STOP_LOSS_WARNING|HARVEST_READY|THU_QUAN/i.test(packetText);
-    const quietMs = computeAdaptiveQuietCooldownMs({ handoff, hasActiveAlerts, dbTrades });
+    quietMs = computeAdaptiveQuietCooldownMs({ handoff, hasActiveAlerts, dbTrades });
     if (quietMs > 0) {
+      writeHudSnapshot(paths.stateDir, {
+        seq: handoff?.sessionSeq ?? 0,
+        relayCount: nextRelayCount,
+        maxRelays: MAX_RELAYS_PER_SESSION,
+        lastMode: handoff?.lastMode || 'watch',
+        nextMode: handoff?.recommendedNextMode || 'watch',
+        status: `Cool ${Math.round(quietMs / 1000)}s`,
+      });
       sleepSync(quietMs);
       hwNote = `\n[THERMAL-COOL-FAST: quiet cycle cooled ${(quietMs / 1000).toFixed(0)}s to keep M1 Max fan silent]`;
     }
   }
+
+  const nextCycleSeq = (handoff?.sessionSeq ?? 0) + 1;
+  const hudAfter = writeHudSnapshot(paths.stateDir, {
+    seq: nextCycleSeq,
+    relayCount: nextRelayCount,
+    maxRelays: MAX_RELAYS_PER_SESSION,
+    lastMode: handoff?.lastMode || 'watch',
+    nextMode: handoff?.recommendedNextMode || 'watch',
+    status: hwVerdict.level !== 'NORMAL' ? `HW-${hwVerdict.level}` : 'ACTIVE',
+  });
+  if (hudAfter?.state) emitTerminalTabTitle(hudAfter.state);
 
   writeJson(paths.trackerPath, {
     sessionId,
@@ -565,7 +594,6 @@ function main() {
     lintRetries: 0,
   });
 
-  const nextCycleSeq = (handoff?.sessionSeq ?? 0) + 1;
   process.stdout.write(
     `${JSON.stringify({
       decision: 'block',
