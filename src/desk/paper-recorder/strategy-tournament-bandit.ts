@@ -128,7 +128,33 @@ export function evaluateStrategyTournament(
     // Zombie-Resurrection Guard: repeat-offender pruned arms (gen >= 3) get a live-circuit breaker:
     // if the arm is already actively bleeding (combinedPnL <= -pruneMaxLossUsd OR avgCLV <= pruneMinClvBps)
     // it is pruned immediately, no waiting for pruneMinTrades fresh evaluated trades.
-    if (status === 'active' && repeatOffender && evaluatedActive.length > 0) {
+    // Cumulative realized-history auto-prune: catches bleeding arms even when resolved = 0
+    // or generation/updated_at was recently bumped (n >= 15, realizedPnL < -$25, avgClv < -100 bps).
+    // Uses allActiveRows (pre- and post-bump), skipped only if the arm freshly graduated with positive post-bump recovery.
+    const closedActiveAll = allActiveRows.filter((t) => t.status === 'closed');
+    const allRealizedPnl = closedActiveAll.reduce((acc, t) => acc + (t.pnl ?? 0), 0);
+    const allClosedClvs = closedActiveAll
+      .map((t) => t.clv_bps)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    const allAvgClvBps =
+      allClosedClvs.length > 0
+        ? Math.round(allClosedClvs.reduce((a, b) => a + b, 0) / allClosedClvs.length)
+        : null;
+    const hasFreshPostBumpRecovery = arm.generation >= 2 && (shadowGenPnl > 0 || (evaluatedActive.length >= 3 && combinedPnl > 0));
+    if (
+      status === 'active' &&
+      !hasFreshPostBumpRecovery &&
+      closedActiveAll.length >= 15 &&
+      allRealizedPnl < -25 &&
+      allAvgClvBps !== null &&
+      allAvgClvBps < -100
+    ) {
+      status = 'pruned';
+      kellyMultiplier = 0;
+      pruneReason = `cumulative realized bleed (n=${closedActiveAll.length}, pnl=$${allRealizedPnl.toFixed(2)}, avgCLV=${allAvgClvBps}bps)`;
+      transition = 'PRUNED_NOW';
+      updatedTimestamp = now;
+    } else if (status === 'active' && repeatOffender && evaluatedActive.length > 0) {
       const bleedReasons: string[] = [];
       if (combinedPnl <= -Math.abs(pruneMaxLossUsd)) {
         bleedReasons.push(`combinedPnL $${combinedPnl.toFixed(2)} <= -$${pruneMaxLossUsd} (repeat-offender circuit)`);

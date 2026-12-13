@@ -187,6 +187,7 @@ export interface WritePolyHandoffInput {
   skipMarketIds?: string[];
   skipReason?: string;
   skipTtlMin?: number;
+  strictHexSkipIds?: boolean;
   firstSafeStep: string;
 }
 

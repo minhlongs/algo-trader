@@ -916,19 +916,35 @@ describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
     }
     expect(store.list({ status: 'open' })).toHaveLength(0);
 
-    // pYes=0.52 -> raw netEdge ~17.6%, haircut ~8.8% >= 6% -> proceeds, hard-capped at $20
-    const cappedCandidate = { ...barrierCandidate, pYes: 0.52 };
+    // Post-72h Sprint: barrier-vol-quant on eth-crypto is routed strictly to shadow-only.
+    // Verify the $20 short-horizon active cap on a BTC barrier candidate, and shadow routing on ETH.
+    const btcCappedCandidate = {
+      ...barrierCandidate,
+      conditionId: '0xpm03-btc-20cap',
+      question: 'Will Bitcoin reach $95,000 by Friday?',
+      description: 'Resolves YES if BTC touches $95,000 before Friday.',
+      pYes: 0.52,
+    };
     const cappedOutcome = await attemptLiveOrderbookEntry(
       store,
-      cappedCandidate,
+      btcCappedCandidate,
       { now: t0, batchBooksFetcher: mockBooks, minConfidence: 0.6 },
     );
     expect(cappedOutcome.entered).toBe(true);
     if (cappedOutcome.entered) {
-      // Unguarded Kelly would size ~$52 (clamped $50); haircut target ~$26 clamps to
-      // exactly the $20 short-horizon cap, and the replayed entry price is ~0.2426.
       expect(cappedOutcome.sizeUsd).toBe(SHORT_HORIZON_BARRIER_MAX_USD);
       expect(cappedOutcome.effPrice).toBeCloseTo(0.3428, 2);
+    }
+
+    const ethShadowOutcome = await attemptLiveOrderbookEntry(
+      store,
+      { ...barrierCandidate, pYes: 0.52 },
+      { now: t0, batchBooksFetcher: mockBooks, minConfidence: 0.6 },
+    );
+    expect(ethShadowOutcome.entered).toBe(true);
+    if (ethShadowOutcome.entered) {
+      const ethRow = store.get(ethShadowOutcome.tradeId);
+      expect(ethRow?.mode).toBe('shadow');
     }
   });
 
@@ -2969,7 +2985,7 @@ describe('PM-LIVE-V5TIE Stale-CLV-on-Early-Exit Regression', () => {
       store,
       'paper-1797152710478-v5tie-cli',
       {
-        reason: 'stop-loss',
+        reason: 'thesis-broken',
         now: t0 + MIN_STOP_LOSS_HOLD_MS,
         clobMarketFetcher: async (cid: string) => ({
           condition_id: cid,

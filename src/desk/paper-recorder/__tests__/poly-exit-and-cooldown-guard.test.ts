@@ -59,9 +59,9 @@ describe('P0-B Hard Exit Guard, Post-SL Cooldown & Risk Guard Hook', () => {
 
   describe('closeTradeEarlyLive hard exit guards', () => {
     it('exports expected stop-loss guard constants', () => {
-      expect(MIN_STOP_LOSS_HOLD_MS).toBe(30 * 60_000);
-      expect(EXTREME_SL_CLV_BPS).toBe(-1200);
-      expect(EXTREME_SL_LOSS_RATIO).toBe(-0.25);
+      expect(MIN_STOP_LOSS_HOLD_MS).toBe(2 * 60 * 60_000);
+      expect(EXTREME_SL_CLV_BPS).toBe(-1500);
+      expect(EXTREME_SL_LOSS_RATIO).toBe(-0.35);
     });
 
     it.each([
@@ -101,7 +101,7 @@ describe('P0-B Hard Exit Guard, Post-SL Cooldown & Risk Guard Hook', () => {
       expect(store.get('sl-early')?.status).toBe('open');
     });
 
-    it('allows stop-loss at 5m ONLY when clv_bps <= -1200 AND mtm_pnl/size_usd <= -0.25', async () => {
+    it('allows stop-loss ONLY at >= 2h AND clv_bps <= -1500 AND lossRatio <= -0.35', async () => {
       store.record({
         id: 'sl-extreme',
         marketId: '0xsl2',
@@ -117,26 +117,37 @@ describe('P0-B Hard Exit Guard, Post-SL Cooldown & Risk Guard Hook', () => {
       });
 
       const clobMarketFetcher = async (cid: string) => makeClobMarket(cid);
-      // mid = 0.36 => clvBps = -1400 <= -1200; exitPrice <= 0.35 => lossRatio <= -0.30 <= -0.25
+      // mid = 0.31 => clvBps = -1900 <= -1500; exitPrice <= 0.30 => lossRatio <= -0.40 <= -0.35
       const clobBookFetcher = async () => ({
-        bids: [{ price: '0.35', size: '500' }],
-        asks: [{ price: '0.37', size: '500' }],
+        bids: [{ price: '0.30', size: '500' }],
+        asks: [{ price: '0.32', size: '500' }],
       });
 
+      // Blocked at 5m even on extreme adverse (must hold >= 2h or use thesis-broken)
+      await expect(
+        closeTradeEarlyLive(store, 'sl-extreme', {
+          reason: 'stop-loss',
+          now: t0 + 5 * 60_000,
+          clobMarketFetcher,
+          clobBookFetcher,
+        }),
+      ).rejects.toThrow(/Stop-loss blocked/i);
+
+      // Allowed at >= 2h when extreme adverse threshold is breached
       const res = await closeTradeEarlyLive(store, 'sl-extreme', {
         reason: 'stop-loss',
-        now: t0 + 5 * 60_000,
+        now: t0 + MIN_STOP_LOSS_HOLD_MS,
         clobMarketFetcher,
         clobBookFetcher,
       });
 
       expect(res.trade.status).toBe('closed');
-      expect(res.pnl / 40).toBeLessThanOrEqual(-0.25);
+      expect(res.pnl / 40).toBeLessThanOrEqual(-0.35);
     });
 
-    it('allows stop-loss at >= 30m even when clv = 0', async () => {
+    it('blocks non-extreme stop-loss even at >= 2h (binary anti-whipsaw)', async () => {
       store.record({
-        id: 'sl-30m',
+        id: 'sl-2h-noise',
         marketId: '0xsl3',
         side: 'YES',
         sizeUsd: 40,
@@ -151,18 +162,19 @@ describe('P0-B Hard Exit Guard, Post-SL Cooldown & Risk Guard Hook', () => {
 
       const clobMarketFetcher = async (cid: string) => makeClobMarket(cid);
       const clobBookFetcher = async () => ({
-        bids: [{ price: '0.49', size: '500' }],
-        asks: [{ price: '0.51', size: '500' }],
+        bids: [{ price: '0.45', size: '500' }],
+        asks: [{ price: '0.47', size: '500' }],
       });
 
-      const res = await closeTradeEarlyLive(store, 'sl-30m', {
-        reason: 'stop-loss',
-        now: t0 + MIN_STOP_LOSS_HOLD_MS,
-        clobMarketFetcher,
-        clobBookFetcher,
-      });
-
-      expect(res.trade.status).toBe('closed');
+      await expect(
+        closeTradeEarlyLive(store, 'sl-2h-noise', {
+          reason: 'stop-loss',
+          now: t0 + MIN_STOP_LOSS_HOLD_MS,
+          clobMarketFetcher,
+          clobBookFetcher,
+        }),
+      ).rejects.toThrow(/binary anti-whipsaw/i);
+      expect(store.get('sl-2h-noise')?.status).toBe('open');
     });
 
     it('hard-blocks close-early on calibration-hold regardless of hold time', async () => {

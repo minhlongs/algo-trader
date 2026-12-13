@@ -135,6 +135,21 @@ export function readPolySessionHandoff(
   }
 }
 
+export const CONDITION_ID_HEX_RE = /^0x[0-9a-f]{64}$/i;
+const CORRUPTED_LONG_HEX_RE = /^0x[0-9a-f]{16,}$/i;
+
+export function isValidConditionIdHex(cid: string): boolean {
+  return CONDITION_ID_HEX_RE.test(cid.trim());
+}
+
+function isAllowedSkipMarketKey(cid: string, strictHex: boolean): boolean {
+  const clean = cid.trim();
+  if (!clean) return false;
+  if (strictHex) return CONDITION_ID_HEX_RE.test(clean);
+  if (CORRUPTED_LONG_HEX_RE.test(clean) && !CONDITION_ID_HEX_RE.test(clean)) return false;
+  return true;
+}
+
 /**
  * Persist end-of-turn output as next turn's input with automatic watch -> deep-tournament
  * escalation after consecutive zero-trade watch cycles.
@@ -208,9 +223,13 @@ export function writePolySessionHandoff(
       }
     }
   }
+  const strictHex = Boolean(input.strictHexSkipIds);
+  for (const cid of Object.keys(mergedSkips)) {
+    if (!isAllowedSkipMarketKey(cid, strictHex)) delete mergedSkips[cid];
+  }
   for (const rawCid of input.skipMarketIds ?? []) {
     const cid = rawCid.trim();
-    if (!cid) continue;
+    if (!isAllowedSkipMarketKey(cid, strictHex)) continue;
     // PM-LIVE-LINTER (wave 93): stamp the entry's FIRST-write clock and never
     // slide it. A re-skip preserves the existing `writtenAtMs` (legacy entries
     // without one get a fresh clock), so the reader-side starvation cap stays
