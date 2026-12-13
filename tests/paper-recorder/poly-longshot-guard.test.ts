@@ -66,6 +66,9 @@ describe('Jon-Becker Favorite-Longshot & YES/NO Calibration Guard', () => {
     expect(oracleYesMaker.haircutBps).toBe(0);
     expect(oracleYesMaker.allowTaker).toBe(false);
 
+    // PM-LIVE-CALIBRATION contract update: NO favorites keep the 0bps PRICE haircut, but a
+    // TAKER claiming implied pWin >= 0.90 (0.85 + 0.06 = 0.91, extremity 0.82) without an
+    // oracle routes to PASSIVE_MAKER_ONLY — the pWin>=0.90 bucket won only 2/11 in the ledger.
     const favNo = evaluateLongshotCalibrationGuard({
       side: 'NO',
       entryPrice: 0.85,
@@ -73,9 +76,11 @@ describe('Jon-Becker Favorite-Longshot & YES/NO Calibration Guard', () => {
       executionStyle: 'TAKER',
     });
     expect(favNo.band).toBe('FAVORITE_NO_CALIBRATED');
-    expect(favNo.action).toBe('ALLOW');
+    expect(favNo.action).toBe('PASSIVE_MAKER_ONLY');
+    expect(favNo.allowTaker).toBe(false);
     expect(favNo.haircutBps).toBe(0);
     expect(formatLongshotCalibrationLine(favNo)).toContain('FAVORITE_NO_CALIBRATED');
+    expect(formatLongshotCalibrationLine(favNo)).toContain('calEdge=');
   });
 
   it('integrates safely with buildDevilEvidence even on degenerate entry prices and keeps prompt <= 700 chars', () => {

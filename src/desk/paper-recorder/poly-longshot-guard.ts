@@ -47,6 +47,13 @@ export interface LongshotGuardResult {
   readonly action: LongshotGuardAction;
   readonly haircutBps: number;
   readonly adjustedNetEdge: number;
+  /**
+   * PM-LIVE-CALIBRATION: advisory confidence-shrunk view of the claimed edge
+   * (`rawNetEdge * shrinkFactor` for positive edges; rawNetEdge unchanged otherwise).
+   * NEVER feeds routing decisions — `adjustedNetEdge` stays the invariant-locked
+   * (I3) arithmetic result consumed by the devil gate's MAKER_ONLY eligibility.
+   */
+  readonly calibratedNetEdge: number;
   readonly allowTaker: boolean;
   readonly reason: string;
 }
@@ -72,6 +79,34 @@ export const MAX_ENTRY_VS_MID_BPS = 350;
  * that TAKER always pays the spread, NOT tuned on the ledger.
  */
 export const TAKER_ENTRY_VS_MID_DISCOUNT = 0.5;
+
+/**
+ * PM-LIVE-CALIBRATION (model-overconfidence layer): extremity of the model's CLAIMED win
+ * probability, `|impliedWinProb - 0.5| * 2` clamped to [0, 1]. Jon-Becker calibration error
+ * concentrates in the probability TAILS, so the desk's own N=52 modern ledger was bucketed by
+ * claimed pWin: >=0.90 won 2/11 and 0.70-0.80 won 1/8 (meanCLV -387bps) while claimed edge
+ * magnitude had no predictive power (5-10%: 6/19, 10-20%: 3/22, >=20%: 2/11 wins). The
+ * price-band haircut above calibrates the PRICE; this layer calibrates the CLAIM.
+ */
+export const NEUTRAL_EXTREMITY = 0.4;
+
+/**
+ * PM-LIVE-CALIBRATION: extremity at/above which an un-oracle-backed TAKER entry claiming
+ * implied pWin >= 0.90 or <= 0.10 is routed PASSIVE_MAKER_ONLY (allowTaker=false). 0.8 is
+ * the decile-tail threshold — the outer 10% of the probability scale — chosen structurally
+ * (calibration error concentrates at the tails), NOT tuned on the ledger. The live entry gate
+ * consumes `allowTaker` as its only guard field, so this flip is the fix's live lever; the
+ * devil gate keeps MAKER_ONLY eligibility because `adjustedNetEdge` (invariant I3) is untouched.
+ */
+export const EXTREME_CONFIDENCE_EXTREMITY = 0.8;
+
+/**
+ * PM-LIVE-CALIBRATION: maximum confidence-shrink factor applied to a POSITIVE claimed edge
+ * at extremity 1.0. The advisory `calibratedNetEdge` ramps linearly from 1.0 at
+ * NEUTRAL_EXTREMITY to `1 - MAX_EDGE_SHRINK` at extremity 1.0 (e.g. pWin 0.90 -> x0.667,
+ * 0.95 -> x0.583, 1.0 -> x0.5). Advisory only — `adjustedNetEdge` stays invariant-locked.
+ */
+export const MAX_EDGE_SHRINK = 0.5;
 
 function round4(n: number): number {
   const r = Math.round(n * 10_000) / 10_000;
@@ -150,6 +185,30 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
     haircutBps = 0;
   }
 
+  // PM-LIVE-CALIBRATION (model-overconfidence layer): reconstruct the model's CLAIMED win
+  // probability for the chosen side. `impliedWinProb = entryPrice + rawNetEdge` is exact for
+  // every caller in the desk (entry gate, devil gate, devil evidence all pass
+  // `rawNetEdge = winProb - entryPx`), so no new input field is needed.
+  // CAVEAT (review MEDIUM-1): the live entry gate passes
+  // `entryPrice = vwap * (1 + takerFeeRate)`, so the reconstruction understates the raw claim
+  // by ~fee*vwap (<= ~60 probability-bps at favorite prices) — a claim just above the 0.90
+  // decile boundary can slip through as ALLOW. Fail-SAFE direction: the block is a tightening
+  // and fee drag only weakens it; an explicit `claimedWinProb` input is the follow-up if
+  // boundary precision ever matters. Extremity is clamped to [0, 1] so corrupt/huge edges
+  // (MAX_VALUE passes the finite-validation gate) can never put Infinity/NaN into a reason
+  // string or the shrink factor.
+  const impliedWinProb = input.entryPrice + input.rawNetEdge;
+  const extremity = Math.min(1, Math.max(0, Math.abs(impliedWinProb - 0.5) * 2));
+  const shrinkFactor = Math.max(
+    1 - MAX_EDGE_SHRINK,
+    1 - (MAX_EDGE_SHRINK * Math.max(0, extremity - NEUTRAL_EXTREMITY)) / (1 - NEUTRAL_EXTREMITY),
+  );
+  // Advisory only: shrink the CLAIMED positive edge by the overconfidence factor. Negative /
+  // zero edges pass through unshrunk (the edge gate below already SKIPs them; shrinking a
+  // negative edge toward zero would misrepresent it as "less bad" rather than uncalibrated).
+  const calibratedNetEdge =
+    input.rawNetEdge > 0 ? round4Safe(input.rawNetEdge * shrinkFactor) : input.rawNetEdge;
+
   const adjustedNetEdge = round4Safe(input.rawNetEdge - haircutBps / 10_000);
 
   if (adjustedNetEdge <= 0) {
@@ -158,6 +217,7 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
       action: 'SKIP_NEGATIVE_EDGE',
       haircutBps,
       adjustedNetEdge,
+      calibratedNetEdge,
       allowTaker: false,
       reason: `Net edge ${bpsOf(adjustedNetEdge)}bps <= 0 after ${haircutBps}bps favorite-longshot haircut (${band})`,
     };
@@ -176,6 +236,7 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
       action: 'BLOCK_TAKER_LONGSHOT',
       haircutBps,
       adjustedNetEdge,
+      calibratedNetEdge,
       allowTaker: false,
       reason: `Taker ${input.side}@${input.entryPrice.toFixed(3)} (<0.15) blocked; use passive Maker Ambush or skip`,
     };
@@ -187,8 +248,48 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
       action: 'PASSIVE_MAKER_ONLY',
       haircutBps,
       adjustedNetEdge,
+      calibratedNetEdge,
       allowTaker: false,
       reason: `Taker ${input.side}@${input.entryPrice.toFixed(3)} (<0.25) blocked (maker-only below 0.25); route to passive Maker`,
+    };
+  }
+
+  // PM-LIVE-CALIBRATION (model-overconfidence TAKER block): a TAKER entry claiming implied
+  // pWin >= 0.90 or <= 0.10 (extremity >= 0.8) without a primary-source oracle is routed
+  // PASSIVE_MAKER_ONLY. Ledger evidence (N=52 modern closed): the pWin >= 0.90 bucket won
+  // 2/11 — the outer decile of the probability scale, where Jon-Becker calibration error
+  // concentrates. The price-band haircut cannot see this: the entry PRICE was a calibrated
+  // favorite; the model's CLAIMED probability was the overconfident side.
+  //
+  // HONEST SCOPE (review HIGH-1): the toxic pattern `wksf6` (NO@0.789, claimed pWin=0.849,
+  // extremity 0.698) is NOT blocked by this layer — it sits inside the shrink ramp, where
+  // `calibratedNetEdge` (0.0451 vs raw 0.06) is the only discount it receives. The ledger's
+  // worst-CLV bucket (claimed pWin 0.70-0.80) likewise passes: extending the block below the
+  // 0.90 decile boundary would be tuning on the 52-trade ledger, which the anti-overfit
+  // discipline forbids. The decile tail is the structural anchor; the ramp is the advisory
+  // middle ground until a calibrated-probability input (not a threshold) lands.
+  //
+  // Routing order (locked by invariants I4/I5): the edge gate (SKIP_NEGATIVE_EDGE) and the
+  // sub-0.25 TAKER routing above fire FIRST, so this block only ever sees entries >= 0.25
+  // with positive adjusted edge. The `entryPrice >= 0.25` guard is therefore redundant for
+  // TAKER (all sub-0.25 Takers returned above) but kept as an explicit fail-closed contract.
+  // The low tail (implied <= 0.10) is unreachable here by construction (implied <= 0.10 with
+  // entry >= 0.25 forces rawNetEdge < 0 -> SKIP first); the condition stays symmetric so a
+  // future routing change cannot silently reopen the tail.
+  //
+  // Oracle exemption mirrors the haircut philosophy: a hard external oracle (METAR/Kalshi)
+  // is exactly the evidence that justifies extreme confidence, so it skips this block.
+  // MAKER entries are exempt: passive limit fills do not cross the spread at the claimed
+  // price, and the devil gate's MAKER_ONLY eligibility consumes the untouched adjustedNetEdge.
+  if (extremity >= EXTREME_CONFIDENCE_EXTREMITY && !hasOracle && executionStyle === 'TAKER' && input.entryPrice >= RETAIL_YES_THRESHOLD) {
+    return {
+      band,
+      action: 'PASSIVE_MAKER_ONLY',
+      haircutBps,
+      adjustedNetEdge,
+      calibratedNetEdge,
+      allowTaker: false,
+      reason: `Taker ${input.side}@${input.entryPrice.toFixed(3)} blocked: model claims extreme confidence (extremity=${Math.round(extremity * 100)}%, implied pWin tail) with no primary-source oracle; route to passive Maker or require oracle`,
     };
   }
 
@@ -227,6 +328,7 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
         action: 'SKIP_NEGATIVE_EDGE',
         haircutBps,
         adjustedNetEdge,
+        calibratedNetEdge,
         allowTaker: false,
         reason: `${input.side}@${input.entryPrice.toFixed(3)} booked ${entryVsMidBps}bps above prevailing mid ${input.referenceMid.toFixed(3)} (> ${effectiveCapBps}bps ${executionStyle}-adjusted cap for ${band}, haircut=${haircutBps}bps${executionStyle === 'TAKER' ? ', taker spread-crossing discount' : ''}; wide-spread sweep worse than close price)`,
       };
@@ -238,6 +340,7 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
     action: 'ALLOW',
     haircutBps,
     adjustedNetEdge,
+    calibratedNetEdge,
     allowTaker: takerPermitted,
     reason: hasOracle
       ? `Primary-source oracle exempts ${band} haircut (netEdge=+${bpsOf(adjustedNetEdge)}bps${!takerPermitted ? ', maker-only' : ''})`
@@ -246,5 +349,8 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
 }
 
 export function formatLongshotCalibrationLine(res: LongshotGuardResult): string {
-  return `Calibration: ${res.band} | action=${res.action} | haircut=${res.haircutBps}bps | adjEdge=${bpsOf(res.adjustedNetEdge)}bps (${res.reason})`;
+  // PM-LIVE-CALIBRATION: `calEdge` surfaces the advisory confidence-shrunk edge in the devil
+  // evidence line so the reviewer sees the overconfidence-discounted claim next to the raw
+  // adjusted edge. bpsOf clamps, so huge/corrupt edges still render finite strings (I7).
+  return `Calibration: ${res.band} | action=${res.action} | haircut=${res.haircutBps}bps | adjEdge=${bpsOf(res.adjustedNetEdge)}bps | calEdge=${bpsOf(res.calibratedNetEdge)}bps (${res.reason})`;
 }
