@@ -45,27 +45,38 @@ export function selectCalibrationHoldCandidate(input: {
   readonly maxHoursToExpiry?: number;
   readonly targetResolvedCount?: number;
 }): CalibrationHoldPick | null {
-  const target = input.targetResolvedCount ?? 10;
-  if (input.resolvedBrierCount >= target) return null;
-  if (input.posture.mode === 'AN_BINH' || input.posture.maxStakeUsd < 10) return null;
+  // Fail-closed gate hygiene: a non-finite target/count must NOT silently disable the
+  // calibration-target gate (`NaN >= x` is always false), so fall back to the default.
+  const target = Number.isFinite(input.targetResolvedCount) ? (input.targetResolvedCount as number) : 10;
+  const resolvedCount = Number.isFinite(input.resolvedBrierCount) ? input.resolvedBrierCount : 0;
+  if (resolvedCount >= target) return null;
+  // A non-finite/negative posture stake is a degraded posture, not a licence to size: halt.
+  if (input.posture.mode === 'AN_BINH' || !Number.isFinite(input.posture.maxStakeUsd) || input.posture.maxStakeUsd < 10) return null;
 
-  const maxHours = input.maxHoursToExpiry ?? 72;
+  // Non-finite maxHours would make every `hoursToExpiry > maxHours` comparison false and
+  // admit arbitrarily far-dated markets, defeating the short-dated Brier-velocity purpose.
+  const maxHours = Number.isFinite(input.maxHoursToExpiry) ? (input.maxHoursToExpiry as number) : 72;
   const bankrollUsd = resolveEffectiveBankrollUsd(input.bankrollUsd);
   const maxStake = Math.min(15, input.posture.maxStakeUsd);
-  const openIds = new Set(input.openPositions.map((p) => p.id.trim().toLowerCase()).filter(Boolean));
+  const openIds = new Set(
+    input.openPositions.map((p) => String(p?.id ?? '').trim().toLowerCase()).filter(Boolean),
+  );
 
   const eligible: CalibrationHoldPick[] = [];
   for (const c of input.candidates) {
-    const cidNorm = c.conditionId.trim().toLowerCase();
+    const cidNorm = String(c.conditionId ?? '').trim().toLowerCase();
     if (!cidNorm || openIds.has(cidNorm) || c.umaRiskLevel !== 'LOW') continue;
     if (c.hoursToExpiry === null || !Number.isFinite(c.hoursToExpiry) || c.hoursToExpiry <= 1 || c.hoursToExpiry > maxHours) {
       continue;
     }
     if (!Number.isFinite(c.entryPrice) || c.entryPrice < 0.15 || c.entryPrice > 0.85) continue;
     if (!Number.isFinite(c.estProbYes) || c.estProbYes <= 0.01 || c.estProbYes >= 0.99) continue;
-    if (!Number.isFinite(c.netEdge) || c.netEdge < input.posture.minNetEdge - 1e-6 || c.netEdge > 0.35) continue;
+    // Non-finite posture.minNetEdge would make the lower bound NaN and silently drop every
+    // candidate; fall back to the selector's own floor rather than trusting a degraded posture.
+    const minNetEdge = Number.isFinite(input.posture.minNetEdge) ? input.posture.minNetEdge : 0.05;
+    if (!Number.isFinite(c.netEdge) || c.netEdge < minNetEdge - 1e-6 || c.netEdge > 0.35) continue;
 
-    const normTheme = c.theme.trim().toLowerCase();
+    const normTheme = String(c.theme ?? '').trim().toLowerCase();
     if (!normTheme || normTheme === 'general' || normTheme === 'untagged') continue;
 
     const kellyUsd = r2(bankrollUsd * 0.25 * (c.netEdge / Math.max(0.05, 1 - c.entryPrice)));
