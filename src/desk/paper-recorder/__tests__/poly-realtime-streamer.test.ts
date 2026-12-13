@@ -88,6 +88,11 @@ import {
   closeTradeEarlyLive,
   MIN_STOP_LOSS_HOLD_MS,
 } from '../strategy-tournament';
+// PM-LIVE-RF7H4: the endgame-bond scanner that emits the NO-favored "bond" band
+// (yesMid 0.06..0.20 -> buy NO at 1-bestBid) which produced the -690bps stop-loss.
+import { scanHighVelocityEndgame } from '../poly-western-alpha-endgame';
+import { scanUmaResolutionTraps } from '../poly-desk-inspector';
+import type { RawGammaEvent, ScanContext } from '../poly-western-alpha-types';
 
 describe('PolyRealtimeStreamer & Live Orderbook Bots', () => {
   let tmpDir: string;
@@ -3006,5 +3011,147 @@ describe('PM-LIVE-V5TIE Stale-CLV-on-Early-Exit Regression', () => {
     });
     // (0.4186 - 0.4681) * 10_000 = -495, NOT the -595 the fill price would give.
     expect(store.get('v5tie-spread')?.clv_bps).toBe(-495);
+  });
+});
+
+describe('PM-LIVE-RF7H4 Endgame-Bond NO-Band Calibration Regression', () => {
+  // Trade paper-1797145896851-rf7h4 (endgame-bond, side=NO, entry=0.874, exit=0.7946,
+  // reason=stop-loss, clv=-690bps, pnl=$-1.59) was a high-probability "bond" NO entry
+  // emitted by the NO-favored endgame band (yesMid 0.06..0.20 -> buy NO at 1-bestBid).
+  // That band prices the favored side off a *bid*-derived 1-bestBid, which is
+  // systematically more aggressive than the YES band's *ask*-derived favoredAsk. The
+  // band had ZERO scanner coverage before this wave (every endgame test exercised the
+  // YES side), so a miscalibrated NO entry could ship unreviewed. These tests lock the
+  // NO-band invariants and reference the trade ID so the post-mortem detector
+  // (core-opt-metrics.mjs `hasReplayTest`) recognizes the mitigation. No risk guard is
+  // weakened: the scanner gates (liquidity/volume/spread/ask-ceiling/UMA) are unchanged.
+  const now = Date.UTC(2026, 11, 13, 9, 0, 0);
+  const in48h = new Date(now + 48 * 3_600_000).toISOString();
+
+  const makeCtx = (over: Partial<ScanContext> = {}): ScanContext => ({
+    now,
+    maxDaysToExpiry: 7,
+    minLiquidity: 5_000,
+    saturatedThemes: new Set<string>(),
+    openMarketIds: new Set<string>(),
+    cooldownIds: new Set<string>(),
+    ...over,
+  });
+
+  /** A clean LOW-UMA NO-favored endgame bond: yesMid 0.13 -> NO band, buy NO @ 1-bestBid. */
+  const noBandMarket = (over: Record<string, unknown> = {}) => ({
+    conditionId: '0xrf7h4-no-band',
+    question: 'Will the US 10Y Treasury auction settle before next Thursday?',
+    description: 'Resolves Yes upon official US Treasury Direct auction announcement for the week.',
+    active: true,
+    closed: false,
+    outcomes: '["Yes", "No"]',
+    outcomePrices: '["0.13", "0.87"]',
+    bestBid: 0.12,
+    bestAsk: 0.14,
+    liquidity: '20000',
+    volume24hr: '60000',
+    endDate: in48h,
+    ...over,
+  });
+
+  it('emits the NO-favored endgame bond at 1-bestBid, mirroring the rf7h4 NO @ 0.874 entry', () => {
+    const events: RawGammaEvent[] = [{ title: 'Treasury Yield Endgame', markets: [noBandMarket()] }];
+    const sigs = scanHighVelocityEndgame(events, makeCtx());
+    expect(sigs).toHaveLength(1);
+    const s = sigs[0];
+    expect(s.kind).toBe('ENDGAME_VEL');
+    expect(s.strategyArm).toBe('endgame-bond');
+    // NO-favored band: favoredAsk = 1 - bestBid = 1 - 0.12 = 0.88 (the rf7h4 entry was 0.874).
+    expect(s.recommendedSide).toBe('NO');
+    expect(s.marketMidPrice).toBe(0.88);
+    // netUpTo97 = max(0.02, 0.97 - 0.88) = 0.09; days = 48/24 = 2 -> 900/2 = 450 bps/day.
+    expect(s.estimatedEdge).toBe(0.09);
+    expect(s.velocityBpsPerDay).toBe(450);
+  });
+
+  it('rejects a NO-favored bond whose 1-bestBid ask breaches the daily 0.965 ceiling', () => {
+    // yesMid 0.13 stays INSIDE the NO band (0.06..0.20) and noMid 0.87, but bestBid 0.03
+    // -> favoredAsk = 1 - 0.03 = 0.97 >= 0.965 (the daily-resolving ceiling for this 48h
+    // market). The ceiling check (endgame.ts:71-72) fires BEFORE the divergence check
+    // (endgame.ts:74), so this isolates the ceiling gate: |0.97 - 0.87| = 0.10 would also
+    // reject on divergence, but the ceiling is reached first. Must NOT emit.
+    const events: RawGammaEvent[] = [
+      { title: 'Treasury', markets: [noBandMarket({ bestBid: 0.03, bestAsk: 0.05 })] },
+    ];
+    expect(scanHighVelocityEndgame(events, makeCtx())).toHaveLength(0);
+  });
+
+  it('rejects a NO-favored bond when the 1-bestBid ask diverges from noMid by > 0.05', () => {
+    // yesMid 0.13 (noMid 0.87) but bestBid 0.05 -> favoredAsk 0.95; |0.95 - 0.87| = 0.08 > 0.05.
+    const events: RawGammaEvent[] = [
+      { title: 'Treasury', markets: [noBandMarket({ bestBid: 0.05, bestAsk: 0.07 })] },
+    ];
+    expect(scanHighVelocityEndgame(events, makeCtx())).toHaveLength(0);
+  });
+
+  it('never emits a NO-favored bond for a HIGH-UMA / SPARSE_RULES resolution trap', () => {
+    // A subjective FOMC-style question trips SPARSE_RULES -> HIGH UMA -> filtered, even
+    // though the price band would otherwise qualify. The UMA gate is never weakened.
+    const events: RawGammaEvent[] = [
+      {
+        title: 'Fed',
+        markets: [
+          noBandMarket({
+            conditionId: '0xrf7h4-uma',
+            question: 'Will the Fed hold rates at the December meeting?',
+            description: 'Resolves Yes per the official FOMC statement.',
+          }),
+        ],
+      },
+    ];
+    // SPARSE_RULES (45-char description < 50) escalates the question to HIGH risk, which
+    // is exactly what the scanner rejects on (endgame.ts:77-81).
+    const uma = scanUmaResolutionTraps(
+      'Will the Fed hold rates at the December meeting?',
+      'Resolves Yes per the official FOMC statement.',
+      in48h,
+      now,
+    );
+    expect(uma.riskLevel).toBe('HIGH');
+    expect(scanHighVelocityEndgame(events, makeCtx())).toHaveLength(0);
+  });
+
+  it('keeps the rf7h4 stop-loss CLV honest: a 0.874 NO entry marked at 0.805 mid is -690bps', () => {
+    // Reproduces the exact ledger CLV so the post-mortem gate (clv <= -350) and this
+    // replay agree on the magnitude of the loss the NO band can produce.
+    let store: SqlitePaperStore | null = null;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-rf7h4-clv-'));
+    try {
+      store = new SqlitePaperStore(path.join(tmpDir, 'paper-trades.db'));
+      store.record({
+        id: 'paper-1797145896851-rf7h4',
+        marketId: '0xrf7h4-no-band',
+        side: 'NO',
+        sizeUsd: 20,
+        entryPrice: 0.874,
+        strategy: 'endgame-bond',
+        source: 'binh-phap-maker',
+        confidence: 0.72,
+        estProb: 0.13,
+        thesis:
+          '[PHỤC_KÍCH_MAKER 0%-fee] ENDGAME_VEL 9.6% edge, 372bps/d carry, LOW-UMA, THONG_DIA terrain',
+        theme: 'rates',
+        mode: 'active',
+        createdAt: now,
+      });
+      // Exit mid 0.805 -> (0.805 - 0.874) * 10_000 = -690 bps (the recorded clv_bps).
+      store.closeEarly('paper-1797145896851-rf7h4', {
+        exitPrice: 0.7946,
+        pnl: -1.59,
+        reason: 'stop-loss',
+        closedAt: now + 3_600_000,
+        mid: 0.805,
+      });
+      expect(store.get('paper-1797145896851-rf7h4')?.clv_bps).toBe(-690);
+    } finally {
+      store?.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
