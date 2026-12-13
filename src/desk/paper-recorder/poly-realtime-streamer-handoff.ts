@@ -7,7 +7,12 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { cappedSkipExpiryMs, resolveStarvationMode } from './poly-realtime-streamer-starvation';
+import {
+  cappedSkipExpiryMs,
+  resolveSkipReliefActive,
+  resolveStarvationMode,
+  STARVATION_SKIP_CAP_MINUTES,
+} from './poly-realtime-streamer-starvation';
 import type {
   PolyRunMode,
   PolySessionHandoff,
@@ -65,7 +70,19 @@ export function readPolySessionHandoff(
     // skip TTL is capped so a blanket of `skipped-low-edge` cooldowns cannot
     // starve the watch loop (see STARVATION_SKIP_CAP_MINUTES). The on-disk
     // contract keeps the caller's full TTL; only the effective expiry is capped.
-    const starvation = resolveStarvationMode(parsed.consecutiveZeroTradeTurns);
+    // PM-LIVE-LINTER (wave 109): the wave-91 drain cap LATCHES for one cap-window
+    // after the streak last crossed the L4 threshold, so a desk that just landed
+    // a trade does not instantly re-blanket its own candidate pool at the full
+    // 30-minute TTL (see resolveSkipReliefActive).
+    const skipReliefUntilMs =
+      typeof parsed.skipReliefUntilMs === 'number' && Number.isFinite(parsed.skipReliefUntilMs)
+        ? parsed.skipReliefUntilMs
+        : undefined;
+    const starvation = resolveSkipReliefActive(
+      resolveStarvationMode(parsed.consecutiveZeroTradeTurns),
+      skipReliefUntilMs,
+      nowMs,
+    );
     const writtenAtMs =
       typeof parsed.updatedAtMs === 'number' && Number.isFinite(parsed.updatedAtMs)
         ? parsed.updatedAtMs
@@ -103,6 +120,7 @@ export function readPolySessionHandoff(
         typeof parsed.tradesEnteredLastTurn === 'number' ? parsed.tradesEnteredLastTurn : 0,
       consecutiveZeroTradeTurns:
         typeof parsed.consecutiveZeroTradeTurns === 'number' ? parsed.consecutiveZeroTradeTurns : 0,
+      skipReliefUntilMs,
       recommendedNextMode:
         parsed.recommendedNextMode === 'deep-tournament' ? 'deep-tournament' : 'watch',
       watchPositions: Array.isArray(parsed.watchPositions) ? parsed.watchPositions : [],
@@ -136,6 +154,24 @@ export function writePolySessionHandoff(
   const entered = Math.max(0, Math.floor(input.tradesEnteredLastTurn ?? 0));
   const consecutiveZeroTradeTurns = entered > 0 ? 0 : prev.consecutiveZeroTradeTurns + 1;
 
+  // PM-LIVE-LINTER (wave 109): latch the wave-91 `skipped-low-edge` drain cap for
+  // one cap-window past the last write that was made under an active streak. The
+  // cap was gated on the instantaneous streak with zero hysteresis, so the first
+  // trade after a starvation run switched the relief OFF and the full 30-minute
+  // TTL blanket re-blocked the candidate pool — re-creating the starvation the
+  // cap exists to cure. The latch reuses STARVATION_SKIP_CAP_MINUTES as its own
+  // expiry (no new tuned constant) and is strictly a relief extension: it only
+  // ever drains cooldowns sooner, never lengthens a risk-based skip.
+  const priorReliefUntilMs =
+    typeof prev.skipReliefUntilMs === 'number' && Number.isFinite(prev.skipReliefUntilMs)
+      ? prev.skipReliefUntilMs
+      : 0;
+  const streakActive = resolveStarvationMode(consecutiveZeroTradeTurns);
+  const skipReliefUntilMs = streakActive
+    ? nowMs + STARVATION_SKIP_CAP_MINUTES * 60_000
+    : Math.max(priorReliefUntilMs, 0);
+  const reliefActive = resolveSkipReliefActive(streakActive, skipReliefUntilMs, nowMs);
+
   let recommendedNextMode: PolyRunMode;
   if (input.recommendedNextMode && input.recommendedNextMode !== 'auto') {
     recommendedNextMode = input.recommendedNextMode;
@@ -152,6 +188,26 @@ export function writePolySessionHandoff(
   // (see STARVATION_SKIP_CAP_MINUTES) so the persisted contract is unchanged.
   const skipTtlMs = Math.max(1, input.skipTtlMin ?? 30) * 60_000;
   const mergedSkips: Record<string, PolySkipEntry> = { ...rawPrevSkips };
+  // PM-LIVE-LINTER (wave 109, review M1): while the relief is engaged, DROP
+  // `skipped-low-edge` entries the cap has already drained instead of carrying
+  // them forward. The raw merge above never prunes, so a drained entry would
+  // RESURRECT the moment the latch window closed — the reader would re-evaluate
+  // it against its raw 30-minute expiry and the blanket would re-block the pool
+  // a second time per oscillation cycle, undoing half of the fix. Pruning here
+  // is still strictly a relief (an entry the reader would already have pruned
+  // is simply not persisted), and it only runs while `reliefActive`, so a
+  // non-starved desk keeps its full on-disk TTL contract untouched. Risk-based
+  // reasons are never pruned.
+  if (reliefActive) {
+    for (const [cid, entry] of Object.entries(mergedSkips)) {
+      if (entry.reason !== 'skipped-low-edge') continue;
+      const anchor = entry.writtenAtMs;
+      if (typeof anchor !== 'number' || !Number.isFinite(anchor)) continue;
+      if (cappedSkipExpiryMs(entry.expiresAt, anchor, true, entry.reason) <= nowMs) {
+        delete mergedSkips[cid];
+      }
+    }
+  }
   for (const rawCid of input.skipMarketIds ?? []) {
     const cid = rawCid.trim();
     if (!cid) continue;
@@ -180,6 +236,7 @@ export function writePolySessionHandoff(
     lastSummary: input.lastSummary.trim().slice(0, 400),
     tradesEnteredLastTurn: entered,
     consecutiveZeroTradeTurns,
+    skipReliefUntilMs: skipReliefUntilMs > 0 ? skipReliefUntilMs : undefined,
     recommendedNextMode,
     watchPositions: (input.watchPositions ?? []).map((s) => s.trim()).filter(Boolean).slice(0, 10),
     skipMarkets: mergedSkips,

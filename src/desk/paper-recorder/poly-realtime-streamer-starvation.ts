@@ -160,6 +160,45 @@ export function compareWatchStarvationPriority(
 }
 
 /**
+ * PM-LIVE-LINTER (wave 109): is the `skipped-low-edge` drain cap (wave 91)
+ * engaged for this handoff read?
+ *
+ * Root cause of the residual L4_ZERO_STREAK hits after waves 90/91/93/107/108:
+ * the wave-91 cap is gated on the INSTANTANEOUS streak
+ * (`resolveStarvationMode(consecutiveZeroTradeTurns) >= 20`) with ZERO
+ * hysteresis, so the relief chatters off the moment a single trade lands. The
+ * live handoff proves the oscillation: every one of its 55 skip entries carries
+ * `reason: 'skipped-low-edge'` — exactly the reason the cap drains — while the
+ * streak sits at 16, just UNDER the threshold of 20. With the cap disengaged
+ * those skips keep their full 30-minute TTL, so the blanket re-blocks the whole
+ * candidate pool, no entry can fire, and the streak climbs back past 20. The
+ * relief is gated on the very signal it exists to cure.
+ *
+ * Fix: latch the relief. The writer stamps `skipReliefUntilMs` on every write
+ * made under an active streak; the reader keeps the cap engaged for one more
+ * `STARVATION_SKIP_CAP_MINUTES` window after the streak last crossed the
+ * threshold, so a recovered desk keeps its candidates flowing instead of
+ * instantly re-blanketing itself. The latch reuses the EXISTING cap constant as
+ * its own expiry — no new tuned number.
+ *
+ * Strictly a relief EXTENSION: it only ever drains cooldowns sooner. Entry-gate
+ * edge floors, UMA traps, longshot guards and `poly-risk-guard.cjs` invariants
+ * are NOT touched, and a risk-based skip (`skipped-uma-trap`,
+ * `skipped-risk-guard`) keeps its full TTL either way (see
+ * `cappedSkipExpiryMs`). When no latch is present the behavior is
+ * byte-identical to the pre-wave-109 reader.
+ */
+export function resolveSkipReliefActive(
+  starvation: boolean,
+  skipReliefUntilMs: number | undefined,
+  now: number,
+): boolean {
+  if (starvation) return true;
+  if (!Number.isFinite(skipReliefUntilMs)) return false;
+  return Number(skipReliefUntilMs) > now;
+}
+
+/**
  * True when a market resolves within the daily-resolving band (24h..72h from
  * `now`). Defensive: a missing/unparseable `endDateIso` is NOT daily-resolving
  * (the band check fails closed, matching `passesCalibrationVolumeGate`).
