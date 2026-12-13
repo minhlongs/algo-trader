@@ -189,7 +189,7 @@ ARGS=(
   --parallel "${PARALLEL}"
   --kv-unified
   --cont-batching
-  --slot-prompt-similarity 0.1
+  --slot-prompt-similarity 0.5
   --cache-reuse 256
   -ngl 99
   --flash-attn on

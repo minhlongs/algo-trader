@@ -143,7 +143,7 @@ test('colab-max-speed-server.sh emits tier-accurate flags for G4 96GB (8-slot VR
     assert.match(g4, /--ctx-size 1048576/);
     assert.match(g4, /--cache-type-k q8_0 --cache-type-v q8_0/);
     assert.match(g4, /--no-cache-idle-slots/);
-    assert.match(g4, /--slot-prompt-similarity 0\.1/);
+    assert.match(g4, /--slot-prompt-similarity 0\.5/);
     assert.match(g4, /--reasoning-preserve/);
     assert.match(g4, /--poll 0/);
 
@@ -157,7 +157,7 @@ test('colab-max-speed-server.sh emits tier-accurate flags for G4 96GB (8-slot VR
     assert.match(l4, /--parallel 3/);
     assert.match(l4, /--ctx-size 131072/);
     assert.match(l4, /--cache-type-k q4_0 --cache-type-v q4_0/);
-    assert.match(l4, /--slot-prompt-similarity 0\.1/);
+    assert.match(l4, /--slot-prompt-similarity 0\.5/);
     assert.match(l4, /--reasoning-preserve/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
