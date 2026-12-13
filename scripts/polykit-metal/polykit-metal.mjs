@@ -688,6 +688,7 @@ export function materializeRuntimeFiles(cfg, apiToken) {
   const maxContextTokens = Number(planForCtx.perSlotCtxSize || 65536);
   const autoCompactPct = String(Math.min(85, Math.max(25, Number(process.env.POLYKIT_AUTOCOMPACT_PCT || 85))));
   const maxTranscriptBytes = maxContextTokens <= 32768 ? 160_000 : 360_000;
+  const statusLineScript = path.join(cfg.repoRoot, 'scripts', 'polykit-metal', 'hud', 'poly-statusline.sh');
   const settings = {
     $schema: 'https://json.schemastore.org/claude-code-settings.json',
     model: 'Qwen4-35B-A3B',
@@ -700,6 +701,18 @@ export function materializeRuntimeFiles(cfg, apiToken) {
     precomputeCompactionEnabled: false,
     idleCompaction: false,
     includeGitInstructions: false,
+    prefersReducedMotion: true,
+    showTurnDuration: true,
+    spinnerTipsEnabled: false,
+    spinnerVerbs: {
+      mode: 'replace',
+      verbs: ['Scanning CLOB', 'Auditing UMA', 'Scoring Edge', 'Checking Risk Guard', 'Watching WS', 'Sweeping Ambush'],
+    },
+    statusLine: {
+      type: 'command',
+      command: `/bin/sh ${shQuote(statusLineScript)}`,
+      padding: 0,
+    },
     claudeMdExcludes: ['**/CLAUDE.md', '**/CLAUDE.local.md'],
     permissions: {
       allow: ['Bash(*)', 'Skill(*)'],
@@ -744,6 +757,9 @@ export function materializeRuntimeFiles(cfg, apiToken) {
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
       CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK: '1',
       CLAUDE_CODE_SKIP_FAST_MODE_NETWORK_ERRORS: '1',
+      CLAUDE_CODE_NO_FLICKER: '1',
+      CLAUDE_CODE_SCROLL_SPEED: '3',
+      CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1',
     },
     hooks: {
       SessionStart: [
