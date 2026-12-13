@@ -216,6 +216,18 @@ describe('strategy-tournament-tick', () => {
       const trade = store.get('tick-autotp')!;
       expect(trade.status).toBe('closed');
       expect(trade.exit_reason).toBe('auto-tp-95c');
+      // PM-LIVE-V5TIE: the closed row must carry the realized closing line, not
+      // a stale pre-close mark. Book mid = (0.96 + 0.97)/2 = 0.965, entry 0.40
+      // -> (0.965 - 0.40) * 10_000 = +5650 bps.
+      //
+      // Note this path is redundant by construction: `updateTradeMtm` runs just
+      // before the close and writes the identical value while the row is still
+      // open, so this assertion holds even if the close path stops passing its
+      // mid. It pins the observable ledger contract, not the plumbing — the
+      // paths that genuinely need the mid are the ones that close WITHOUT a
+      // preceding mark (closeTradeEarlyLive, executeVerifiedEarlyExit), and
+      // those are pinned in poly-realtime-streamer.test.ts.
+      expect(trade.clv_bps).toBe(5650);
       expect(report.exitAlerts).toHaveLength(1);
       expect(report.exitAlerts[0].signal).toBe('AUTO_EXITED_TP');
     });
