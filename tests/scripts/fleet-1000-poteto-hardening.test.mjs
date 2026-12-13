@@ -83,7 +83,7 @@ test('P0 #4 + P1: poly-risk-guard & core-safety-guard fail closed on malformed J
   assert.equal(gitCCommit.blocked, true);
   assert.equal(gitCCommit.code, 'P1_GIT_MUTATION');
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-sym-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'escape-sym-'));
   const targetFile = path.join(tmpDir, 'repo-secret.ts');
   const linkPath = path.join('/tmp', `poly-symlink-test-${process.pid}`);
   try {
