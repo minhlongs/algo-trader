@@ -14,45 +14,91 @@ const FROZEN_BENCHMARK_FILES = [
   'scripts/alpha-rd-fixtures/cross-venue-scenarios.json',
 ];
 const DEFAULT_ALLOW_PREFIXES = ['src/desk/paper-recorder/', 'tests/', 'docs/'];
+const TEST_FILE_RE = /^(?:tests\/|.*\/__tests__\/).*\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+
+export function parseBoundedInt(raw, fallback, minVal) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(minVal, Math.floor(n)) : fallback;
+}
 
 function runGit(cwd, args) {
   return spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30_000 });
 }
 
 export function checkBlastRadiusGate(worktreePath, opts = {}) {
-  const maxFiles = Math.max(1, Number(opts.maxFiles ?? process.env.QWEN_CODE_MAX_DIFF_FILES ?? 12));
-  const maxLines = Math.max(10, Number(opts.maxLines ?? process.env.QWEN_CODE_MAX_DIFF_LINES ?? 600));
+  const maxFiles = parseBoundedInt(opts.maxFiles ?? process.env.QWEN_CODE_MAX_DIFF_FILES, 12, 1);
+  const maxLines = parseBoundedInt(opts.maxLines ?? process.env.QWEN_CODE_MAX_DIFF_LINES, 600, 10);
+  const maxTestLines = parseBoundedInt(opts.maxTestLines ?? process.env.QWEN_CODE_MAX_TEST_DIFF_LINES, 1500, 10);
   const allowPrefixes = Array.isArray(opts.allowPrefixes) ? opts.allowPrefixes : DEFAULT_ALLOW_PREFIXES;
   const enforceAllowlist = opts.enforceAllowlist ?? fs.existsSync(path.join(worktreePath, 'src', 'desk', 'paper-recorder'));
   const diff = runGit(worktreePath, ['-c', 'core.quotepath=false', 'diff', '--numstat', '--no-renames', 'main..HEAD']);
   if (diff.status !== 0) return { ok: false, code: 'BLAST_RADIUS_DIFF_FAILED', message: diff.stderr || 'git diff --numstat failed' };
 
-  let totalLines = 0;
+  let prodLines = 0;
+  let testLines = 0;
   const changedFiles = [];
   const disallowed = [];
-  for (const row of String(diff.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean)) {
-    const [addedRaw, deletedRaw, ...fileParts] = row.split(/\t+/);
-    const filePath = fileParts.join('\t').trim();
+  const binaryFiles = [];
+  for (const rawLine of String(diff.stdout || '').split('\n')) {
+    const row = rawLine.replace(/\r$/, '');
+    if (!row) continue;
+    const tab1 = row.indexOf('\t');
+    const tab2 = tab1 >= 0 ? row.indexOf('\t', tab1 + 1) : -1;
+    if (tab1 < 0 || tab2 < 0) continue;
+    const addedRaw = row.slice(0, tab1);
+    const deletedRaw = row.slice(tab1 + 1, tab2);
+    const filePath = row.slice(tab2 + 1);
     if (!filePath) continue;
     changedFiles.push(filePath);
-    if (Number.isFinite(Number(addedRaw))) totalLines += Number(addedRaw);
-    if (Number.isFinite(Number(deletedRaw))) totalLines += Number(deletedRaw);
+    if (addedRaw === '-' || deletedRaw === '-') {
+      binaryFiles.push(filePath);
+    } else {
+      const delta =
+        (Number.isFinite(Number(addedRaw)) ? Number(addedRaw) : 0) +
+        (Number.isFinite(Number(deletedRaw)) ? Number(deletedRaw) : 0);
+      if (TEST_FILE_RE.test(filePath)) testLines += delta;
+      else prodLines += delta;
+    }
     if (enforceAllowlist && !allowPrefixes.some((p) => filePath.startsWith(p))) disallowed.push(filePath);
+  }
+  const totalLines = prodLines + testLines;
+  if (binaryFiles.length > 0) {
+    return {
+      ok: false, code: 'BLAST_RADIUS_BINARY_DENIED',
+      message: `Autonomous wave modified binary files (${binaryFiles.slice(0, 5).join(', ')}).`,
+      filesChanged: changedFiles.length, linesChanged: totalLines, prodLinesChanged: prodLines, testLinesChanged: testLines,
+    };
   }
   if (disallowed.length > 0) {
     return {
       ok: false, code: 'BLAST_RADIUS_PATH_DENIED',
       message: `Autonomous wave modified files outside allowlist [${allowPrefixes.join(', ')}]: ${disallowed.slice(0, 5).join(', ')}`,
-      filesChanged: changedFiles.length, linesChanged: totalLines,
+      filesChanged: changedFiles.length, linesChanged: totalLines, prodLinesChanged: prodLines, testLinesChanged: testLines,
     };
   }
   if (changedFiles.length > maxFiles) {
-    return { ok: false, code: 'BLAST_RADIUS_TOO_MANY_FILES', message: `Diff touches ${changedFiles.length} files > cap ${maxFiles}.`, filesChanged: changedFiles.length, linesChanged: totalLines };
+    return {
+      ok: false, code: 'BLAST_RADIUS_TOO_MANY_FILES',
+      message: `Diff touches ${changedFiles.length} files > cap ${maxFiles}.`,
+      filesChanged: changedFiles.length, linesChanged: totalLines, prodLinesChanged: prodLines, testLinesChanged: testLines,
+    };
   }
-  if (totalLines > maxLines) {
-    return { ok: false, code: 'BLAST_RADIUS_TOO_MANY_LINES', message: `Diff modifies ${totalLines} lines > cap ${maxLines}.`, filesChanged: changedFiles.length, linesChanged: totalLines };
+  if (prodLines > maxLines) {
+    return {
+      ok: false, code: 'BLAST_RADIUS_TOO_MANY_LINES',
+      message: `Production diff modifies ${prodLines} lines > cap ${maxLines}.`,
+      filesChanged: changedFiles.length, linesChanged: totalLines, prodLinesChanged: prodLines, testLinesChanged: testLines,
+    };
   }
-  return { ok: true, filesChanged: changedFiles.length, linesChanged: totalLines, changedFiles };
+  if (testLines > maxTestLines) {
+    return {
+      ok: false, code: 'BLAST_RADIUS_TOO_MANY_LINES',
+      message: `Test diff modifies ${testLines} lines > cap ${maxTestLines}.`,
+      filesChanged: changedFiles.length, linesChanged: totalLines, prodLinesChanged: prodLines, testLinesChanged: testLines,
+    };
+  }
+  return { ok: true, filesChanged: changedFiles.length, linesChanged: totalLines, prodLinesChanged: prodLines, testLinesChanged: testLines, changedFiles };
 }
 
 export function runPreMergeTypeAndTestGate(worktreePath, changedFiles = []) {

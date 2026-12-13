@@ -148,27 +148,174 @@ const FROZEN_BENCHMARK_REL_PATHS = [
   'scripts/alpha-rd-fixtures/cross-venue-scenarios.json',
 ];
 
-function extractMergeTargetRef(cmd) {
-  const m = String(cmd || '').match(/\bgit\b[\s\S]*?\bmerge\b([\s\S]*)/i);
-  if (!m) return null;
-  const tail = m[1].split(/[;&|\n]/)[0] || '';
-  const tokens = tail.trim().split(/\s+/).filter(Boolean);
-  for (let i = 0; i < tokens.length; i += 1) {
-    const t = tokens[i];
-    if (t === '-m' || t === '-s' || t === '-X' || t === '-F' || t === '--strategy' || t === '--strategy-option') {
+const SHELL_ARG_SRC = '(?:(?:"(?:\\\\.|[^"\\\\])*"|\'[^\']*\'|\\\\.|[^\\s"\'\\\\;&|()<>])+)';
+const GIT_GLOBAL_OPT_SRC = `(?:-[Cc](?:\\s*${SHELL_ARG_SRC})|--(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=${SHELL_ARG_SRC}|\\s+${SHELL_ARG_SRC})|--(?!(?:git-dir|work-tree|namespace|super-prefix|config-env)(?:=|\\s|$))[a-z0-9-]+(?:=${SHELL_ARG_SRC})?|-[a-bd-z](?=\\s|$))`;
+const GIT_CMD_BOUNDARY_SRC = `(?:^\\s*|[;&|\\n'"\\x60({!]\\s*|\\b(?:then|do|else|elif|command|exec|time|nohup|builtin)\\s+)`;
+const GIT_ENV_PREFIX_SRC = `(?:(?:env(?:\\s+(?:-[uCS]\\s*${SHELL_ARG_SRC}|--|-[a-bd-rtv-z0-9][a-zA-Z0-9-]*))*|[A-Za-z_]\\w*=${SHELL_ARG_SRC}|timeout(?:\\s+-[a-zA-Z0-9-]+)*\\s+${SHELL_ARG_SRC}|nice(?:\\s+-n\\s+${SHELL_ARG_SRC}|\\s+-\\d+)?)\\s+)*`;
+const GIT_BIN_SRC = `(?:(?:['"\\\\]{0,2}[^\\s'"\\\\;&|()<>]*\\/)?['"\\\\]{0,2}git['"]{0,2})`;
+const GIT_MERGE_PREFIX_SRC = `${GIT_CMD_BOUNDARY_SRC}${GIT_ENV_PREFIX_SRC}${GIT_BIN_SRC}(?:\\s+${GIT_GLOBAL_OPT_SRC})*\\s+['"\\\\]{0,2}merge['"]{0,2}(?=\\s|$|[;&|()<>'"\\x60])`;
+const GIT_MERGE_SUBCMD_RE = new RegExp(GIT_MERGE_PREFIX_SRC, 'i');
+const GIT_MERGE_PREFIX_GLOBAL_RE = new RegExp(GIT_MERGE_PREFIX_SRC, 'gi');
+
+function scanMergeTailTokens(cmd, startIdx, outerQuote) {
+  const tokens = [];
+  const s = String(cmd || '');
+  let cur = '';
+  let quote = null;
+  for (let i = startIdx; i < s.length; i += 1) {
+    const ch = s[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < s.length) {
+        cur += s[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < s.length) {
+      cur += s[i + 1];
       i += 1;
       continue;
     }
-    if (t.startsWith('-')) continue;
-    return t.replace(/^['"]|['"]$/g, '');
+    if (outerQuote && ch === outerQuote) break;
+    if (
+      ch === ';' ||
+      ch === '&' ||
+      ch === '|' ||
+      ch === '\n' ||
+      ch === '`' ||
+      ch === ')' ||
+      ch === '{' ||
+      (ch === '$' && s[i + 1] === '(')
+    ) {
+      break;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = '';
+      }
+    } else {
+      cur += ch;
+    }
   }
-  return null;
+  if (cur) tokens.push(cur);
+  return tokens;
 }
 
-function verifyOosBenchmarkPass(overrideBenchPath = null, mergeCmd = null) {
+function activeQuoteAt(s, endIdx) {
+  let quote = null;
+  for (let i = 0; i < endIdx && i < s.length; i += 1) {
+    const ch = s[i];
+    if (!quote && ch === '\\' && i + 1 < endIdx) {
+      i += 1;
+      continue;
+    }
+    if (quote === '"' && ch === '\\' && i + 1 < endIdx) {
+      i += 1;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    }
+  }
+  return quote;
+}
+
+function extractMergeTargetRefs(cmd) {
+  const refs = [];
+  const s = String(cmd || '');
+  for (const m of s.matchAll(GIT_MERGE_PREFIX_GLOBAL_RE)) {
+    const outerQuote = activeQuoteAt(s, m.index + m[0].length);
+    const tokens = scanMergeTailTokens(s, m.index + m[0].length, outerQuote);
+    const localRefs = [];
+    let endOfFlags = false;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const t = tokens[i];
+      if (!endOfFlags) {
+        if (t === '--') {
+          endOfFlags = true;
+          continue;
+        }
+        if (t === '-m' || t === '-s' || t === '-X' || t === '-F' || t === '--strategy' || t === '--strategy-option') {
+          i += 1;
+          continue;
+        }
+        if (t.startsWith('-')) continue;
+      }
+      const cleaned = t.replace(/^['"`)\]}]+|['"`)\]}]+$/g, '').trim();
+      if (cleaned) localRefs.push(cleaned);
+    }
+    if (localRefs.length === 0) refs.push(null);
+    else refs.push(...localRefs);
+  }
+  return refs;
+}
+
+function extractMergeTargetRef(cmd) {
+  const refs = extractMergeTargetRefs(cmd);
+  return refs.length > 0 ? refs[0] : null;
+}
+
+function stripSafeRedirects(cmd) {
+  return String(cmd || '')
+    .replace(/(^|[\s;|&('"\\`])(?:\d*>&(?:\d+|-))(?=$|[\s;|&)'"`])/g, '$1 ')
+    .replace(/(^|[\s;|&('"\\`])(?:\d+|&)?>>?\|?\s*\/dev\/null(?=$|[\s;|&)'"`])/g, '$1 ');
+}
+
+function hasUnsafeOutputRedirection(cmd) {
+  const cleaned = stripSafeRedirects(cmd);
+  if (!cleaned.includes('>')) return false;
+  if (
+    cleaned.includes('$(') ||
+    cleaned.includes('`') ||
+    cleaned.includes('<(') ||
+    cleaned.includes('>(') ||
+    cleaned.includes("$'") ||
+    /(?:^|[\s;|&('"\\\/])(?:ba|z|da|k|a|c|tc|fi|mk)?sh(?=$|[\s;|&)'"])|(?:^|[\s;|&('"\\`])(?:eval|source)(?=\s|$)/i.test(cleaned)
+  ) {
+    return true;
+  }
+  let quote = null;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (!quote && ch === '\\' && i + 1 < cleaned.length) {
+      i += 1;
+      continue;
+    }
+    if (quote === '"' && ch === '\\' && i + 1 < cleaned.length) {
+      i += 1;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else if (ch === '>') {
+        const isArrow = i > 0 && cleaned[i - 1] === '=';
+        if (!isArrow) return true;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function verifyOosBenchmarkPass(overrideBenchPath = null, mergeCmd = null, explicitTargetRef = undefined) {
   try {
     const mainRoot = path.resolve(__dirname, '..', '..', '..');
-    const targetRef = extractMergeTargetRef(mergeCmd);
+    const targetRef = explicitTargetRef !== undefined ? explicitTargetRef : extractMergeTargetRef(mergeCmd);
     const runRoot = resolveCandidateWorktreeRoot(targetRef);
     if (!runRoot) {
       return { ok: false, reason: 'Unable to locate registered candidate worktree with frozen alpha-rd-benchmark.mjs' };
@@ -291,59 +438,137 @@ function isWaveAbortActive(stateDir, now = Date.now()) {
   }
 }
 
+function trackBashLoop(stateDir, rawCmd, priorDenyReason = null) {
+  if (!stateDir) {
+    if (priorDenyReason) deny(priorDenyReason);
+    return;
+  }
+  const norm = String(rawCmd || '').trim().replace(/\s+/g, ' ');
+  const guardPath = path.join(stateDir, 'bash-loop-guard.json');
+  const now = Date.now();
+  let history = [];
+  let loopTrips = 0;
+  let prevUpdatedAtMs = 0;
+  try {
+    if (fs.existsSync(guardPath)) {
+      const parsed = JSON.parse(fs.readFileSync(guardPath, 'utf8'));
+      prevUpdatedAtMs = Number(parsed?.updatedAtMs || 0);
+      const freshWindow = prevUpdatedAtMs > 0 && now - prevUpdatedAtMs < 10 * 60 * 1000;
+      if (Array.isArray(parsed?.history)) {
+        history = parsed.history.filter((e) => e && typeof e.cmd === 'string' && now - Number(e.ts || 0) < 10 * 60 * 1000);
+      } else if (parsed?.cmd && freshWindow) {
+        for (let i = 0; i < Number(parsed.count || 0); i += 1) history.push({ cmd: parsed.cmd, ts: prevUpdatedAtMs });
+      }
+      // Expire loopTrips when the 10-minute window or history has aged out so waves never lock out permanently
+      loopTrips = freshWindow && history.length > 0 ? Math.max(0, Number(parsed?.loopTrips || 0)) : 0;
+    }
+  } catch {
+    history = [];
+    loopTrips = 0;
+  }
+  if (loopTrips >= 3) {
+    deny(
+      `C6_WAVE_ABORT: Repeated tool loop tripped ${loopTrips} times in this wave. Wave aborted — emit a 2-line abort summary and EXIT immediately without running any more commands.`,
+    );
+  }
+  const isDenied = Boolean(priorDenyReason);
+  history.push({ cmd: norm, ts: now, denied: isDenied });
+  if (history.length > 8) history = history.slice(-8);
+  const repeatCount = history.filter((e) => e.cmd === norm && Boolean(e.denied) === isDenied).length;
+  const tripped = repeatCount >= 3;
+  if (tripped) loopTrips += 1;
+  try {
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    const tmpGuard = `${guardPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpGuard, JSON.stringify({ history, loopTrips, updatedAtMs: now }), { mode: 0o600 });
+    fs.renameSync(tmpGuard, guardPath);
+    if (loopTrips >= 3) {
+      fs.writeFileSync(
+        path.join(stateDir, 'wave-abort.json'),
+        JSON.stringify({ code: 'C6_WAVE_ABORT', loopTrips, cmd: norm.slice(0, 120), abortedAtMs: now }),
+        { mode: 0o600 },
+      );
+    }
+  } catch {
+    // Non-fatal state write
+  }
+  if (loopTrips >= 3) {
+    deny(
+      `C6_WAVE_ABORT: Repeated tool loop tripped ${loopTrips} times in this wave. Wave aborted — emit a 2-line abort summary and EXIT immediately without running any more commands.`,
+    );
+  }
+  if (priorDenyReason) {
+    if (tripped) {
+      deny(`${priorDenyReason} [C6_REPEAT_TOOL_LOOP: repeated ${repeatCount}x — stop retrying this blocked command]`);
+    }
+    deny(priorDenyReason);
+  }
+  if (tripped) {
+    deny(
+      `C6_REPEAT_TOOL_LOOP: You already ran "${norm.slice(0, 80)}" ${repeatCount} times in the last ${history.length} Bash calls (including alternating A/B loops). STOP repeating — write your final wave summary / handoff and end your turn now.`,
+    );
+  }
+}
+
 function checkBashCommand(cmd) {
   const s = String(cmd || '');
   if (!s.trim()) return;
 
-  const abortStateDir = String(process.env.QWEN_CODE_STATE_DIR || '').trim();
-  if (isWaveAbortActive(abortStateDir)) {
+  const stateDir = String(process.env.QWEN_CODE_STATE_DIR || '').trim();
+  if (isWaveAbortActive(stateDir)) {
     deny(
       'C6_WAVE_ABORT: Wave was already aborted due to repeated tool loops. Emit a 2-line abort summary and EXIT immediately.',
     );
   }
+  const denyBash = (reason) => trackBashLoop(stateDir, s, reason);
 
   if (/paper-trades\.db/i.test(s)) {
     const isAllowedMetricsRead =
       /\bcore-opt-metrics\.mjs\b/.test(s) &&
-      !/\b(?:sqlite3|rm|mv|cp|tee|truncate|dd|unlink)\b/i.test(s) &&
+      !/\b(?:sqlite3|rm|mv|cp|ln|tee|truncate|dd|unlink)\b/i.test(s) &&
       !/>+\s*[^\s]*paper-trades\.db/i.test(s);
     if (
       !isAllowedMetricsRead &&
       (/\bsqlite3\b/i.test(s) ||
         /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|REPLACE|VACUUM|ATTACH)\b/i.test(s) ||
-        /\b(?:rm|mv|cp|tee|truncate|dd|unlink|node|python3?|tsx)\b[^\n]*paper-trades\.db/i.test(s) ||
+        /\b(?:rm|mv|cp|ln|tee|truncate|dd|unlink|node|python3?|tsx)\b[^\n]*paper-trades\.db/i.test(s) ||
         />+\s*[^\s]*paper-trades\.db/i.test(s))
     ) {
-      deny(
+      denyBash(
         '`data/paper-trades.db` is strictly READ-ONLY for `qwen-code`. Use `node scripts/core-opt-metrics.mjs --wave-packet` or `--trade-postmortem` to inspect trade history.',
       );
     }
   }
 
   if (/\bgit\b[\s\S]*\bpush\b/i.test(s)) {
-    deny('`git push` is disabled in autonomous `/core-auto` mode. Commit locally and merge `--ff-only` into local `main` only.');
+    denyBash('`git push` is disabled in autonomous `/core-auto` mode. Commit locally and merge `--ff-only` into local `main` only.');
   }
 
   // Pre-merge gates (L1): require isolated code-reviewer AND frozen OOS benchmark PASS before any `git merge` (only standalone `--abort` exempt)
-  const isStandaloneMergeAbort = /^\s*git(?:\s+-C\s+\S+)?\s+merge\s+--abort\s*$/i.test(s);
-  if (/\bgit\b[\s\S]*\bmerge\b/i.test(s) && !isStandaloneMergeAbort) {
-    const candidateWt = resolveCandidateWorktreeRoot(extractMergeTargetRef(s));
-    if (!hasCompletedReviewer(candidateWt)) {
-      deny(
-        'Cannot run `git merge` before completing the mandatory isolated `code-reviewer` subagent on the exact current HEAD.',
-      );
-    }
-    const oosCheck = verifyOosBenchmarkPass(null, s);
-    if (!oosCheck.ok) {
-      deny(
-        `Cannot run \`git merge\`: frozen OOS benchmark failed (${oosCheck.reason}).`,
-      );
+  const isStandaloneMergeAbort =
+    /^\s*git(?:\s+-C\s+(?:"[^"$`\\]*"|'[^']*'|[^\s"'$`\\;&|()<>]+))?\s+merge\s+--abort\s*$/i.test(s);
+  if (GIT_MERGE_SUBCMD_RE.test(s) && !isStandaloneMergeAbort) {
+    const extractedRefs = extractMergeTargetRefs(s);
+    const refsToCheck = extractedRefs.length > 0 ? extractedRefs : [null];
+    for (const ref of refsToCheck) {
+      const candidateWt = resolveCandidateWorktreeRoot(ref);
+      if (!hasCompletedReviewer(candidateWt)) {
+        denyBash(
+          'Cannot run `git merge` before completing the mandatory isolated `code-reviewer` subagent on the exact current HEAD.',
+        );
+      }
+      const oosCheck = verifyOosBenchmarkPass(null, s, ref);
+      if (!oosCheck.ok) {
+        denyBash(
+          `Cannot run \`git merge\`: frozen OOS benchmark failed (${oosCheck.reason}).`,
+        );
+      }
     }
   }
 
   const distWord = 'd' + 'ist';
   if (new RegExp(`\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*\\s+[^\\n]*\\b${distWord}\\b`).test(s) || /\bbuild:clean\b/.test(s)) {
-    deny('Never delete compiled output (`build:clean`) while `qwen-poly` is running live; use `m1-gate pnpm run build:fast` for atomic incremental rebuilds.');
+    denyBash('Never delete compiled output (`build:clean`) while `qwen-poly` is running live; use `m1-gate pnpm run build:fast` for atomic incremental rebuilds.');
   }
 
   if (
@@ -352,7 +577,7 @@ function checkBashCommand(cmd) {
     /\b(?:kill|pkill|killall)\b[^\n]*(?:8090|8091|polykit-metal|metal-gateway|llama\s+serve|desk-watchdog)/i.test(s) ||
     /(?:8090|8091|polykit-metal|metal-gateway|llama\s+serve|desk-watchdog)[^\n]*\b(?:kill|pkill|killall)\b/i.test(s)
   ) {
-    deny('Never stop or restart `qwen-poly` / `polykit-metal` (`:8090`/`:8091`) or `desk-watchdog` from `qwen-code`.');
+    denyBash('Never stop or restart `qwen-poly` / `polykit-metal` (`:8090`/`:8091`) or `desk-watchdog` from `qwen-code`.');
   }
 
   const sLower = s.toLowerCase();
@@ -392,74 +617,14 @@ function checkBashCommand(cmd) {
     if (
       sLower.includes(locked) &&
       (/\b(?:sed|perl)\s+-[a-zA-Z]*i\b/i.test(s) ||
-        /\b(?:rm|mv|cp|tee|truncate|dd|unlink)\b/i.test(s) ||
+        /\b(?:rm|mv|cp|ln|tee|truncate|dd|unlink)\b/i.test(s) ||
         /(?:writeFile|appendFile|write_text|rmSync|renameSync|truncate|open\([^)]*['"][wa])/i.test(s) ||
-        />/.test(s))
+        hasUnsafeOutputRedirection(s))
     ) {
-      deny(`Shell mutation of protected harness/benchmark/config file "${locked}" is forbidden.`);
+      denyBash(`Shell mutation of protected harness/benchmark/config file "${locked}" is forbidden.`);
     }
   }
-  const stateDir = String(process.env.QWEN_CODE_STATE_DIR || '').trim();
-  if (stateDir) {
-    const norm = s.trim().replace(/\s+/g, ' ');
-    const guardPath = path.join(stateDir, 'bash-loop-guard.json');
-    const now = Date.now();
-    let history = [];
-    let loopTrips = 0;
-    let prevUpdatedAtMs = 0;
-    try {
-      if (fs.existsSync(guardPath)) {
-        const parsed = JSON.parse(fs.readFileSync(guardPath, 'utf8'));
-        prevUpdatedAtMs = Number(parsed?.updatedAtMs || 0);
-        const freshWindow = prevUpdatedAtMs > 0 && now - prevUpdatedAtMs < 10 * 60 * 1000;
-        if (Array.isArray(parsed?.history)) {
-          history = parsed.history.filter((e) => e && typeof e.cmd === 'string' && now - Number(e.ts || 0) < 10 * 60 * 1000);
-        } else if (parsed?.cmd && freshWindow) {
-          for (let i = 0; i < Number(parsed.count || 0); i += 1) history.push({ cmd: parsed.cmd, ts: prevUpdatedAtMs });
-        }
-        // Expire loopTrips when the 10-minute window or history has aged out so waves never lock out permanently
-        loopTrips = freshWindow && history.length > 0 ? Math.max(0, Number(parsed?.loopTrips || 0)) : 0;
-      }
-    } catch {
-      history = [];
-      loopTrips = 0;
-    }
-    if (loopTrips >= 3) {
-      deny(
-        `C6_WAVE_ABORT: Repeated tool loop tripped ${loopTrips} times in this wave. Wave aborted — emit a 2-line abort summary and EXIT immediately without running any more commands.`,
-      );
-    }
-    history.push({ cmd: norm, ts: now });
-    if (history.length > 8) history = history.slice(-8);
-    const repeatCount = history.filter((e) => e.cmd === norm).length;
-    const tripped = repeatCount >= 3;
-    if (tripped) loopTrips += 1;
-    try {
-      fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-      const tmpGuard = `${guardPath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmpGuard, JSON.stringify({ history, loopTrips, updatedAtMs: now }), { mode: 0o600 });
-      fs.renameSync(tmpGuard, guardPath);
-      if (loopTrips >= 3) {
-        fs.writeFileSync(
-          path.join(stateDir, 'wave-abort.json'),
-          JSON.stringify({ code: 'C6_WAVE_ABORT', loopTrips, cmd: norm.slice(0, 120), abortedAtMs: now }),
-          { mode: 0o600 },
-        );
-      }
-    } catch {
-      // Non-fatal state write
-    }
-    if (loopTrips >= 3) {
-      deny(
-        `C6_WAVE_ABORT: Repeated tool loop tripped ${loopTrips} times in this wave. Wave aborted — emit a 2-line abort summary and EXIT immediately without running any more commands.`,
-      );
-    }
-    if (tripped) {
-      deny(
-        `C6_REPEAT_TOOL_LOOP: You already ran "${norm.slice(0, 80)}" ${repeatCount} times in the last ${history.length} Bash calls (including alternating A/B loops). STOP repeating — write your final wave summary / handoff and end your turn now.`,
-      );
-    }
-  }
+  trackBashLoop(stateDir, s, null);
 }
 
 function evaluateGuard(payload) {
@@ -495,5 +660,5 @@ if (require.main === module) {
     process.exit(2);
   }
 } else {
-  module.exports = { evaluateGuard, checkFileEdit, checkBashCommand, verifyOosBenchmarkPass, hasCompletedReviewer };
+  module.exports = { evaluateGuard, checkFileEdit, checkBashCommand, verifyOosBenchmarkPass, hasCompletedReviewer, hasUnsafeOutputRedirection, extractMergeTargetRef, extractMergeTargetRefs };
 }

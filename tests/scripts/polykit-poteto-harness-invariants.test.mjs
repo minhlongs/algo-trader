@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { runSafeMainMerge } from '../../scripts/core-auto/safe-main-merge.mjs';
-import { checkBlastRadiusGate } from '../../scripts/core-auto/safe-main-merge-gates.mjs';
+import { checkBlastRadiusGate, parseBoundedInt } from '../../scripts/core-auto/safe-main-merge-gates.mjs';
 import { discoverEvergreenMissions } from '../../scripts/core-opt-evergreen-queue.mjs';
 
 const require = createRequire(import.meta.url);
@@ -212,5 +212,107 @@ test('P1 #5: discoverEvergreenMissions emits EVERGREEN-INVARIANT for tested modu
     assert.equal(discoverEvergreenMissions(dir, { maxFindings: 6 }).length, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('checkBlastRadiusGate separates test-file line budget (1500) from strict production cap (600)', () => {
+  // M2: direct parseBoundedInt fail-closed checks + env isolation
+  assert.equal(parseBoundedInt(undefined, 600, 10), 600);
+  assert.equal(parseBoundedInt('', 600, 10), 600);
+  assert.equal(parseBoundedInt('NaN', 600, 10), 600);
+  assert.equal(parseBoundedInt('Infinity', 600, 10), 600);
+  assert.equal(parseBoundedInt(-5, 600, 10), 10);
+  assert.equal(parseBoundedInt(1500.9, 600, 10), 1500);
+
+  const savedEnv = {
+    files: process.env.QWEN_CODE_MAX_DIFF_FILES,
+    lines: process.env.QWEN_CODE_MAX_DIFF_LINES,
+    testLines: process.env.QWEN_CODE_MAX_TEST_DIFF_LINES,
+  };
+  delete process.env.QWEN_CODE_MAX_DIFF_FILES;
+  delete process.env.QWEN_CODE_MAX_DIFF_LINES;
+  delete process.env.QWEN_CODE_MAX_TEST_DIFF_LINES;
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'blast-radius-split-'));
+  const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  try {
+    git(root, ['init', '-b', 'main']);
+    git(root, ['config', 'user.email', 'test@local']);
+    git(root, ['config', 'user.name', 'Test']);
+    fs.mkdirSync(path.join(root, 'src/desk/paper-recorder/__tests__'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src/desk/paper-recorder/mod.ts'), 'export const x = 1;\n');
+    git(root, ['add', '.']);
+    git(root, ['commit', '-m', 'init']);
+
+    git(root, ['checkout', '-b', 'wave-test']);
+    const prodLines = Array.from({ length: 35 }, (_, i) => `export const p${i} = ${i};`).join('\n') + '\n';
+    const invTestLines = Array.from({ length: 740 }, (_, i) => `// invariant test line ${i}`).join('\n') + '\n';
+    fs.writeFileSync(path.join(root, 'src/desk/paper-recorder/mod.ts'), prodLines);
+    fs.writeFileSync(path.join(root, 'src/desk/paper-recorder/__tests__/mod.invariant.test.ts'), invTestLines);
+    git(root, ['add', '.']);
+    git(root, ['commit', '-m', 'wave: small prod fix + large invariant suite']);
+
+    const okRes = checkBlastRadiusGate(root);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.prodLinesChanged <= 600, true);
+    assert.equal(okRes.testLinesChanged, 740);
+
+    // Production diff > 600 lines MUST still fail
+    const bigProd = Array.from({ length: 620 }, (_, i) => `export const q${i} = ${i};`).join('\n') + '\n';
+    fs.writeFileSync(path.join(root, 'src/desk/paper-recorder/mod.ts'), bigProd);
+    git(root, ['add', '.']);
+    git(root, ['commit', '-m', 'oversized prod']);
+    const prodFail = checkBlastRadiusGate(root);
+    assert.equal(prodFail.ok, false);
+    assert.equal(prodFail.code, 'BLAST_RADIUS_TOO_MANY_LINES');
+    assert.match(prodFail.message, /Production diff/);
+
+    // Non-__tests__ file named *.test.ts counts as production (cannot evade prod cap)
+    git(root, ['reset', '--hard', 'HEAD~1']);
+    fs.writeFileSync(path.join(root, 'src/desk/paper-recorder/disguised.test.ts'), bigProd);
+    git(root, ['add', '.']);
+    git(root, ['commit', '-m', 'disguised prod file']);
+    const disguisedFail = checkBlastRadiusGate(root);
+    assert.equal(disguisedFail.ok, false);
+    assert.equal(disguisedFail.code, 'BLAST_RADIUS_TOO_MANY_LINES');
+    assert.match(disguisedFail.message, /Production diff/);
+
+    // Oversized test suite > 1500 lines MUST still fail bounded test cap
+    git(root, ['reset', '--hard', 'HEAD~1']);
+    const hugeTest = Array.from({ length: 1600 }, (_, i) => `// huge test line ${i}`).join('\n') + '\n';
+    fs.writeFileSync(path.join(root, 'src/desk/paper-recorder/__tests__/mod.invariant.test.ts'), hugeTest);
+    git(root, ['add', '.']);
+    git(root, ['commit', '-m', 'oversized test']);
+    const testFail = checkBlastRadiusGate(root);
+    assert.equal(testFail.ok, false);
+    assert.equal(testFail.code, 'BLAST_RADIUS_TOO_MANY_LINES');
+    assert.match(testFail.message, /Test diff/);
+
+    // M1: binary file diff (-\t-) fails closed instead of counting as 0 lines
+    git(root, ['reset', '--hard', 'HEAD~1']);
+    fs.writeFileSync(path.join(root, 'src/desk/paper-recorder/payload.bin'), Buffer.from([0x00, 0x01, 0x02, 0xff]));
+    git(root, ['add', '.']);
+    git(root, ['commit', '-m', 'binary payload']);
+    const binFail = checkBlastRadiusGate(root);
+    assert.equal(binFail.ok, false);
+    assert.equal(binFail.code, 'BLAST_RADIUS_BINARY_DENIED');
+
+    // M1: leading-space path cannot evade allowlist via trim()
+    git(root, ['reset', '--hard', 'HEAD~1']);
+    fs.mkdirSync(path.join(root, ' src/desk/paper-recorder'), { recursive: true });
+    fs.writeFileSync(path.join(root, ' src/desk/paper-recorder/spoof.ts'), 'export const s = 1;\n');
+    git(root, ['add', '.']);
+    git(root, ['commit', '-m', 'leading-space path spoof']);
+    const spaceFail = checkBlastRadiusGate(root);
+    assert.equal(spaceFail.ok, false);
+    assert.equal(spaceFail.code, 'BLAST_RADIUS_PATH_DENIED');
+  } finally {
+    if (savedEnv.files === undefined) delete process.env.QWEN_CODE_MAX_DIFF_FILES;
+    else process.env.QWEN_CODE_MAX_DIFF_FILES = savedEnv.files;
+    if (savedEnv.lines === undefined) delete process.env.QWEN_CODE_MAX_DIFF_LINES;
+    else process.env.QWEN_CODE_MAX_DIFF_LINES = savedEnv.lines;
+    if (savedEnv.testLines === undefined) delete process.env.QWEN_CODE_MAX_TEST_DIFF_LINES;
+    else process.env.QWEN_CODE_MAX_TEST_DIFF_LINES = savedEnv.testLines;
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

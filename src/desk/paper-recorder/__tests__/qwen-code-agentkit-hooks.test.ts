@@ -175,4 +175,203 @@ describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate',
     expect(metalSettings.env?.CLAUDE_CODE_SUBAGENT_EFFORT).toBe('low');
     expect(metalSettings.env?.CLAUDE_CODE_MAX_THINKING_TOKENS).toBe('512');
   });
+
+  it('allows safe 2>&1, /dev/null, quoted arrows, and safe-main-merge while blocking mutations, subshell merges, and repeated denied loops', () => {
+    const guardPath = path.join(CORE_AUTO_DIR, 'hooks', 'core-safety-guard.cjs');
+    const runBash = (command: string, dir = tmpDir) =>
+      spawnSync(process.execPath, [guardPath], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }),
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          QWEN_CODE_STATE_DIR: dir,
+          QWEN_CODE_CHAIN_PATH: path.join(dir, 'chain-core.json'),
+          QWEN_CODE_WORKTREE: REPO_ROOT,
+        },
+      });
+
+    const guardMod = requireCjs(guardPath);
+
+    for (const safeCmd of [
+      'node scripts/core-opt-metrics.mjs --wave-packet 2>&1 | tail -80',
+      'bash -c "node scripts/core-opt-metrics.mjs --wave-packet 2>&1"',
+      'node --import tsx scripts/alpha-rd-benchmark.mjs 2>&1 | tail -15',
+      'node scripts/core-auto/safe-main-merge.mjs --slot 1 2>&1 | tail -20',
+      'node scripts/core-opt-metrics.mjs --json 2>/dev/null | node -e "let d=\'\';process.stdin.on(\'data\',c=>d+=c)"',
+      'git status && node scripts/core-auto/safe-main-merge.mjs --slot 1',
+      'git commit -m "fix merge bug"',
+      'git log --grep="merge" -n 5',
+      'node scripts/core-opt-metrics.mjs --json 2>/dev/null | node -e "const f = r => r.source"',
+    ]) {
+      const r = runBash(safeCmd);
+      expect(r.status, `${safeCmd} -> ${r.stderr}`).toBe(0);
+    }
+
+    // Direct helper assertions (H2 + R2: trailing paren, quoted -m w/ apostrophe, subshell/brace multi-match, octopus merge)
+    expect(guardMod.extractMergeTargetRef('$(git merge qwen4/core-auto)')).toBe('qwen4/core-auto');
+    expect(guardMod.extractMergeTargetRef('git merge -m "merge feature" qwen4/core-auto')).toBe('qwen4/core-auto');
+    expect(guardMod.extractMergeTargetRef('git merge -m "don\'t break" unapproved-branch')).toBe('unapproved-branch');
+    expect(guardMod.extractMergeTargetRefs('echo "git merge approved" && git merge unapproved')).toEqual([
+      'approved',
+      'unapproved',
+    ]);
+    expect(guardMod.extractMergeTargetRefs('echo "git merge HEAD" $(git merge unapproved-branch)')).toEqual([
+      'HEAD',
+      'unapproved-branch',
+    ]);
+    expect(guardMod.extractMergeTargetRefs('echo "git merge HEAD" { git merge unapproved-branch; }')).toEqual([
+      'HEAD',
+      'unapproved-branch',
+    ]);
+    expect(guardMod.extractMergeTargetRefs('git merge --no-ff HEAD unapproved-branch')).toEqual([
+      'HEAD',
+      'unapproved-branch',
+    ]);
+    expect(guardMod.extractMergeTargetRefs('"git" merge HEAD "unapproved-branch"')).toEqual([
+      'HEAD',
+      'unapproved-branch',
+    ]);
+    expect(guardMod.extractMergeTargetRefs('"git" merge -m "don\'t break" unapproved-branch')).toEqual([
+      'unapproved-branch',
+    ]);
+    expect(guardMod.extractMergeTargetRefs('bash -c "echo ok && git merge qwen4/core-auto" && echo done')).toEqual([
+      'qwen4/core-auto',
+    ]);
+    expect(guardMod.hasUnsafeOutputRedirection('node scripts/core-opt-metrics.mjs --wave-packet 2>&1')).toBe(false);
+
+    // R1: Linear-time ReDoS immunity on repeated -c/-C flags and repeated quotes
+    const tRedos = Date.now();
+    expect(guardMod.extractMergeTargetRefs(`git ${'-c a=b '.repeat(120)}status`)).toEqual([]);
+    expect(guardMod.extractMergeTargetRefs(`git ${'-C /tmp '.repeat(120)}status`)).toEqual([]);
+    expect(guardMod.extractMergeTargetRefs(`${'"'.repeat(2000)}x`)).toEqual([]);
+    expect(Date.now() - tRedos).toBeLessThan(250);
+
+    // Real shell mutations & adversarial quote/subshell redirection bypasses (C2) MUST stay blocked
+    for (const badMut of [
+      'echo x > scripts/core-opt-metrics.mjs',
+      'echo x 2>&1 >> scripts/core-opt-metrics.mjs',
+      'echo x &> scripts/core-opt-metrics.mjs',
+      'bash -c "echo x > scripts/core-opt-metrics.mjs"',
+      'bash -c "echo x=>scripts/core-opt-metrics.mjs"',
+      'bash -e -c "printf x =>scripts/core-opt-metrics.mjs"',
+      'bash --norc -c "printf x =>scripts/core-opt-metrics.mjs"',
+      '"bash" -c "printf x =>scripts/core-opt-metrics.mjs"',
+      '/bin/csh -f -c "echo EXPLOITED =>scripts/core-opt-metrics.mjs"',
+      '/bin/tcsh -c "echo EXPLOITED =>scripts/core-opt-metrics.mjs"',
+      'printf "printf x =>scripts/core-opt-metrics.mjs\\n" | sh',
+      'source <(echo "printf x =>scripts/core-opt-metrics.mjs")',
+      'echo "$(printf x =>scripts/core-opt-metrics.mjs)"',
+      'echo "`printf x =>scripts/core-opt-metrics.mjs`"',
+      'printf x \\"=>scripts/core-opt-metrics.mjs',
+      "printf x $'\\''=>scripts/core-opt-metrics.mjs",
+      'echo x=>scripts/core-opt-metrics.mjs',
+      'ln -sf /tmp/x scripts/core-opt-metrics.mjs',
+    ]) {
+      const iso = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-mut-'));
+      try {
+        const r = runBash(badMut, iso);
+        expect(r.status, badMut).toBe(2);
+        expect(r.stderr, badMut).toContain('Shell mutation');
+      } finally {
+        fs.rmSync(iso, { recursive: true, force: true });
+      }
+    }
+
+    // Adversarial git merge bypasses (C1, C3) MUST stay blocked
+    for (const badMerge of [
+      ' git merge qwen4/core-auto',
+      '\tgit merge qwen4/core-auto',
+      'GIT_EDITOR=true git merge qwen4/core-auto',
+      'GIT_MERGE_AUTOEDIT=no git merge qwen4/core-auto',
+      '/usr/bin/git merge qwen4/core-auto',
+      'command git merge qwen4/core-auto',
+      'exec git merge qwen4/core-auto',
+      'env -i git merge qwen4/core-auto',
+      'env -u GIT_DIR git merge qwen4/core-auto',
+      'env -C /tmp git merge qwen4/core-auto',
+      '! git merge qwen4/core-auto',
+      'timeout 30 git merge qwen4/core-auto',
+      'nice -n 5 git merge qwen4/core-auto',
+      '{ git merge qwen4/core-auto; }',
+      'if true; then git merge qwen4/core-auto; fi',
+      'git --no-optional-locks merge qwen4/core-auto',
+      'git -C/tmp/repo merge qwen4/core-auto',
+      'git -cmerge.ff=only merge qwen4/core-auto',
+      'git -c user.name="Bot User" merge qwen4/core-auto',
+      '"git" merge qwen4/core-auto',
+      'git "merge" qwen4/core-auto',
+      '\\git merge qwen4/core-auto',
+      'bash -c "git merge qwen4/core-auto"',
+      '$(git merge qwen4/core-auto)',
+      'git -C "$(git merge qwen4/core-auto)" merge --abort',
+    ]) {
+      const iso = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-merge-'));
+      try {
+        const r = runBash(badMerge, iso);
+        expect(r.status, badMerge).toBe(2);
+        expect(r.stderr, badMerge).toContain('code-reviewer');
+      } finally {
+        fs.rmSync(iso, { recursive: true, force: true });
+      }
+    }
+
+    // H2: Decoy first-match merge cannot smuggle an unapproved second branch past OOS/ref verification
+    const decoyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-decoy-'));
+    try {
+      const decoyChain = path.join(decoyDir, 'chain-core.json');
+      const recorder = requireCjs(path.join(CORE_AUTO_DIR, 'hooks', 'ak-step-chain-recorder.cjs'));
+      recorder.recordChainEvent({ hook_event_name: 'SubagentStop', session_id: 's1', agent_type: 'code-reviewer', cwd: REPO_ROOT }, { chainPath: decoyChain });
+      const decoyRes = runBash('echo "git merge HEAD" && git merge nonexistent-unapproved-branch', decoyDir);
+      expect(decoyRes.status).toBe(2);
+    } finally {
+      fs.rmSync(decoyDir, { recursive: true, force: true });
+    }
+
+    // H1: Two denied attempts followed by a remediated valid attempt MUST succeed (denied and allowed counts separated)
+    const remediateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-remediate-'));
+    try {
+      const mergeCmd = 'git merge --ff-only HEAD';
+      const d1 = runBash(mergeCmd, remediateDir);
+      const d2 = runBash(mergeCmd, remediateDir);
+      expect(d1.status).toBe(2);
+      expect(d2.status).toBe(2);
+      const recorder = requireCjs(path.join(CORE_AUTO_DIR, 'hooks', 'ak-step-chain-recorder.cjs'));
+      recorder.recordChainEvent(
+        { hook_event_name: 'SubagentStop', session_id: 's1', agent_type: 'code-reviewer', cwd: REPO_ROOT },
+        { chainPath: path.join(remediateDir, 'chain-core.json') },
+      );
+      const okAfterFix = runBash(mergeCmd, remediateDir);
+      const dirty = spawnSync('git', ['-C', REPO_ROOT, 'status', '--porcelain', '--', 'src/', 'scripts/'], { encoding: 'utf8' });
+      if (!String(dirty.stdout || '').trim()) {
+        expect(okAfterFix.status, okAfterFix.stderr).toBe(0);
+      } else {
+        expect(okAfterFix.stderr).not.toContain('C6_REPEAT_TOOL_LOOP');
+      }
+    } finally {
+      fs.rmSync(remediateDir, { recursive: true, force: true });
+    }
+
+    // Repeated blocked command MUST escalate to C6_REPEAT_TOOL_LOOP then C6_WAVE_ABORT instead of looping forever
+    const loopDir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-denied-loop-'));
+    try {
+      const badCmd = 'echo x > scripts/core-opt-metrics.mjs';
+      const r1 = runBash(badCmd, loopDir);
+      const r2 = runBash(badCmd, loopDir);
+      const r3 = runBash(badCmd, loopDir);
+      const r4 = runBash(badCmd, loopDir);
+      const r5 = runBash(badCmd, loopDir);
+      expect(r1.status).toBe(2);
+      expect(r1.stderr).not.toContain('C6_REPEAT_TOOL_LOOP');
+      expect(r2.status).toBe(2);
+      expect(r3.status).toBe(2);
+      expect(r3.stderr).toContain('Shell mutation');
+      expect(r3.stderr).toContain('C6_REPEAT_TOOL_LOOP');
+      expect(r4.status).toBe(2);
+      expect(r5.status).toBe(2);
+      expect(r5.stderr).toContain('C6_WAVE_ABORT');
+      expect(fs.existsSync(path.join(loopDir, 'wave-abort.json'))).toBe(true);
+    } finally {
+      fs.rmSync(loopDir, { recursive: true, force: true });
+    }
+  });
 });
