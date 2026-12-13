@@ -162,5 +162,13 @@ describe('qwen-code AgentKit launcher, PreToolUse safety guard, and relay gate',
     expect(settings.claudeMdExcludes).toContain(path.join(cfg.home, '.claude', 'rules', '**'));
     expect(settings.claudeMdExcludes).toContain('**/.claude/rules/team-coordination-rules.md');
     expect(settings.env?.CLAUDE_CODE_DISABLE_CLAUDE_MDS).toBeUndefined();
+    expect(settings.env?.CLAUDE_CODE_SUBAGENT_EFFORT).toBe('high');
+    expect(settings.env?.CLAUDE_CODE_MAX_THINKING_TOKENS).toBe('1536');
+
+    const metalEp = { mode: 'metal', baseUrl: 'http://127.0.0.1:8091', model: 'Qwen4-35B-A3B', maxContextTokens: '65536', token: 'local' };
+    materializeAgentKitHome(cfg, metalEp);
+    const metalSettings = JSON.parse(fs.readFileSync(cfg.claudeSettingsPath, 'utf8'));
+    expect(metalSettings.env?.CLAUDE_CODE_SUBAGENT_EFFORT).toBe('low');
+    expect(metalSettings.env?.CLAUDE_CODE_MAX_THINKING_TOKENS).toBe('512');
   });
 });

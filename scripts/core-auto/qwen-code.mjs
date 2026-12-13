@@ -377,6 +377,17 @@ export async function resolveBackendEndpoint(cfg, env = process.env, probeFn = p
   );
 }
 
+export function resolveReasoningConfig(endpoint, env = process.env) {
+  const mode = String(endpoint?.mode || '').toLowerCase();
+  const baseUrl = String(endpoint?.baseUrl || '').toLowerCase();
+  const isMetal = mode === 'metal' || baseUrl.includes(':8090') || baseUrl.includes(':8091');
+  const effort = String(env.QWEN_CODE_EFFORT || (isMetal ? 'low' : 'high')).trim() || 'high';
+  const maxThinkingTokens = String(
+    env.QWEN_CODE_MAX_THINKING_TOKENS || (isMetal ? '512' : '1536'),
+  ).trim();
+  return { effort, maxThinkingTokens };
+}
+
 export function ensureWorktree(cfg) {
   touchNeverIndex(cfg.repoRoot, true);
   fs.mkdirSync(path.dirname(cfg.worktreePath), { recursive: true });
@@ -508,6 +519,7 @@ export function materializeAgentKitHome(cfg, endpoint) {
     skillOverrides[offName] = 'off';
   }
 
+  const reasoning = resolveReasoningConfig(endpoint);
   const settings = {
     $schema: 'https://json.schemastore.org/claude-code-settings.json',
     model: endpoint.model,
@@ -574,8 +586,8 @@ export function materializeAgentKitHome(cfg, endpoint) {
       POLY_HANDOFF_PATH: cfg.polyHandoffPath,
       CORE_HANDOFF_PATH: cfg.coreHandoffPath,
       CLAUDE_CODE_DISABLE_THINKING: '0',
-      CLAUDE_CODE_MAX_THINKING_TOKENS: String(process.env.QWEN_CODE_MAX_THINKING_TOKENS || '512'),
-      CLAUDE_CODE_SUBAGENT_EFFORT: 'low',
+      CLAUDE_CODE_MAX_THINKING_TOKENS: reasoning.maxThinkingTokens,
+      CLAUDE_CODE_SUBAGENT_EFFORT: reasoning.effort,
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '0',
       CLAUDE_CODE_ENABLE_TASKS: '1',
@@ -865,10 +877,12 @@ async function cmdUi(cfg, openTerminal = false) {
   ensureWorktree(cfg);
   const endpoint = await resolveBackendEndpoint(cfg);
   materializeAgentKitHome(cfg, endpoint);
-  try {
-    if (fs.existsSync(cfg.pausePath)) fs.unlinkSync(cfg.pausePath);
-  } catch {
-    // Ignore
+  for (const pf of [cfg.pausePath, path.join(cfg.stateDir, 'pause-code')]) {
+    try {
+      if (fs.existsSync(pf)) fs.unlinkSync(pf);
+    } catch {
+      // Ignore
+    }
   }
 
   if (openTerminal) {
@@ -1006,7 +1020,7 @@ async function cmdUi(cfg, openTerminal = false) {
     const evidenceContract =
       'Evidence Contract (3-Step): (1) State assumptions & implicit invariants before editing; (2) Capture baseline/repro before editing; (3) Run tsc + affected vitest + Frozen OOS and report concrete verification artifacts.';
     const prompt = `/core-auto\n\n${handoffText}\n${evidenceContract}`;
-    const maxThinkingTokens = String(process.env.QWEN_CODE_MAX_THINKING_TOKENS || '512');
+    const reasoning = resolveReasoningConfig(liveEndpoint);
     const autoCompactArg = String(process.env.QWEN_CODE_AUTOCOMPACT_ARG || 'auto');
     const claudeArgs = [
       '--dangerously-skip-permissions',
@@ -1018,7 +1032,7 @@ async function cmdUi(cfg, openTerminal = false) {
       '--model',
       liveEndpoint.model,
       '--effort',
-      'low',
+      reasoning.effort,
       '--autocompact',
       autoCompactArg,
       prompt,
@@ -1046,8 +1060,8 @@ async function cmdUi(cfg, openTerminal = false) {
       PAPER_TRADES_DB: cfg.paperDbPath,
       POLY_HANDOFF_PATH: cfg.polyHandoffPath,
       CORE_HANDOFF_PATH: cfg.coreHandoffPath,
-      CLAUDE_CODE_MAX_THINKING_TOKENS: maxThinkingTokens,
-      CLAUDE_CODE_SUBAGENT_EFFORT: 'low',
+      CLAUDE_CODE_MAX_THINKING_TOKENS: reasoning.maxThinkingTokens,
+      CLAUDE_CODE_SUBAGENT_EFFORT: reasoning.effort,
       CLAUDE_CODE_MODEL_CAPABILITIES:
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
       CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK: '1',
