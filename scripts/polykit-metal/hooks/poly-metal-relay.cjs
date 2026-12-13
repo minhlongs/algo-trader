@@ -20,7 +20,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { lintCycle, appendLintRecord } = require('./poly-quant-linter.cjs');
-const { writeHudSnapshot, emitTerminalTabTitle } = require('../hud/poly-hud-writer.cjs');
+const { writeHudSnapshot, emitTerminalTabTitle, readHudPortfolioSnapshot } = require('../hud/poly-hud-writer.cjs');
 
 function readCyclePacketQuiet(maxBytes = 65536, minMtimeMs = 0) {
   const pktPath = process.env.POLYKIT_CYCLE_PACKET;
@@ -115,9 +115,8 @@ function formatCompactPoly(h) {
     : String(h.firstSafeStep || '').slice(0, 220);
   return [
     `Seq=#${h.sessionSeq ?? 0} | PrevMode=${prevMode} (entered=${h.tradesEnteredLastTurn ?? 0}, zeroStreak=${zeroStreak})`,
-    `PrevSummary=${String(h.lastSummary || '').slice(0, 180)}`,
+    `PrevSummary=${String(h.lastSummary || '').slice(0, 120)}`,
     `RecommendedNextMode=${nextMode} | ActiveSkipCooldowns=${skips}`,
-    `WatchPositions=${Array.isArray(h.watchPositions) && h.watchPositions.length > 0 ? h.watchPositions.join(' ; ') : 'none'}`,
     `FirstSafeStep=${firstStep}`,
   ].join('\n');
 }
@@ -573,7 +572,9 @@ function main() {
   }
 
   const nextCycleSeq = (handoff?.sessionSeq ?? 0) + 1;
+  const portfolioSnap = readHudPortfolioSnapshot(paths.dbPath, 3) || {};
   const hudAfter = writeHudSnapshot(paths.stateDir, {
+    ...portfolioSnap,
     seq: nextCycleSeq,
     relayCount: nextRelayCount,
     maxRelays: MAX_RELAYS_PER_SESSION,

@@ -1,28 +1,21 @@
 'use strict';
 
 /**
- * poly-hud-writer.cjs — Zero-lag Producer for PolyKit Metal TUI `statusLine` & OSC 0 Tab Title.
- *
- * Writes pre-rendered `<stateDir>/hud.ansi` (< 512 bytes) atomically so `/bin/sh` consumer
- * `poly-statusline.sh` renders in ~8-12ms with 0 SQLite locks, 0 network calls, and 0 LLM tokens.
+ * poly-hud-writer.cjs — Zero-lag Producer for PolyKit Metal 1-Tab Quant Cockpit `statusLine` & OSC 0 Tab Title.
+ * Writes pre-rendered `<stateDir>/hud.ansi` (header + up to 3 top open positions + footer) atomically.
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 
 const ANSI = {
-  reset: '\x1b[0m',
-  bold: '\x1b[1m',
-  dim: '\x1b[2m',
-  green: '\x1b[32m',
-  yellow: '\x1b[33m',
-  red: '\x1b[31m',
-  cyan: '\x1b[36m',
+  reset: '\x1b[0m', bold: '\x1b[1m', dim: '\x1b[2m',
+  green: '\x1b[32m', yellow: '\x1b[33m', red: '\x1b[31m', cyan: '\x1b[36m',
 };
 
 function atomicWriteFile(filePath, content, mode = 0o600) {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, content, { encoding: 'utf8', mode });
   fs.renameSync(tmp, filePath);
@@ -30,9 +23,7 @@ function atomicWriteFile(filePath, content, mode = 0o600) {
 
 function postureColor(mode) {
   const m = String(mode || 'CHINH_CHIEN').toUpperCase();
-  if (m === 'AN_BINH') return ANSI.red;
-  if (m === 'THU_QUAN' || m === 'PHONG_NGU') return ANSI.yellow;
-  return ANSI.green;
+  return m === 'AN_BINH' ? ANSI.red : m === 'THU_QUAN' || m === 'PHONG_NGU' ? ANSI.yellow : ANSI.green;
 }
 
 function fmtSignedUsd(val) {
@@ -43,14 +34,75 @@ function fmtSignedUsd(val) {
   return `${color}${sign}$${Math.abs(n).toFixed(2)}${ANSI.reset}`;
 }
 
+function fmtEquity(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return null;
+  return `${ANSI.bold}${n >= 1000 ? ANSI.green : ANSI.yellow}$${n.toFixed(2)}${ANSI.reset}`;
+}
+
 function cleanText(val, fallback) {
-  const s = String(val ?? fallback).replace(/[\x00-\x1f\x7f]/g, '').trim();
-  return s || fallback;
+  return String(val ?? fallback).replace(/[\x00-\x1f\x7f]/g, '').trim() || fallback;
+}
+
+function readHudPortfolioSnapshot(dbPath, limit = 3) {
+  if (!dbPath || !fs.existsSync(dbPath)) return null;
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { open: true, readOnly: true });
+    db.exec('PRAGMA busy_timeout = 1500;');
+    const cols = new Set(db.prepare('PRAGMA table_info(paper_trades_v3)').all().map((c) => c.name));
+    if (!cols.has('status')) return null;
+    const activeSql = cols.has('mode') ? " AND COALESCE(mode, 'active') = 'active'" : '';
+    const mtmCol = cols.has('mtm_pnl') ? 'COALESCE(SUM(mtm_pnl), 0)' : '0';
+    const openRow = db.prepare(`SELECT COUNT(*) AS cnt, ${mtmCol} AS mtm FROM paper_trades_v3 WHERE status = 'open'${activeSql}`).get();
+    const closedRow = db.prepare(`SELECT COALESCE(SUM(pnl), 0) AS total FROM paper_trades_v3 WHERE status = 'closed'${activeSql}`).get();
+    const rows = cols.has('mtm_pnl')
+      ? db
+          .prepare(
+            `SELECT id, market_id, theme, side, size_usd, entry_price, mtm_price, mtm_pnl, strategy
+             FROM paper_trades_v3 WHERE status = 'open'${activeSql}
+             ORDER BY ABS(COALESCE(mtm_pnl, 0)) DESC, created_at DESC LIMIT ?`,
+          )
+          .all(limit)
+      : [];
+    const openCount = Number(openRow?.cnt ?? rows.length);
+    const openMtm = Number(openRow?.mtm ?? 0);
+    const totalClosedPnl = Number(closedRow?.total ?? 0);
+    return {
+      openPositions: openCount,
+      openMtm,
+      equity: 1000 + totalClosedPnl + openMtm,
+      topPositions: rows.map((r) => ({
+        label: cleanText(r.theme || r.strategy || r.market_id || r.id, 'pos'),
+        side: cleanText(r.side, 'YES').toUpperCase(),
+        sizeUsd: Number(r.size_usd || 0),
+        entryPrice: Number(r.entry_price || 0),
+        markPrice: Number(r.mtm_price ?? r.entry_price ?? 0),
+        mtmPnl: Number(r.mtm_pnl || 0),
+      })),
+    };
+  } catch {
+    return null;
+  } finally {
+    try { db?.close(); } catch { /* ignore */ }
+  }
+}
+
+function formatPositionLine(pos, idx) {
+  const label = cleanText(pos?.label || pos?.theme || pos?.market_id, 'pos').slice(0, 24).padEnd(24, ' ');
+  const side = cleanText(pos?.side, 'YES').toUpperCase().slice(0, 4).padEnd(4, ' ');
+  const sizeNum = Number(pos?.sizeUsd ?? pos?.size_usd ?? 0);
+  const size = `$${(Number.isFinite(sizeNum) ? sizeNum : 0).toFixed(0)}`.padStart(4, ' ');
+  const epNum = Number(pos?.entryPrice ?? pos?.entry_price ?? 0);
+  const mkNum = Number(pos?.markPrice ?? pos?.mtm_price ?? epNum);
+  const ep = (Number.isFinite(epNum) ? epNum : 0).toFixed(3);
+  const mk = (Number.isFinite(mkNum) ? mkNum : 0).toFixed(3);
+  return `${ANSI.dim}  ${idx + 1}.${ANSI.reset} ${label} ${ANSI.cyan}${side}${ANSI.reset} ${size}  ${ep}->${mk}  ${fmtSignedUsd(pos?.mtmPnl ?? pos?.mtm_pnl ?? 0)}`;
 }
 
 function formatHudLines(state) {
   const posture = cleanText(state.posture, 'CHINH_CHIEN').toUpperCase();
-  const pCol = postureColor(posture);
   const openPos = Number.isFinite(Number(state.openPositions)) ? Number(state.openPositions) : 0;
   const maxPos = Number.isFinite(Number(state.maxPositions)) ? Number(state.maxPositions) : 8;
   const ambush = Number.isFinite(Number(state.ambushCount)) ? Number(state.ambushCount) : 0;
@@ -58,11 +110,16 @@ function formatHudLines(state) {
     state.brierScore !== null && state.brierScore !== undefined && Number.isFinite(Number(state.brierScore))
       ? Number(state.brierScore).toFixed(3)
       : 'n/a';
+  const eqText = fmtEquity(state.equity);
+  const eqSeg = eqText ? `Eq ${eqText} | ` : '';
 
   const line1 =
-    `${ANSI.bold}${pCol}[${posture}]${ANSI.reset} ` +
-    `Pos ${openPos}/${maxPos} | Daily ${fmtSignedUsd(state.dailyPnl)} | MTM ${fmtSignedUsd(state.openMtm)} | ` +
+    `${ANSI.bold}${postureColor(posture)}[${posture}]${ANSI.reset} ` +
+    `${eqSeg}Pos ${openPos}/${maxPos} | Daily ${fmtSignedUsd(state.dailyPnl)} | MTM ${fmtSignedUsd(state.openMtm)} | ` +
     `Ambush ${ANSI.cyan}${ambush}${ANSI.reset} | Brier ${brier}`;
+
+  const rawTop = Array.isArray(state.topPositions) ? state.topPositions.slice(0, 3) : [];
+  const positionLines = rawTop.map((pos, idx) => formatPositionLine(pos, idx));
 
   const lastMode = cleanText(state.lastMode, 'watch');
   const nextMode = cleanText(state.nextMode, lastMode);
@@ -75,10 +132,8 @@ function formatHudLines(state) {
   const status = cleanText(state.status, 'ACTIVE');
   const sCol = /HW|BRAKE|HALT|ERR/i.test(status) ? ANSI.red : /COOL|SLEEP/i.test(status) ? ANSI.yellow : ANSI.green;
 
-  const line2 =
-    `${ANSI.dim}Mode:${ANSI.reset} ${modeFlow} | Seq ${seq}${relayPart} | ${sCol}${status}${ANSI.reset}`;
-
-  return { line1, line2 };
+  const line2 = `${ANSI.dim}Mode:${ANSI.reset} ${modeFlow} | Seq ${seq}${relayPart} | ${sCol}${status}${ANSI.reset}`;
+  return { line1, positionLines, line2, lines: [line1, ...positionLines, line2] };
 }
 
 function writeHudSnapshot(stateDir, patch = {}) {
@@ -88,17 +143,13 @@ function writeHudSnapshot(stateDir, patch = {}) {
     const ansiPath = path.join(stateDir, 'hud.ansi');
     let prev = {};
     try {
-      if (fs.existsSync(jsonPath)) {
-        prev = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-      }
-    } catch {
-      prev = {};
-    }
+      if (fs.existsSync(jsonPath)) prev = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    } catch { prev = {}; }
     const next = { ...prev, ...patch, updatedAtMs: Date.now() };
-    const { line1, line2 } = formatHudLines(next);
+    const { line1, positionLines, line2, lines } = formatHudLines(next);
     atomicWriteFile(jsonPath, `${JSON.stringify(next)}\n`, 0o600);
-    atomicWriteFile(ansiPath, `${line1}\n${line2}\n`, 0o600);
-    return { state: next, line1, line2 };
+    atomicWriteFile(ansiPath, `${lines.join('\n')}\n`, 0o600);
+    return { state: next, line1, positionLines, line2, lines };
   } catch {
     return null;
   }
@@ -113,14 +164,11 @@ function emitTerminalTabTitle(state) {
     const daily = Number(state?.dailyPnl ?? 0);
     const sign = daily > 0 ? '+' : daily < 0 ? '-' : '';
     const seq = Number.isFinite(Number(state?.seq)) ? `#${Number(state.seq)}` : '';
-    const raw = `[${posture}] ${openPos}/${maxPos} ${sign}$${Math.abs(daily).toFixed(1)} ${seq}`.trim();
-    const safe = raw.replace(/[\x00-\x1f\x7f]/g, '');
+    const safe = `[${posture}] ${openPos}/${maxPos} ${sign}$${Math.abs(daily).toFixed(1)} ${seq}`
+      .trim()
+      .replace(/[\x00-\x1f\x7f]/g, '');
     const fd = fs.openSync('/dev/tty', 'w');
-    try {
-      fs.writeSync(fd, `\x1b]0;${safe}\x07`);
-    } finally {
-      fs.closeSync(fd);
-    }
+    try { fs.writeSync(fd, `\x1b]0;${safe}\x07`); } finally { fs.closeSync(fd); }
     return true;
   } catch {
     return false;
@@ -132,4 +180,5 @@ module.exports = {
   formatHudLines,
   emitTerminalTabTitle,
   atomicWriteFile,
+  readHudPortfolioSnapshot,
 };
