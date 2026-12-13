@@ -4,7 +4,7 @@
 # Key speedups over default llama-server:
 #   1. MTP Speculative Decoding (--spec-type draft-mtp --spec-draft-n-max 3) -> +1.8x-2.6x decode tok/s
 #   2. FlashAttention + quantized KV Cache (--flash-attn on --kv-unified) -> +35% prefill, -45% VRAM
-#   3. Large CUDA batch/ubatch + prefix cache reuse (--cache-reuse 256 --no-reasoning-preserve)
+#   3. Large CUDA batch/ubatch + prefix cache reuse (--cache-reuse 256 --reasoning-preserve)
 #   4. Bounded thinking budget (--reasoning-budget) to preserve deep reasoning while cutting infinite <think> loops
 #   5. Auto-detects VRAM via nvidia-smi (G4/H100: 100% VRAM q8_0/q8_0; L4: q4_0/q4_0 + CPU token_embd)
 #   6. Optional Cloudflare Tunnel with --protocol http2 for jitter-free SSE token streaming
@@ -74,17 +74,32 @@ fi
 GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | awk 'NR==1{print}' || true)"
 GPU_NAME="${GPU_NAME:-Unknown GPU}"
 
-if (( VRAM_MB >= 66560 )); then
-  # G4 96GB (97887 MiB) / H100 80GB (81559 MiB): 100% VRAM (0 CPU -ot spill), symmetric q8_0/q8_0 KV, 3x131k unified pool
-  CTX_SIZE="${CTX_SIZE:-393216}"
+if (( VRAM_MB >= 92160 )); then
+  # G4 96GB (97887 MiB): 100% VRAM-resident 8-slot unified KV (1.04M ctx = 8x131k, q8_0/q8_0),
+  # --no-cache-idle-slots avoids GPU->RAM thrash; 48 GiB RAM overflow handles >8 burst sessions.
+  CTX_SIZE="${CTX_SIZE:-1048576}"
   PER_SLOT_CTX="${PER_SLOT_CTX:-131072}"
-  PARALLEL="${PARALLEL:-3}"
+  PARALLEL="${PARALLEL:-8}"
   KV_TYPE_K="${KV_TYPE_K:-q8_0}"
   KV_TYPE_V="${KV_TYPE_V:-q8_0}"
   BATCH_SIZE="${BATCH_SIZE:-4096}"
   UBATCH_SIZE="${UBATCH_SIZE:-1024}"
   CPU_EMBD="${CPU_EMBD:-0}"
-  CACHE_RAM="${CACHE_RAM:-4096}"
+  CACHE_RAM="${CACHE_RAM:-49152}"
+  CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-0}"
+  DEFAULT_RBUDGET=2048
+elif (( VRAM_MB >= 66560 )); then
+  # H100 80GB (81559 MiB): 100% VRAM-resident 5-slot unified KV (655k ctx = 5x131k, q8_0/q8_0), no idle thrash.
+  CTX_SIZE="${CTX_SIZE:-655360}"
+  PER_SLOT_CTX="${PER_SLOT_CTX:-131072}"
+  PARALLEL="${PARALLEL:-5}"
+  KV_TYPE_K="${KV_TYPE_K:-q8_0}"
+  KV_TYPE_V="${KV_TYPE_V:-q8_0}"
+  BATCH_SIZE="${BATCH_SIZE:-4096}"
+  UBATCH_SIZE="${UBATCH_SIZE:-1024}"
+  CPU_EMBD="${CPU_EMBD:-0}"
+  CACHE_RAM="${CACHE_RAM:-32768}"
+  CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-0}"
   DEFAULT_RBUDGET=2048
 elif (( VRAM_MB >= 35840 )); then
   # A100 40GB: Engram token embd in CPU RAM + 3 concurrent slots
@@ -96,7 +111,8 @@ elif (( VRAM_MB >= 35840 )); then
   BATCH_SIZE="${BATCH_SIZE:-2048}"
   UBATCH_SIZE="${UBATCH_SIZE:-512}"
   CPU_EMBD="${CPU_EMBD:-1}"
-  CACHE_RAM="${CACHE_RAM:-4096}"
+  CACHE_RAM="${CACHE_RAM:-16384}"
+  CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-1}"
   DEFAULT_RBUDGET=1536
 else
   # L4 24GB: q4_0/q4_0 KV + CPU token_embd fits 3 warm slots inside 131k unified pool with CUDA headroom.
@@ -108,7 +124,8 @@ else
   BATCH_SIZE="${BATCH_SIZE:-2048}"
   UBATCH_SIZE="${UBATCH_SIZE:-512}"
   CPU_EMBD="${CPU_EMBD:-1}"
-  CACHE_RAM="${CACHE_RAM:-4096}"
+  CACHE_RAM="${CACHE_RAM:-8192}"
+  CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-1}"
   DEFAULT_RBUDGET=1536
 fi
 
@@ -127,6 +144,23 @@ REASONING_BUDGET="${RAW_RBUDGET}"
 if ! [[ "${CACHE_RAM}" =~ ^[0-9]+$ ]]; then
   echo "[colab-max-speed] ERROR: invalid CACHE_RAM='${CACHE_RAM}' (expected integer >= 0)" >&2
   exit 2
+fi
+CACHE_RAM="$(( 10#${CACHE_RAM} ))"
+CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-0}"
+if [[ "${CACHE_IDLE_SLOTS}" != "0" && "${CACHE_IDLE_SLOTS}" != "1" ]]; then
+  echo "[colab-max-speed] ERROR: invalid CACHE_IDLE_SLOTS='${CACHE_IDLE_SLOTS}' (expected 0 or 1)" >&2
+  exit 2
+fi
+# Clamp CACHE_RAM against host /proc/meminfo so small-RAM hosts never OOM
+if [[ -r /proc/meminfo ]]; then
+  HOST_RAM_MB="$(awk '/^MemTotal:/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
+  if (( HOST_RAM_MB > 0 )); then
+    RESERVE_MB=$(( VRAM_MB >= 66560 ? 65536 : 36864 ))
+    MAX_SAFE_CRAM=$(( HOST_RAM_MB > RESERVE_MB ? ((HOST_RAM_MB - RESERVE_MB) / 4096) * 4096 : 0 ))
+    if (( CACHE_RAM > MAX_SAFE_CRAM )); then
+      CACHE_RAM="${MAX_SAFE_CRAM}"
+    fi
+  fi
 fi
 
 HELP_OUT=""
@@ -155,7 +189,7 @@ ARGS=(
   --parallel "${PARALLEL}"
   --kv-unified
   --cont-batching
-  --slot-prompt-similarity 0.5
+  --slot-prompt-similarity 0.1
   --cache-reuse 256
   -ngl 99
   --flash-attn on
@@ -176,15 +210,31 @@ has_flag "--lazy-mode" && ARGS+=(--lazy-mode off)
 has_flag "--fit" && ARGS+=(--fit off)
 has_flag "--kv-unified-per-slot" && ARGS+=(--kv-unified-per-slot "${PER_SLOT_CTX}")
 has_flag "--cache-ram" && ARGS+=(--cache-ram "${CACHE_RAM}")
-if (( CACHE_RAM > 0 )); then
+if [[ "${CACHE_IDLE_SLOTS}" == "1" ]] && (( 10#${CACHE_RAM} > 0 )); then
   has_flag "--cache-idle-slots" && ARGS+=(--cache-idle-slots)
+else
+  has_flag "--no-cache-idle-slots" && ARGS+=(--no-cache-idle-slots)
+fi
+if has_flag "--threads" && has_flag "--threads-batch"; then
+  NCPU="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 12)"
+  if [[ "${CPU_EMBD}" == "0" ]]; then
+    GEN_T=$(( NCPU / 4 )); (( GEN_T < 4 )) && GEN_T=4; (( GEN_T > 12 )) && GEN_T=12
+    BATCH_T=$(( NCPU / 2 )); (( BATCH_T < 8 )) && BATCH_T=8; (( BATCH_T > 24 )) && BATCH_T=24
+    ARGS+=(--threads "${GEN_T}" --threads-batch "${BATCH_T}")
+    has_flag "--poll" && ARGS+=(--poll 0)
+  else
+    GEN_T=$(( NCPU / 2 )); (( GEN_T < 4 )) && GEN_T=4
+    BATCH_T=$(( NCPU >= 8 ? NCPU - 2 : NCPU ))
+    ARGS+=(--threads "${GEN_T}" --threads-batch "${BATCH_T}")
+    has_flag "--poll" && ARGS+=(--poll 50)
+  fi
 fi
 if has_flag "--spec-type"; then
   ARGS+=(--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.50)
   has_flag "--cache-type-k-draft" && ARGS+=(--cache-type-k-draft "${KV_TYPE_K}")
   has_flag "--cache-type-v-draft" && ARGS+=(--cache-type-v-draft "${KV_TYPE_V}")
 fi
-has_flag "--no-reasoning-preserve" && ARGS+=(--no-reasoning-preserve)
+has_flag "--reasoning-preserve" && ARGS+=(--reasoning-preserve)
 has_flag "--reasoning-budget" && ARGS+=(--reasoning-budget "${REASONING_BUDGET}")
 
 if [[ "${CPU_EMBD}" == "1" ]]; then

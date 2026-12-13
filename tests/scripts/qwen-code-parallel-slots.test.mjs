@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { resolveBackendEndpoint, resolveQwenCodeConfig } from '../../scripts/core-auto/qwen-code.mjs';
 import { claimMissionForSlot, readActiveLeases, releaseSlotLease } from '../../scripts/core-auto/mission-lease.mjs';
 import { runSafeMainMerge } from '../../scripts/core-auto/safe-main-merge.mjs';
@@ -120,14 +120,48 @@ test('runSafeMainMerge serializes 2 worktree slots with automatic rebase onto ad
   }
 });
 
-test('colab-max-speed-server.sh configures L4 24GB for 2-tab + subagent concurrency without idle slot eviction', () => {
-  const sh = fs.readFileSync(path.join(REPO_ROOT, 'scripts/core-auto/colab-max-speed-server.sh'), 'utf8');
-  assert.match(sh, /PARALLEL="\$\{PARALLEL:-3\}"/);
-  assert.match(sh, /KV_TYPE_K="\$\{KV_TYPE_K:-q8_0\}"/);
-  assert.match(sh, /KV_TYPE_V="\$\{KV_TYPE_V:-q4_0\}"/);
-  assert.match(sh, /--slot-prompt-similarity 0\.5/);
-  assert.match(sh, /--cont-batching/);
-  assert.doesNotMatch(sh, /--no-cache-idle-slots/);
+test('colab-max-speed-server.sh emits tier-accurate flags for G4 96GB (8-slot VRAM-resident), H100 80GB (5-slot), and L4 24GB', () => {
+  const shPath = path.join(REPO_ROOT, 'scripts/core-auto/colab-max-speed-server.sh');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-sh-test-'));
+  try {
+    const stubBin = path.join(tmpDir, 'llama-server');
+    fs.writeFileSync(
+      stubBin,
+      '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo "--load-mode --lazy-mode --fit --kv-unified-per-slot --cache-ram --cache-idle-slots --no-cache-idle-slots --spec-type --cache-type-k-draft --cache-type-v-draft --reasoning-preserve --reasoning-budget --threads --threads-batch --poll"; exit 0; fi\nprintf "%s\n" "$*"\n',
+      { mode: 0o755 },
+    );
+    const runTier = (vramMb) => {
+      const r = spawnSync('bash', [shPath], {
+        env: { ...process.env, LLAMA_BIN: stubBin, MODEL_PATH: '/tmp/fake.gguf', VRAM_MB: String(vramMb), ENABLE_TUNNEL: '0' },
+        encoding: 'utf8',
+      });
+      assert.equal(r.status, 0, `tier VRAM_MB=${vramMb} failed: ${r.stderr}`);
+      return r.stdout;
+    };
+    const g4 = runTier(97887);
+    assert.match(g4, /--parallel 8/);
+    assert.match(g4, /--ctx-size 1048576/);
+    assert.match(g4, /--cache-type-k q8_0 --cache-type-v q8_0/);
+    assert.match(g4, /--no-cache-idle-slots/);
+    assert.match(g4, /--slot-prompt-similarity 0\.1/);
+    assert.match(g4, /--reasoning-preserve/);
+    assert.match(g4, /--poll 0/);
+
+    const h100 = runTier(81559);
+    assert.match(h100, /--parallel 5/);
+    assert.match(h100, /--ctx-size 655360/);
+    assert.match(h100, /--no-cache-idle-slots/);
+    assert.match(h100, /--reasoning-preserve/);
+
+    const l4 = runTier(23034);
+    assert.match(l4, /--parallel 3/);
+    assert.match(l4, /--ctx-size 131072/);
+    assert.match(l4, /--cache-type-k q4_0 --cache-type-v q4_0/);
+    assert.match(l4, /--slot-prompt-similarity 0\.1/);
+    assert.match(l4, /--reasoning-preserve/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('pickMissionForSlot honors claimed lease and gives Slot 2 a disjoint mission from Slot 1', () => {

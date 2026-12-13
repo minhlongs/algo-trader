@@ -2,7 +2,7 @@
 'use strict';
 /**
  * repeat-loop-breaker.cjs — Fleet-safe PreToolUse guard for Claude Code, Orca & Antigravity.
- *   1. Sliding-window (8 calls / 10m) repeat breaker: >=3x for mutating/test cmds, >=5x for read-only diagnostics.
+ *   1. Sliding-window (17 calls / 10m) repeat breaker: >=3x for mutating/test cmds, >=5x for read-only diagnostics.
  *   2. Blocks destructive force-push (`git -C ... push --force`, `-f`, or `+refspec`).
  *   3. Atomic state writes (tmp + rename), opportunistic 24h GC, fail-closed (exit 2) on malformed JSON.
  */
@@ -20,7 +20,8 @@ function getStateDir() {
 }
 
 function stateKeyFor(cwd, sessionId) {
-  const raw = `${path.resolve(cwd || process.cwd())}|${sessionId || process.env.ORCA_PANE_KEY || `pid-${process.ppid || 0}`}`;
+  const sid = String(sessionId || '').trim();
+  const raw = sid ? `sid:${sid}` : `${path.resolve(cwd || process.cwd())}|${process.env.ORCA_PANE_KEY || `pid-${process.ppid || 0}`}`;
   return crypto.createHash('sha1').update(raw).digest('hex').slice(0, 12);
 }
 
@@ -232,46 +233,93 @@ function evaluatePreTool(payload, opts = {}) {
   const cmd = String(input?.command || input?.cmd || input?.CommandLine || '').trim();
   if (!cmd) return { blocked: false };
 
-  if (isForcePushCommand(cmd)) {
-    return {
-      blocked: true,
-      code: 'POTETO_FORCE_PUSH_BLOCKED',
-      reason: 'Destructive git force-push (`--force`, `-f`, or `+refspec`) is blocked by global Poteto Trust-Gate.',
-    };
-  }
-
   const norm = cmd.replace(/\s+/g, ' ');
   const stateDir = getStateDir();
   const file = path.join(stateDir, `loop-${stateKeyFor(cwd, sessionId)}.json`);
   const now = Number(opts.nowMs || Date.now());
+  const HARD_STOP_CONSECUTIVE = Math.max(3, Number(process.env.POTETO_HARD_STOP_BLOCKS || 5) || 5);
+  const HARD_STOP_TOTAL = Math.max(HARD_STOP_CONSECUTIVE + 3, Number(process.env.POTETO_HARD_STOP_TOTAL_BLOCKS || 8) || 8);
   let history = [];
+  let consecutiveBlocked = 0;
+  let totalBlocked = 0;
   try {
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (Array.isArray(parsed?.history)) {
         history = parsed.history.filter((e) => e && typeof e.cmd === 'string' && now - Number(e.ts || 0) < WINDOW_MS);
       }
+      if (now - Number(parsed?.updatedAtMs || 0) < WINDOW_MS) {
+        if (Number.isFinite(Number(parsed?.consecutiveBlocked))) {
+          consecutiveBlocked = Math.max(0, Math.floor(Number(parsed.consecutiveBlocked)));
+        }
+        if (Number.isFinite(Number(parsed?.totalBlocked))) {
+          totalBlocked = Math.max(0, Math.floor(Number(parsed.totalBlocked)));
+        }
+      }
     }
   } catch {
     history = [];
+    consecutiveBlocked = 0;
+    totalBlocked = 0;
+  }
+
+  if (isForcePushCommand(cmd)) {
+    const nextConsecutive = consecutiveBlocked + 1;
+    const nextTotal = totalBlocked + 1;
+    const hardStop = nextConsecutive >= HARD_STOP_CONSECUTIVE || nextTotal >= HARD_STOP_TOTAL;
+    try {
+      writeAtomicJson(file, {
+        history: hardStop ? [] : history,
+        consecutiveBlocked: hardStop ? 0 : nextConsecutive,
+        totalBlocked: hardStop ? 0 : nextTotal,
+        updatedAtMs: now,
+      });
+    } catch {
+      // Non-fatal state write
+    }
+    return {
+      blocked: true,
+      hardStop,
+      consecutiveBlocked: nextConsecutive,
+      code: 'POTETO_FORCE_PUSH_BLOCKED',
+      reason: 'Destructive git force-push (`--force`, `-f`, or `+refspec`) is blocked by global Poteto Trust-Gate.',
+    };
   }
 
   history.push({ cmd: norm, ts: now });
-  if (history.length > 8) history = history.slice(-8);
+  // 17-call window catches both 3-command and 4-command cyclic loops (including read-only limit=5)
+  if (history.length > 17) history = history.slice(-17);
   const repeatCount = history.filter((e) => e.cmd === norm).length;
+  const limit = READ_ONLY_CMD_RE.test(norm) ? 5 : 3;
+  const isRepeatBlocked = repeatCount >= limit;
+  // Gentle decay (-1 instead of instant 0) prevents 1 benign `pwd`/`ls` from resetting a wedged loop
+  const nextConsecutive = isRepeatBlocked ? consecutiveBlocked + 1 : Math.max(0, consecutiveBlocked - 1);
+  const nextTotal = isRepeatBlocked ? totalBlocked + 1 : totalBlocked;
+  const hardStop = isRepeatBlocked && (nextConsecutive >= HARD_STOP_CONSECUTIVE || nextTotal >= HARD_STOP_TOTAL);
+
   try {
-    writeAtomicJson(file, { history, updatedAtMs: now });
+    // Reset counters once hard-stop fires so a future resumed turn starts fresh
+    writeAtomicJson(file, {
+      history: hardStop ? [] : history,
+      consecutiveBlocked: hardStop ? 0 : nextConsecutive,
+      totalBlocked: hardStop ? 0 : nextTotal,
+      updatedAtMs: now,
+    });
     pruneOldStateFiles(stateDir, now);
   } catch {
     // Non-fatal state write
   }
 
-  const limit = READ_ONLY_CMD_RE.test(norm) ? 5 : 3;
-  if (repeatCount >= limit) {
+  if (isRepeatBlocked) {
     return {
       blocked: true,
+      hardStop,
+      consecutiveBlocked: nextConsecutive,
+      totalBlocked: nextTotal,
       code: 'POTETO_REPEAT_TOOL_LOOP',
-      reason: `Ran identical command "${norm.slice(0, 80)}" ${repeatCount} times in last ${history.length} calls (limit=${limit}). Stop looping — inspect root cause or finish turn.`,
+      reason: hardStop
+        ? `Hard-stopping wedged command loop "${norm.slice(0, 80)}" after ${nextConsecutive} consecutive / ${nextTotal} total blocked attempts to protect GPU.`
+        : `Ran identical command "${norm.slice(0, 80)}" ${repeatCount} times in last ${history.length} calls (limit=${limit}, blocked=${nextConsecutive}/${HARD_STOP_CONSECUTIVE}, total=${nextTotal}/${HARD_STOP_TOTAL}). Stop looping — switch command or finish turn.`,
     };
   }
   return { blocked: false };
@@ -284,6 +332,19 @@ if (require.main === module) {
     const payload = JSON.parse(raw);
     const res = evaluatePreTool(payload);
     if (res.blocked) {
+      if (res.hardStop) {
+        const msg = `[POTETO-GUARD ${res.code}_HARD_STOP] ${res.reason}`;
+        process.stdout.write(JSON.stringify({
+          continue: false,
+          stopReason: msg,
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: msg,
+          },
+        }) + '\n');
+        process.exit(0);
+      }
       process.stderr.write(`[POTETO-GUARD ${res.code}] ${res.reason}\n`);
       process.exit(2);
     }

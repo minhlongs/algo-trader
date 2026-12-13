@@ -159,3 +159,54 @@ test('P0 #5 + P0 #6 + P0 #7: missing node_modules fails closed, SQLite LOWER(sta
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('repeat-loop-breaker catches 3/4-cmd cyclic loops, resists single-call reset, and emits permissionDecision=deny + continue=false on hard-stop CLI', () => {
+  const { evaluatePreTool, resetLoopState } = require(LOOP_BREAKER);
+  const sid = `cyclic-test-${Date.now()}`;
+  const cwd = '/tmp/poteto-cyclic-test';
+  resetLoopState(cwd, sid);
+
+  // 1) 4-command read-only cyclic loop (limit=5) must trip within 17-call window
+  for (let round = 0; round < 4; round += 1) {
+    for (const cmd of ['git status', 'git diff', 'git log -n 1', 'git branch']) {
+      const r = evaluatePreTool({ tool_name: 'Bash', tool_input: { command: cmd }, cwd, session_id: sid });
+      assert.equal(r.blocked, false, `unexpected block on round ${round} ${cmd}`);
+    }
+  }
+  const ro5 = evaluatePreTool({ tool_name: 'Bash', tool_input: { command: 'git status' }, cwd, session_id: sid });
+  assert.equal(ro5.blocked, true, '4-command read-only cycle must block on 5th repeat');
+  resetLoopState(cwd, sid);
+
+  // 2) 3-command mutating/test loop + single benign command bypass attempt must still hard-stop & CLI must emit permissionDecision=deny
+  for (const cmd of ['npx jest a.ts', 'npx jest b.ts', 'npx jest c.ts', 'npx jest a.ts', 'npx jest b.ts', 'npx jest c.ts']) {
+    assert.equal(evaluatePreTool({ tool_name: 'Bash', tool_input: { command: cmd }, cwd, session_id: sid }).blocked, false);
+  }
+  // 4 blocked attempts, then 1 benign `echo ok` (decays 4->3, NOT 0!), then 2 more blocked -> 5th consecutive triggers hardStop via real CLI
+  for (let i = 0; i < 4; i += 1) {
+    const cmd = ['npx jest a.ts', 'npx jest b.ts', 'npx jest c.ts'][i % 3];
+    const r = evaluatePreTool({ tool_name: 'Bash', tool_input: { command: cmd }, cwd, session_id: sid });
+    assert.equal(r.blocked, true);
+    assert.equal(r.hardStop, false);
+  }
+  // Single allowed command must NOT reset consecutiveBlocked to 0
+  assert.equal(evaluatePreTool({ tool_name: 'Bash', tool_input: { command: 'echo ok' }, cwd, session_id: sid }).blocked, false);
+  const r4 = evaluatePreTool({ tool_name: 'Bash', tool_input: { command: 'npx jest a.ts' }, cwd, session_id: sid });
+  assert.equal(r4.blocked, true);
+  assert.equal(r4.consecutiveBlocked, 4);
+  assert.equal(r4.hardStop, false);
+
+  // 5th consecutive via real subprocess CLI must exit 0 AND emit BOTH continue=false AND hookSpecificOutput.permissionDecision=deny
+  const cliPayload = JSON.stringify({
+    tool_name: 'Bash',
+    tool_input: { command: 'npx jest b.ts' },
+    cwd,
+    session_id: sid,
+  });
+  const cliRes = spawnSync(process.execPath, [LOOP_BREAKER], { input: cliPayload, encoding: 'utf8' });
+  assert.equal(cliRes.status, 0, `expected exit 0 on hard-stop, got ${cliRes.status}: ${cliRes.stderr}`);
+  const out = JSON.parse(cliRes.stdout.trim());
+  assert.equal(out.continue, false);
+  assert.equal(out.hookSpecificOutput?.hookEventName, 'PreToolUse');
+  assert.equal(out.hookSpecificOutput?.permissionDecision, 'deny');
+  resetLoopState(cwd, sid);
+});
