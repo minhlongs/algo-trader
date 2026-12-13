@@ -32,7 +32,10 @@ export function checkBlastRadiusGate(worktreePath, opts = {}) {
   const maxTestLines = parseBoundedInt(opts.maxTestLines ?? process.env.QWEN_CODE_MAX_TEST_DIFF_LINES, 1500, 10);
   const allowPrefixes = Array.isArray(opts.allowPrefixes) ? opts.allowPrefixes : DEFAULT_ALLOW_PREFIXES;
   const enforceAllowlist = opts.enforceAllowlist ?? fs.existsSync(path.join(worktreePath, 'src', 'desk', 'paper-recorder'));
-  const diff = runGit(worktreePath, ['-c', 'core.quotepath=false', 'diff', '--numstat', '--no-renames', 'main..HEAD']);
+  const baseRef = typeof opts.baseRef === 'string' && /^[A-Za-z0-9._/~^-]+$/.test(opts.baseRef.trim())
+    ? opts.baseRef.trim()
+    : 'main';
+  const diff = runGit(worktreePath, ['-c', 'core.quotepath=false', 'diff', '--numstat', '--no-renames', `${baseRef}..HEAD`]);
   if (diff.status !== 0) return { ok: false, code: 'BLAST_RADIUS_DIFF_FAILED', message: diff.stderr || 'git diff --numstat failed' };
 
   let prodLines = 0;

@@ -84,6 +84,31 @@ test('runSafeMainMerge stageOnly=true (and QWEN_CODE_NO_LIVE_MERGE=1) validates 
     const last = lines[lines.length - 1];
     assert.equal(last.stagedOnly, true);
     assert.match(last.revertCmd, /git -C .* revert --no-edit /);
+
+    // Persistent `stage-only` flag file survives watchdog restarts without env var,
+    // and evaluates per-wave diff (HEAD~1..HEAD) across consecutive waves.
+    fs.writeFileSync(path.join(leaseDir, 'stage-only'), '24x7-neon-review\n', 'utf8');
+    fs.writeFileSync(path.join(wtPath, 'src/desk/paper-recorder/sample.ts'), 'export const v = 3;\n');
+    git(wtPath, ['add', '.']);
+    git(wtPath, ['commit', '-m', 'feat: wave 2']);
+    const wtHead2 = git(wtPath, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(
+      path.join(leaseDir, 'chain-core.json'),
+      JSON.stringify({ completedAgents: ['code-reviewer'], reviewedHeadSha: wtHead2 }),
+    );
+    const res2 = runSafeMainMerge({
+      mainRoot,
+      worktreePath: wtPath,
+      branch: 'slot-1',
+      slot: 1,
+      leaseRootDir: leaseDir,
+      skipTypeAndTest: true,
+      skipOos: true,
+      buildCommand: ['false'],
+    });
+    assert.equal(res2.ok, true);
+    assert.equal(res2.code, 'STAGED_ONLY');
+    assert.equal(git(mainRoot, ['rev-parse', 'HEAD']), initialMainSha);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

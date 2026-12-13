@@ -121,6 +121,7 @@ export function runSafeMainMerge({
   stageOnly = /^(1|true|yes)$/i.test(String(process.env.QWEN_CODE_NO_LIVE_MERGE || '').trim()),
   buildCommand = null,
 } = {}) {
+  const effectiveStageOnly = Boolean(stageOnly) || fs.existsSync(path.join(leaseRootDir, 'stage-only'));
   const lockDir = path.join(leaseRootDir, 'main-merge.lock');
   const releaseLock = acquireMainMergeLock(lockDir, slot);
   try {
@@ -202,10 +203,22 @@ export function runSafeMainMerge({
       return { ok: false, code: 'BRANCH_HEAD_MISMATCH', message: `Branch ${branch} does not match worktree HEAD.` };
     }
 
-    // Gate 1: Blast-radius diff cap (allowlist + file/LOC caps)
+    // Gate 1: Blast-radius diff cap (allowlist + file/LOC caps).
+    // In stageOnly (24/7 staging) mode, ALWAYS enforce the path allowlist & binary denylist
+    // across the full unmerged range (main..HEAD), then enforce per-wave file/LOC caps on HEAD~1..HEAD.
     let blast = { ok: true, filesChanged: 0, linesChanged: 0, changedFiles: [] };
     if (!skipBlastRadius) {
-      blast = checkBlastRadiusGate(worktreePath);
+      if (effectiveStageOnly) {
+        const fullAllowCheck = checkBlastRadiusGate(worktreePath, {
+          baseRef: 'main',
+          maxFiles: Number.MAX_SAFE_INTEGER,
+          maxLines: Number.MAX_SAFE_INTEGER,
+          maxTestLines: Number.MAX_SAFE_INTEGER,
+        });
+        if (!fullAllowCheck.ok) return fullAllowCheck;
+      }
+      const hasParent = effectiveStageOnly && runGit(worktreePath, ['rev-parse', '--verify', 'HEAD~1']).status === 0;
+      blast = checkBlastRadiusGate(worktreePath, hasParent ? { baseRef: 'HEAD~1' } : {});
       if (!blast.ok) return blast;
     }
 
@@ -224,7 +237,7 @@ export function runSafeMainMerge({
     }
 
     const prevMainSha = runGit(mainRoot, ['rev-parse', '--verify', 'HEAD']).stdout.trim();
-    if (stageOnly) {
+    if (effectiveStageOnly) {
       const stagedSha = execFileSync('git', ['-C', worktreePath, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
       releaseSlotLease({ leaseRootDir, slot });
       const auditPath = appendOvernightAudit(mainRoot, {
