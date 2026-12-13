@@ -33,7 +33,10 @@ export function evaluateDeterministicDevilGate(
 ): DeterministicDevilDecision | null {
   const cleanPrior = clampProb(priorProbYes);
   const sideBook = side === 'YES' ? report.yes : report.no;
-  const entryPx = sideBook.effectiveCostWithFee ?? sideBook.vwapPrice ?? sideBook.bestAsk;
+  // EVERGREEN-INVARIANT: sanitize non-finite entryPx — fall through the ?? chain on non-finite
+  // values so a corrupted effectiveCostWithFee doesn't mask valid vwapPrice/bestAsk fallbacks.
+  const entryPx = [sideBook.effectiveCostWithFee, sideBook.vwapPrice, sideBook.bestAsk]
+    .find((v): v is number => v != null && Number.isFinite(v)) ?? null;
 
   // 1. Hard Veto: UMA HIGH resolution ambiguity
   if (report.uma.riskLevel === 'HIGH') {
@@ -90,12 +93,15 @@ export function evaluateDeterministicDevilGate(
   }
 
   // 3. Hard Veto: Thin orderbook (cannot safely absorb target size within 4c)
-  const reqSize = Math.max(1, Number(sizeUsd || report.targetSizeUsd || 25));
-  if (!sideBook.sufficientDepth || sideBook.depthWithin4cUsd < reqSize) {
+  // EVERGREEN-INVARIANT: sanitize non-finite depthWithin4cUsd — NaN < reqSize is false (fail-open)
+  const reqSizeRaw = Number(sizeUsd || report.targetSizeUsd || 25);
+  const reqSize = Math.max(1, Number.isFinite(reqSizeRaw) ? reqSizeRaw : 25);
+  const depthD4c = Number.isFinite(sideBook.depthWithin4cUsd) ? sideBook.depthWithin4cUsd : 0;
+  if (!sideBook.sufficientDepth || depthD4c < reqSize) {
     return {
       verdict: 'KILL',
       adjPYes: cleanPrior,
-      reason: `deterministic-veto: thin book d4c=$${sideBook.depthWithin4cUsd.toFixed(0)} < $${reqSize.toFixed(0)}`.slice(0, 220),
+      reason: `deterministic-veto: thin book d4c=$${depthD4c.toFixed(0)} < $${reqSize.toFixed(0)}`.slice(0, 220),
       hardVeto: true,
     };
   }
