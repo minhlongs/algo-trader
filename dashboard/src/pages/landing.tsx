@@ -10,7 +10,6 @@ import { PublicNavbar } from '../components/public-navbar';
 import { Footer } from '../components/footer';
 import { HeroSoloQuant } from '../components/hero-solo-quant';
 import { PaperStatsCard } from '../components/paper-stats-card';
-import { COLORS } from '../lib/stitch-design-tokens';
 import { LANDING_COPY, type LandingLang } from './landing-copy';
 
 export function LandingSoloQuant() {
@@ -22,9 +21,9 @@ export function LandingSoloQuant() {
       onClick={() => setLang((l: LandingLang) => (l === 'en' ? 'vi' : 'en'))}
       className="flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-full border text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2"
       style={{
-        backgroundColor: `${COLORS.surface}CC`,
-        borderColor: COLORS.outline,
-        color: COLORS.onSurfaceVariant,
+        backgroundColor: 'var(--md-sys-color-surface)',
+        borderColor: 'var(--md-sys-color-outline-variant)',
+        color: 'var(--md-sys-color-on-surface-variant)',
       }}
       aria-label="Toggle language"
     >
@@ -48,8 +47,11 @@ export function LandingSoloQuant() {
 
   return (
     <div
-      className="min-h-screen font-sans"
-      style={{ backgroundColor: COLORS.bg, color: COLORS.onSurface }}
+      className="min-h-screen font-sans antialiased"
+      style={{
+        backgroundColor: 'var(--md-sys-color-background)',
+        color: 'var(--md-sys-color-on-surface)',
+      }}
     >
       <PublicNavbar rightSlot={langToggleNode} />
 
@@ -61,19 +63,22 @@ export function LandingSoloQuant() {
       <section className="py-16 px-4 sm:px-6 max-w-5xl mx-auto">
         <p
           className="text-xs uppercase tracking-[0.2em] mb-8"
-          style={{ color: COLORS.primary }}
+          style={{ color: 'var(--md-sys-color-primary)' }}
         >
           {t.principlesEyebrow}
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
           {t.principles.map((principleData) => (
             <div key={principleData.label} className="glass-card p-6">
-              <p className="font-bold text-sm mb-2" style={{ color: COLORS.onSurface }}>
+              <p
+                className="font-bold text-sm mb-2"
+                style={{ color: 'var(--md-sys-color-on-surface)' }}
+              >
                 {principleData.label}
               </p>
               <p
                 className="text-sm leading-relaxed"
-                style={{ color: COLORS.onSurfaceVariant }}
+                style={{ color: 'var(--md-sys-color-on-surface-variant)' }}
               >
                 {principleData.body}
               </p>
@@ -86,19 +91,19 @@ export function LandingSoloQuant() {
       <section className="py-16 px-4 sm:px-6 max-w-3xl mx-auto text-center">
         <p
           className="text-xs uppercase tracking-[0.2em] font-mono mb-3"
-          style={{ color: COLORS.primary }}
+          style={{ color: 'var(--md-sys-color-primary)' }}
         >
           {t.dualFunnelEyebrow}
         </p>
         <h3
           className="text-2xl sm:text-3xl font-bold mb-4 tracking-tight"
-          style={{ color: COLORS.onSurface }}
+          style={{ color: 'var(--md-sys-color-on-surface)' }}
         >
           {t.dualFunnelTitle}
         </h3>
         <p
           className="text-base mb-8 leading-relaxed"
-          style={{ color: COLORS.onSurfaceVariant }}
+          style={{ color: 'var(--md-sys-color-on-surface-variant)' }}
         >
           {t.dualFunnelBody}
         </p>
@@ -107,8 +112,8 @@ export function LandingSoloQuant() {
             to="/methodology"
             className="font-bold px-6 py-3 rounded transition-colors text-sm min-h-touch inline-flex items-center hover:opacity-90"
             style={{
-              backgroundColor: COLORS.primary,
-              color: COLORS.surface,
+              backgroundColor: 'var(--md-sys-color-primary)',
+              color: 'var(--md-sys-color-on-primary)',
             }}
           >
             {t.ctaMethodologyBtn}
@@ -117,9 +122,9 @@ export function LandingSoloQuant() {
             to="/pricing"
             className="font-bold px-6 py-3 rounded transition-colors text-sm min-h-touch inline-flex items-center hover:opacity-90"
             style={{
-              backgroundColor: COLORS.primaryContainer,
-              color: COLORS.onSurface,
-              border: `1px solid ${COLORS.primary}`,
+              backgroundColor: 'var(--md-sys-color-primary-container)',
+              color: 'var(--md-sys-color-on-primary-container)',
+              border: `1px solid var(--md-sys-color-primary)`,
             }}
           >
             {t.ctaPricingBtn}
@@ -128,8 +133,8 @@ export function LandingSoloQuant() {
             to="/signup?tier=free"
             className="font-semibold px-6 py-3 rounded transition-colors text-sm min-h-touch inline-flex items-center hover:text-white"
             style={{
-              border: `1px solid ${COLORS.outline}`,
-              color: COLORS.onSurfaceVariant,
+              border: `1px solid var(--md-sys-color-outline-variant)`,
+              color: 'var(--md-sys-color-on-surface-variant)',
             }}
           >
             {t.ctaSignupBtn}
@@ -138,8 +143,8 @@ export function LandingSoloQuant() {
             to="/manifesto"
             className="font-semibold px-6 py-3 rounded transition-colors text-sm min-h-touch inline-flex items-center hover:text-white"
             style={{
-              border: `1px solid ${COLORS.outline}`,
-              color: COLORS.onSurfaceVariant,
+              border: `1px solid var(--md-sys-color-outline-variant)`,
+              color: 'var(--md-sys-color-on-surface-variant)',
             }}
           >
             {t.ctaManifestoBtn}
@@ -150,8 +155,8 @@ export function LandingSoloQuant() {
             rel="noopener noreferrer"
             className="font-semibold px-6 py-3 rounded transition-colors text-sm min-h-touch inline-flex items-center"
             style={{
-              border: `1px solid ${COLORS.outline}`,
-              color: COLORS.onSurfaceVariant,
+              border: `1px solid var(--md-sys-color-outline-variant)`,
+              color: 'var(--md-sys-color-on-surface-variant)',
             }}
           >
             {t.viewSourceBtn}
