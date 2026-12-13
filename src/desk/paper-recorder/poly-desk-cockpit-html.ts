@@ -77,6 +77,7 @@ function drawSpark(vals) {
 }
 
 function render(d) {
+  d = d || {};
   pulse ^= 1;
   document.getElementById('dot').style.opacity = pulse ? '1' : '0.35';
   const pb = document.getElementById('posture');
@@ -99,7 +100,7 @@ function render(d) {
   if (mtmHist.length > 40) mtmHist.shift();
   drawSpark(mtmHist);
 
-  const oosPct = Math.min(100, Math.round((closed / 30) * 100));
+  const oosPct = Math.max(0, Math.min(100, Math.round((closed / 30) * 100)));
   document.getElementById('kpis').innerHTML = [
     ['Daily Realized PnL', (dailyPnl >= 0 ? '+' : '-') + '$' + Math.abs(dailyPnl).toFixed(2), dailyPnl >= 0 ? 'pos' : 'neg', 'Halt floor: -$50.00'],
     ['Open MTM PnL', (openMtm >= 0 ? '+' : '-') + '$' + Math.abs(openMtm).toFixed(2), openMtm >= 0 ? 'pos' : 'neg', openCnt + '/20 open ($' + expUsd.toFixed(0) + ')'],
