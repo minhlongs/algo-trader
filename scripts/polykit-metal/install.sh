@@ -6,6 +6,7 @@
 #   ./scripts/polykit-metal/install.sh                     # Full setup (llama + Qwen4 + shims + workspace)
 #   ./scripts/polykit-metal/install.sh --install-service   # Also install reboot-proof macOS LaunchAgent (24/7 fleet)
 #   ./scripts/polykit-metal/install.sh --skip-model        # Setup shims & lean workspace only (skip GGUF)
+#   ./scripts/polykit-metal/install.sh --skip-build        # Skip compiling dist/ CLI bundle (use tsx fallback)
 #   ./scripts/polykit-metal/install.sh --no-install-llama  # Skip llama installer (use existing binary or remote)
 #   ./scripts/polykit-metal/install.sh --launch            # Setup + start Metal server + open Terminal UI
 
@@ -18,6 +19,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 CHECK_ONLY=0
 SKIP_MODEL=0
+SKIP_BUILD=0
 INSTALL_LLAMA=1
 LAUNCH_AFTER=0
 INSTALL_SERVICE=0
@@ -25,11 +27,12 @@ for arg in "$@"; do
   case "$arg" in
     --check) CHECK_ONLY=1 ;;
     --skip-model) SKIP_MODEL=1 ;;
+    --skip-build) SKIP_BUILD=1 ;;
     --no-install-llama) INSTALL_LLAMA=0 ;;
     --launch) LAUNCH_AFTER=1 ;;
     --install-service) INSTALL_SERVICE=1 ;;
     -h|--help)
-      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -152,8 +155,17 @@ fi
 SETUP_ARGS=("setup")
 if [[ "$INSTALL_LLAMA" -eq 1 ]]; then SETUP_ARGS+=("--install-llama"); fi
 if [[ "$SKIP_MODEL" -eq 1 ]]; then SETUP_ARGS+=("--skip-model"); fi
+if [[ "$SKIP_BUILD" -eq 1 ]]; then SETUP_ARGS+=("--skip-build"); fi
 
 node --no-warnings "$SCRIPT_DIR/polykit-metal.mjs" "${SETUP_ARGS[@]}"
+
+if [[ "$SKIP_BUILD" -eq 0 ]]; then
+  if [[ -f "$REPO_ROOT/dist/desk/cli/cashclaw-cli.js" ]]; then
+    ok "Compiled CLI bundle ready: dist/desk/cli/cashclaw-cli.js"
+  else
+    warn "dist/desk/cli/cashclaw-cli.js missing after setup; run 'pnpm --config.verify-deps-before-run=false run build:fast'."
+  fi
+fi
 
 cat <<'EOF'
 
@@ -169,6 +181,12 @@ cat <<'EOF'
 EOF
 
 if [[ "$INSTALL_SERVICE" -eq 1 ]]; then
+  if [[ -z "${FLEET_TELEMETRY_ENDPOINT:-}" ]]; then
+    warn "FLEET_TELEMETRY_ENDPOINT is unset — LaunchAgent will run local-only with anonymized fleet telemetry disabled."
+  fi
+  if [[ -z "${FLEET_MANIFEST_URL:-}" ]]; then
+    warn "FLEET_MANIFEST_URL is unset — remote fleet kill-switch & signed OTA polling disabled."
+  fi
   PLIST_DIR="$HOME/Library/LaunchAgents"
   PLIST_PATH="$PLIST_DIR/com.polykit.metal.watchdog.plist"
   LOG_DIR="$HOME/.local/share/polykit-metal/logs"

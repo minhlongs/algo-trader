@@ -118,6 +118,7 @@ export function runSafeMainMerge({
   skipReviewerCheck = false,
   skipBlastRadius = false,
   skipTypeAndTest = false,
+  stageOnly = /^(1|true|yes)$/i.test(String(process.env.QWEN_CODE_NO_LIVE_MERGE || '').trim()),
   buildCommand = null,
 } = {}) {
   const lockDir = path.join(leaseRootDir, 'main-merge.lock');
@@ -223,6 +224,35 @@ export function runSafeMainMerge({
     }
 
     const prevMainSha = runGit(mainRoot, ['rev-parse', '--verify', 'HEAD']).stdout.trim();
+    if (stageOnly) {
+      const stagedSha = execFileSync('git', ['-C', worktreePath, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
+      releaseSlotLease({ leaseRootDir, slot });
+      const auditPath = appendOvernightAudit(mainRoot, {
+        slot,
+        branch,
+        headSha: stagedSha,
+        prevMainSha: prevMainSha.slice(0, 8),
+        rebased,
+        stagedOnly: true,
+        filesChanged: blast.filesChanged,
+        linesChanged: blast.linesChanged,
+        tscOk: typeTest.tscOk,
+        vitestOk: typeTest.vitestOk,
+        alphaFitnessBefore: oosResult.alphaFitnessBefore,
+        alphaFitnessAfter: oosResult.alphaFitnessAfter,
+        revertCmd: `git -C ${JSON.stringify(worktreePath)} revert --no-edit ${stagedSha}`,
+      });
+      return {
+        ok: true,
+        code: 'STAGED_ONLY',
+        headSha: stagedSha,
+        mainSha: prevMainSha.slice(0, 8),
+        branch,
+        rebased,
+        auditPath,
+      };
+    }
+
     const merge = runGit(mainRoot, ['merge', '--ff-only', branch]);
     if (merge.status !== 0) {
       return { ok: false, code: 'MERGE_FAILED', message: merge.stderr || merge.stdout };
@@ -300,8 +330,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const defaultWt = slot === 1 ? path.join(mainRoot, '.worktrees', 'qwen4-core-auto') : path.join(mainRoot, '.worktrees', `qwen4-core-auto-${slot}`);
   const worktreePath = path.resolve(getArg('--worktree', process.env.QWEN_CODE_WORKTREE || defaultWt));
   const branch = getArg('--branch', process.env.QWEN_CODE_BRANCH || (slot === 1 ? 'qwen4/core-auto' : `qwen4/core-auto-${slot}`));
+  const stageOnly = args.includes('--stage-only') || /^(1|true|yes)$/i.test(String(process.env.QWEN_CODE_NO_LIVE_MERGE || '').trim());
   // Always derive canonical chain-core.json from leaseRootDir in CLI mode (ignore untrusted --chain overrides)
-  const out = runSafeMainMerge({ mainRoot, worktreePath, branch, slot });
+  const out = runSafeMainMerge({ mainRoot, worktreePath, branch, slot, stageOnly });
   console.log(JSON.stringify(out));
   process.exit(out.ok ? 0 : 2);
 }
