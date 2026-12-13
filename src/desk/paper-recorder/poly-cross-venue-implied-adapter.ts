@@ -9,6 +9,18 @@ import type { VenueL2Quote } from './poly-cross-venue-types';
 
 const r4 = (v: number): number => Math.round(v * 10_000) / 10_000;
 
+/** Finite non-negative depth or null (aligns with finitePositiveDepth convention in poly-cross-venue-scout.ts). */
+const finiteNonNegativeSize = (v: number | null | undefined): number | null =>
+  Number.isFinite(v as number) && (v as number) >= 0 ? (v as number) : null;
+
+/** Finite close time or null (NaN/undefined closeTimeMs must not leak into VenueL2Quote). */
+const finiteCloseTime = (v: number | null | undefined): number | null =>
+  Number.isFinite(v as number) ? (v as number) : null;
+
+/** Finite velocity or 0 default (NaN must not propagate into drift consumers). */
+const finiteVelocity = (v: number | undefined): number =>
+  Number.isFinite(v as number) ? (v as number) : 0;
+
 /**
  * Deribit implied volatility option pricing input (no candles, pure Greeks).
  */
@@ -90,11 +102,12 @@ export function normalizeDeribitImplied(
     return null;
   }
 
-  // Post-r4 re-validation: 4-decimal rounding can push yesAsk to 1.0 or collapse
-  // the book onto a crossed/zero-spread quote. Reject rather than emit an invalid book.
+  // Post-r4 re-validation: 4-decimal rounding can push yesAsk to 1.0, round
+  // yesBid down to 0, or collapse the book onto a crossed/zero-spread quote.
+  // Reject rather than emit an invalid book.
   const yesBid = r4(input.yesBid);
   const yesAsk = r4(input.yesAsk);
-  if (yesAsk >= 1 || yesAsk <= yesBid) return null;
+  if (yesBid <= 0 || yesAsk >= 1 || yesAsk <= yesBid) return null;
 
   return {
     venue: 'deribit_implied',
@@ -102,13 +115,13 @@ export function normalizeDeribitImplied(
     title: input.title,
     yesBid,
     yesAsk,
-    yesBidSizeUsd: Number.isFinite(input.yesBidSizeUsd as number) ? (input.yesBidSizeUsd as number) : null,
-    yesAskSizeUsd: Number.isFinite(input.yesAskSizeUsd as number) ? (input.yesAskSizeUsd as number) : null,
+    yesBidSizeUsd: finiteNonNegativeSize(input.yesBidSizeUsd),
+    yesAskSizeUsd: finiteNonNegativeSize(input.yesAskSizeUsd),
     observedAtMs: input.observedAtMs,
-    closeTimeMs: Number.isFinite(input.closeTimeMs as number) ? (input.closeTimeMs as number) : null,
+    closeTimeMs: finiteCloseTime(input.closeTimeMs),
     oracleClass: 'EXCHANGE_INDEX',
     reliability: 0.9,
-    velocityBpsPerMin: Number.isFinite(input.velocityBpsPerMin as number) ? (input.velocityBpsPerMin as number) : 0,
+    velocityBpsPerMin: finiteVelocity(input.velocityBpsPerMin),
   };
 }
 
@@ -142,10 +155,10 @@ export function normalizeCexBarrierImplied(
   }
 
   // Post-r4 re-validation (mirrors Deribit path): reject books that round to
-  // yesAsk >= 1 or collapse to a crossed/zero-spread quote.
+  // yesBid <= 0, yesAsk >= 1, or a crossed/zero-spread quote.
   const yesBid = r4(input.yesBid);
   const yesAsk = r4(input.yesAsk);
-  if (yesAsk >= 1 || yesAsk <= yesBid) return null;
+  if (yesBid <= 0 || yesAsk >= 1 || yesAsk <= yesBid) return null;
 
   return {
     venue: 'cex_barrier_implied',
@@ -153,13 +166,13 @@ export function normalizeCexBarrierImplied(
     title: input.title,
     yesBid,
     yesAsk,
-    yesBidSizeUsd: Number.isFinite(input.yesBidSizeUsd as number) ? (input.yesBidSizeUsd as number) : null,
-    yesAskSizeUsd: Number.isFinite(input.yesAskSizeUsd as number) ? (input.yesAskSizeUsd as number) : null,
+    yesBidSizeUsd: finiteNonNegativeSize(input.yesBidSizeUsd),
+    yesAskSizeUsd: finiteNonNegativeSize(input.yesAskSizeUsd),
     observedAtMs: input.observedAtMs,
-    closeTimeMs: Number.isFinite(input.closeTimeMs as number) ? (input.closeTimeMs as number) : null,
+    closeTimeMs: finiteCloseTime(input.closeTimeMs),
     oracleClass: 'EXCHANGE_INDEX',
     reliability: 0.85,
-    velocityBpsPerMin: Number.isFinite(input.velocityBpsPerMin as number) ? (input.velocityBpsPerMin as number) : 0,
+    velocityBpsPerMin: finiteVelocity(input.velocityBpsPerMin),
   };
 }
 

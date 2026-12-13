@@ -122,12 +122,11 @@ describe('I2 sanity gate (probability & book bounds)', () => {
     expect(normalizeCexBarrierImplied(cex(overrides), NOW)).toBeNull();
   });
 
-  it('accepts pre-rounding bid == ask (degenerate but legal pre-r4; post-r4 collapse is I3)', () => {
-    // 0.5/0.5 rounds to 0.5/0.5 → post-r4 collapse → rejected by I3, but the
-    // *sanity gate itself* (I2) allows ask >= bid. Verify the gate boundary via
-    // a case where post-r4 keeps a strict spread is impossible at equality, so
-    // assert the observable: equality input is rejected downstream, not by I2 bounds.
+  it('rejects pre-r4 bid == ask via post-r4 collapse (observable behavior; I2/I3 both return null)', () => {
+    // 0.5/0.5 passes the I2 sanity gate (ask >= bid) but collapses under r4 → I3 rejects.
+    // From outside the two gates are indistinguishable, so lock the observable outcome.
     expect(normalizeDeribitImplied(deribit({ yesBid: 0.5, yesAsk: 0.5 }), NOW)).toBeNull();
+    expect(normalizeCexBarrierImplied(cex({ yesBid: 0.5, yesAsk: 0.5 }), NOW)).toBeNull();
   });
 });
 
@@ -160,10 +159,19 @@ describe('I3 post-r4 book invariant (regression: rounding leaks)', () => {
     expect(q!.yesAsk).toBeGreaterThan(q!.yesBid);
     expect(q!.yesAsk).toBeLessThan(1);
   });
+
+  it('rejects yesBid that rounds DOWN to 0 (0.00004 → 0)', () => {
+    expect(
+      normalizeDeribitImplied(deribit({ yesBid: 0.00004, yesAsk: 0.0001 }), NOW),
+    ).toBeNull();
+    expect(
+      normalizeCexBarrierImplied(cex({ yesBid: 0.00004, yesAsk: 0.0001 }), NOW),
+    ).toBeNull();
+  });
 });
 
 describe('I4 passthrough hygiene (sizes, closeTimeMs, velocity)', () => {
-  it('nulls NaN sizes, preserves finite sizes, nulls undefined sizes', () => {
+  it('nulls NaN/negative sizes, preserves finite non-negative sizes, nulls undefined sizes', () => {
     const q = normalizeDeribitImplied(
       deribit({ yesBidSizeUsd: NaN, yesAskSizeUsd: undefined }),
       NOW,
@@ -180,6 +188,22 @@ describe('I4 passthrough hygiene (sizes, closeTimeMs, velocity)', () => {
 
     const q3 = normalizeCexBarrierImplied(cex({ yesBidSizeUsd: undefined }), NOW);
     expect(q3!.yesBidSizeUsd).toBeNull();
+  });
+
+  it('nulls negative sizes on both normalizers (finitePositiveDepth convention)', () => {
+    const q = normalizeDeribitImplied(
+      deribit({ yesBidSizeUsd: -5, yesAskSizeUsd: -0.01 }),
+      NOW,
+    );
+    expect(q!.yesBidSizeUsd).toBeNull();
+    expect(q!.yesAskSizeUsd).toBeNull();
+
+    const q2 = normalizeCexBarrierImplied(
+      cex({ yesBidSizeUsd: -1_000, yesAskSizeUsd: Infinity }),
+      NOW,
+    );
+    expect(q2!.yesBidSizeUsd).toBeNull();
+    expect(q2!.yesAskSizeUsd).toBeNull();
   });
 
   it('nulls NaN closeTimeMs, echoes finite closeTimeMs, preserves null', () => {
@@ -270,14 +294,17 @@ describe('I7 determinism', () => {
   });
 
   it('output prices always satisfy 0 < yesBid < yesAsk < 1 (property over sample grid)', () => {
+    // Every grid input is unambiguously valid — a null here would itself be a regression.
+    let accepted = 0;
     for (let bid = 0.05; bid <= 0.9; bid += 0.05) {
       const ask = Math.min(0.95, bid + 0.05);
       const q = normalizeDeribitImplied(deribit({ yesBid: bid, yesAsk: ask }), NOW);
-      if (q !== null) {
-        expect(q.yesBid).toBeGreaterThan(0);
-        expect(q.yesAsk).toBeLessThan(1);
-        expect(q.yesAsk).toBeGreaterThan(q.yesBid);
-      }
+      expect(q).not.toBeNull();
+      expect(q!.yesBid).toBeGreaterThan(0);
+      expect(q!.yesAsk).toBeLessThan(1);
+      expect(q!.yesAsk).toBeGreaterThan(q!.yesBid);
+      accepted += 1;
     }
+    expect(accepted).toBeGreaterThan(0);
   });
 });
