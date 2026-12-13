@@ -34,6 +34,8 @@ jobs:
         run: node scripts/validate-strategies.mjs
       - name: Run tests
         run: npx vitest run
+      - name: Run Node script harness tests
+        run: node --import tsx --test tests/scripts/*.test.mjs
 
   gate-1b-exchange-health:
     name: Gate 1b — Exchange health (connectivity check)
