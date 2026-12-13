@@ -21,6 +21,7 @@ import type {
   WatchTriggerEvent,
 } from './poly-realtime-streamer-watch-types';
 import {
+  compareTrackedCatalyst,
   isMarketActionableCandidate,
   pickWatchCandidates,
   rankWatchMarkets,
@@ -158,13 +159,14 @@ export class StreamerWatch extends StreamerMaintenance {
         );
         // PM-LIVE-LINTER (wave 90): under an active starvation streak the
         // calibration-volume gate also relaxes for daily-resolving markets so
-        // the uncalibrated-catalyst trigger can wake Qwen 4 on them.
+        // the uncalibrated-catalyst trigger can wake Qwen 4 on them. Wave 108:
+        // the trigger pick honours the daily-resolving starvation priority.
         const uncalibrated = Array.from(this.marketsByCondition.values())
           .filter((tm) => {
             if (tm.barrierSpec || !this.passesCalibrationVolumeGate(tm, curNow, starvation)) return false;
             return isActionable(tm, curNow, saturated, hasPruned);
           })
-          .sort((a, b) => scoreTrackedCatalyst(b) - scoreTrackedCatalyst(a));
+          .sort((a, b) => compareTrackedCatalyst(a, b, curNow, starvation));
 
         if (uncalibrated.length > 0) {
           pushCond(uncalibrated[0].conditionId);
@@ -225,7 +227,15 @@ export class StreamerWatch extends StreamerMaintenance {
             (tm) => !this.store.hasOpenTradeForMarket(tm.conditionId),
           );
 
-    const rankedMarkets = rankWatchMarkets(candidatePool, triggeredConditionIds, saturatedSet, this.fairValues);
+    // PM-LIVE-LINTER (wave 108): starvation-aware daily-resolving priority (no-op when off).
+    const rankedMarkets = rankWatchMarkets(
+      candidatePool,
+      triggeredConditionIds,
+      saturatedSet,
+      this.fairValues,
+      starvation,
+      finishNow,
+    );
     const selected = pickWatchCandidates(rankedMarkets, triggeredSet, saturatedSet, hasPrunedArm, topK);
     const inspectMarket = opts.inspectFn ?? ((cid: string, iOpts?: InspectMarketOptions) => inspectMarketLive(cid, iOpts));
     const fetchNews =

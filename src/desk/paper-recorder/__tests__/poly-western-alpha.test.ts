@@ -32,9 +32,12 @@ import {
   DAILY_RESOLVING_UNIVERSE_FLOOR_USD,
   L4_ZERO_STREAK_THRESHOLD,
   compareUniverseStarvationPriority,
+  compareWatchStarvationPriority,
   isDailyResolvingMarket,
   resolveStarvationMode,
 } from '../poly-realtime-streamer-starvation';
+import { rankWatchMarkets } from '../poly-realtime-streamer-engine-watch-rank';
+import type { TrackedMarket } from '../poly-realtime-streamer-types';
 import {
   DEFAULT_POLY_HANDOFF_PATH,
   PolyRealtimeStreamer,
@@ -2016,5 +2019,176 @@ describe('poly-western-alpha companions (modularization regression)', () => {
     await refreshOf(strict)(now);
     expect(trackedOf(strict).has('0xcap-daily-3k')).toBe(false);
     strict.stop();
+  });
+
+  // ── PM-LIVE-LINTER (wave 108): watch-window ranking starvation priority ─────
+  //
+  // Root cause of the residual L4_ZERO_STREAK hits after waves 90/91/93/107:
+  // `scoreTrackedCatalyst` is volume-dominated (log10(volume24hr) x 0.5) and
+  // BOTH the uncalibrated-catalyst trigger sort and `rankWatchMarkets`' final
+  // tier ordered candidates purely by it. A low-volume daily-resolving
+  // (24h..72h) market that survived the wave-107 universe cap still ranked
+  // BELOW every high-volume non-daily market, so the topK focus pick and the
+  // uncalibrated trigger never surfaced it -> no fair value -> Bot 1 never
+  // fired on it -> the streak climbed past 20 -> L4 fired. Fix:
+  // `compareWatchStarvationPriority` puts daily-resolving markets first within
+  // the catalyst tier while starvation is active. Discovery-side only —
+  // entry-gate edge floors, UMA traps, longshot guards and
+  // `poly-risk-guard.cjs` invariants are untouched.
+
+  const mkTracked = (cid: string, vol: number, hoursToExpiry: number, theme = 'us-fiscal'): TrackedMarket => ({
+    conditionId: cid,
+    question: `Will ${cid} resolve by the official source?`,
+    description: 'Resolves Yes per the official published source at expiry.',
+    endDateIso: new Date(now + hoursToExpiry * 3_600_000).toISOString(),
+    yesTokenId: `tok-${cid}-y`,
+    noTokenId: `tok-${cid}-n`,
+    theme,
+    volume24hr: vol,
+    liquidity: Math.max(2_500, vol * 0.8),
+    yesBestBid: 0.49,
+    yesBestAsk: 0.51,
+    noBestBid: 0.49,
+    noBestAsk: 0.51,
+    lastMid: 0.5,
+    lastUpdateAt: now,
+    midHistory: [{ ts: now, mid: 0.5 }],
+    barrierSpec: null,
+    headlines: [],
+  });
+
+  it('compareWatchStarvationPriority is byte-identical to the score sort when starvation is off and daily-first when on', () => {
+    const daily = { catalystScore: 1.0, endDateIso: new Date(now + 36 * 3_600_000).toISOString() };
+    const bigNondaily = { catalystScore: 5.0, endDateIso: new Date(now + 120 * 3_600_000).toISOString() };
+
+    // Starvation off: pure catalyst-score order (byte-identical to the prior sort).
+    expect(compareWatchStarvationPriority(bigNondaily, daily, now, false)).toBeLessThan(0);
+    expect(compareWatchStarvationPriority(daily, bigNondaily, now, false)).toBeGreaterThan(0);
+    expect(compareWatchStarvationPriority(daily, { ...daily }, now, false)).toBe(0);
+
+    // Starvation on: the daily-resolving market ranks first regardless of score.
+    expect(compareWatchStarvationPriority(bigNondaily, daily, now, true)).toBeGreaterThan(0);
+    expect(compareWatchStarvationPriority(daily, bigNondaily, now, true)).toBeLessThan(0);
+
+    // Within the same daily class the score-descending order is preserved.
+    const dailyHi = { catalystScore: 2.0, endDateIso: daily.endDateIso };
+    const dailyLo = { catalystScore: 1.0, endDateIso: daily.endDateIso };
+    expect(compareWatchStarvationPriority(dailyLo, dailyHi, now, true)).toBeGreaterThan(0);
+    // Equal daily scores tie at 0 under starvation too (completes the matrix).
+    expect(compareWatchStarvationPriority(daily, { ...daily }, now, true)).toBe(0);
+    // Non-finite scores clamp to 0 instead of poisoning the sort with NaN.
+    expect(
+      compareWatchStarvationPriority({ catalystScore: Number.NaN, endDateIso: daily.endDateIso }, daily, now, true),
+    ).toBeGreaterThan(0);
+    expect(compareWatchStarvationPriority({ catalystScore: Number.NaN, endDateIso: null }, { catalystScore: 0, endDateIso: null }, now, false)).toBe(0);
+
+    // Fails closed: missing/unparseable endDateIso is NOT daily-resolving.
+    const junk = { catalystScore: 1.0, endDateIso: 'not-a-date' };
+    expect(compareWatchStarvationPriority(junk, daily, now, true)).toBeGreaterThan(0);
+    expect(
+      compareWatchStarvationPriority({ catalystScore: 1.0, endDateIso: null }, daily, now, true),
+    ).toBeGreaterThan(0);
+  });
+
+  it('rankWatchMarkets surfaces a low-volume daily-resolving market under starvation but keeps the volume order when off (wave 108 replay)', () => {
+    const bigNondaily = mkTracked('0xw108-nondaily', 500_000, 120);
+    const smallDaily = mkTracked('0xw108-daily', 3_000, 36, 'central-banks');
+    const fairValues = new Map<string, never>();
+
+    // Starvation active: the 3k daily-resolving market outranks the 500k
+    // non-daily market in the catalyst tier (both uncalibrated, both uncapped).
+    const starved = rankWatchMarkets([bigNondaily, smallDaily], [], new Set(), fairValues, true, now);
+    expect(starved[0].conditionId).toBe('0xw108-daily');
+    expect(starved[1].conditionId).toBe('0xw108-nondaily');
+
+    // Default (starvation off): byte-identical to the prior volume-dominated order.
+    const strict = rankWatchMarkets([bigNondaily, smallDaily], [], new Set(), fairValues);
+    expect(strict[0].conditionId).toBe('0xw108-nondaily');
+    const legacy = rankWatchMarkets([bigNondaily, smallDaily], [], new Set(), fairValues, false, now);
+    expect(legacy[0].conditionId).toBe('0xw108-nondaily');
+
+    // Triggered markets keep the trigger-first tier even under starvation.
+    const triggered = rankWatchMarkets([bigNondaily, smallDaily], ['0xw108-nondaily'], new Set(), fairValues, true, now);
+    expect(triggered[0].conditionId).toBe('0xw108-nondaily');
+  });
+
+  it('live watch loop focuses the daily-resolving market over a high-volume non-daily market under starvation (wave 108 PM-LIVE-LINTER replay)', async () => {
+    const handoffFile = path.join(tmpDir, 'poly-next-input.json');
+    for (let i = 0; i < L4_ZERO_STREAK_THRESHOLD; i += 1) {
+      writePolySessionHandoff(
+        {
+          lastMode: 'watch',
+          lastSummary: `Zero-trade turn ${i + 1}`,
+          tradesEnteredLastTurn: 0,
+          firstSafeStep: 'Keep watching',
+        },
+        handoffFile,
+        now + i * 60_000,
+      );
+    }
+    expect(readPolySessionHandoff(handoffFile, now).consecutiveZeroTradeTurns).toBe(
+      L4_ZERO_STREAK_THRESHOLD,
+    );
+
+    const w108Fixture = (): GammaBinaryMarket[] => [
+      {
+        // High-volume non-daily (120h): passes the strict 10k gate and would
+        // dominate the volume-driven catalyst score pre-wave-108.
+        conditionId: '0xlive-w108-nondaily',
+        question: 'Will the Fed signal a rate cut this week?',
+        description: 'Resolves Yes per the official FOMC statement published after the meeting concludes.',
+        yesPrice: 0.5,
+        noPrice: 0.5,
+        volume24hr: 500_000,
+        liquidity: 400_000,
+        endDateIso: new Date(now + 120 * 3_600_000).toISOString(),
+        bestBid: 0.49,
+        bestAsk: 0.51,
+        yesTokenId: 'tok-w108-n-y',
+        noTokenId: 'tok-w108-n-n',
+      },
+      {
+        // Low-volume daily-resolving (36h): passes the relaxed 2.5k calibration
+        // floor under starvation. Question must NOT parse as a crypto barrier.
+        conditionId: '0xlive-w108-daily',
+        question: 'Will the S&P 500 close green today?',
+        description: 'Resolves Yes per the official daily close price published by major exchanges at 23:59 UTC.',
+        yesPrice: 0.5,
+        noPrice: 0.5,
+        volume24hr: 3_000,
+        liquidity: 3_000,
+        endDateIso: new Date(now + 36 * 3_600_000).toISOString(),
+        bestBid: 0.49,
+        bestAsk: 0.51,
+        yesTokenId: 'tok-w108-d-y',
+        noTokenId: 'tok-w108-d-n',
+      },
+    ];
+
+    const runWindow = (hPath: string) =>
+      runRealtimeWatchSensor(store, {
+        timeoutSec: 5,
+        topK: 1,
+        enableNews: false,
+        noWs: true,
+        now,
+        handoffPath: hPath,
+        resolutionFetcher: async () => null,
+        marketFetcher: async () => w108Fixture(),
+        inspectFn: async (cid) => liveInspection(cid),
+      });
+
+    // Starvation active (streak 20): the uncalibrated trigger and the topK
+    // focus pick both surface the 3k daily-resolving market first.
+    const starved = await runWindow(handoffFile);
+    expect(starved.trigger).toBe('UNCALIBRATED_OR_NEWS_CATALYST');
+    expect(starved.focusMarkets[0]?.conditionId).toBe('0xlive-w108-daily');
+
+    // No handoff file (streak 0): the 3k daily market fails the strict 10k
+    // calibration gate, so the trigger fires on the high-volume non-daily
+    // market — the wave-108 priority never engages without starvation.
+    const strict = await runWindow(path.join(tmpDir, 'w108-strict.json'));
+    expect(strict.trigger).toBe('UNCALIBRATED_OR_NEWS_CATALYST');
+    expect(strict.focusMarkets[0]?.conditionId).toBe('0xlive-w108-nondaily');
   });
 });
