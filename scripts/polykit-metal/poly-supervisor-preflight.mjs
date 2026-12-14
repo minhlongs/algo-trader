@@ -14,7 +14,7 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 
 const DEFAULT_HW_BRAKE_SLEEP_SEC = 20;
-const DEFAULT_QUIET_BYPASS_SLEEP_SEC = 25;
+const DEFAULT_QUIET_BYPASS_SLEEP_SEC = 10;
 const MAX_CONSECUTIVE_BYPASSES = 1;
 const MAX_CONSECUTIVE_HW_BRAKES = 1;
 
