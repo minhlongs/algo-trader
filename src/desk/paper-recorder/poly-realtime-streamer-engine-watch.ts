@@ -121,10 +121,15 @@ export class StreamerWatch extends StreamerMaintenance {
           return;
         }
         if (ev.adverse) {
-          adverseByTrade.set(ev.adverse.tradeId, ev.adverse);
-          pushCond(ev.conditionId);
-          if (Date.now() - startMs >= warmupMs) {
-            finish('ADVERSE_OPEN_POSITION', ev.reason);
+          const isShadowOrCalib =
+            ev.adverse.mode === 'shadow' ||
+            String(ev.adverse.strategy || '').trim().toLowerCase() === 'calibration-hold';
+          if (!isShadowOrCalib) {
+            adverseByTrade.set(ev.adverse.tradeId, ev.adverse);
+            pushCond(ev.conditionId);
+            if (Date.now() - startMs >= warmupMs) {
+              finish('ADVERSE_OPEN_POSITION', ev.reason);
+            }
           }
           return;
         }
@@ -194,14 +199,19 @@ export class StreamerWatch extends StreamerMaintenance {
     const scorecard = this.store.scorecard(finishNow, 2);
     const leaderboard = evaluateStrategyTournament(this.store, { now: finishNow });
 
-    // Surface any adverse open position already sitting in store even without a fresh WS tick
+    // Surface any adverse ACTIVE non-calibration-hold open position sitting in store.
+    // Exclude shadow trades and calibration-hold (locked to 0/1 settlement by P3_CALIBRATION_HOLD_LOCK)
+    // so watch does not emit noisy ALERT! lines that trigger blocked close-early calls.
     for (const trade of this.openTrades.values()) {
+      const isShadow = trade.mode === 'shadow';
+      const isCalibHold = String(trade.strategy || '').trim().toLowerCase() === 'calibration-hold';
+      if (isShadow || isCalibHold) continue;
       if ((trade.clv_bps ?? 0) <= -1000 && !adverseByTrade.has(trade.id)) {
         const tm = this.marketsByCondition.get(trade.market_id);
         adverseByTrade.set(trade.id, {
           tradeId: trade.id,
           conditionId: trade.market_id,
-          mode: trade.mode === 'shadow' ? 'shadow' : 'active',
+          mode: 'active',
           strategy: trade.strategy,
           side: trade.side,
           entryPrice: trade.entry_price,

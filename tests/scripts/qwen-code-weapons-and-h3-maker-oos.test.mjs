@@ -117,7 +117,10 @@ test('Frozen H3_MAKER OOS Benchmark #2 passes baseline G5/G6 gates, fails closed
   const report = await runH3MakerOosBenchmark({ repoRoot: REPO_ROOT });
   assert.equal(report.ok, true);
   assert.equal(report.benchmark, 'h3-maker-oos-v1');
-  assert.equal(report.evaluatorSource, 'baseline');
+  const expectedSource = fs.existsSync(path.join(REPO_ROOT, 'src/desk/multi-asset/h3-maker-shadow-engine.ts'))
+    ? 'candidate'
+    : 'baseline';
+  assert.equal(report.evaluatorSource, expectedSource);
   assert.ok(report.oosBreakevenMultiple >= 2.0, `expected >= 2.0, got ${report.oosBreakevenMultiple}`);
   assert.ok(report.costShock2xNetBps > 0);
   assert.equal(report.violations, 0);

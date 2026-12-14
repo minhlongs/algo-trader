@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runDevilReview } from '../poly-devil-review';
+import { PolyRealtimeStreamer } from '../poly-realtime-streamer';
 import { isValidConditionIdHex, writePolySessionHandoff } from '../poly-realtime-streamer-handoff';
 import { SqlitePaperStore } from '../sqlite-paper-store';
 import { evaluateStrategyTournament } from '../strategy-tournament-bandit';
@@ -132,5 +133,75 @@ describe('Post-72h Sprint Alpha & Risk Hardening Invariants (PR #316)', () => {
     expect(arm.status).toBe('pruned');
     expect(arm.kellyMultiplier).toBe(0);
     expect(arm.pruneReason).toMatch(/cumulative realized bleed/);
+  });
+
+  it('excludes calibration-hold and shadow positions from watch adverseAlerts while keeping active non-calib alerts', async () => {
+    const now = 1_797_200_000_000;
+    const cidCalib = `0x${'a'.repeat(64)}`;
+    const cidShadow = `0x${'b'.repeat(64)}`;
+    const cidActive = `0x${'c'.repeat(64)}`;
+
+    store.record({
+      id: 'calib-adv-1',
+      marketId: cidCalib,
+      side: 'YES',
+      sizeUsd: 15,
+      entryPrice: 0.45,
+      strategy: 'calibration-hold',
+      source: 'test',
+      confidence: 0.7,
+      theme: 'politics',
+      mode: 'active',
+      createdAt: now - 3_600_000,
+    });
+    store.updateTradeMtm('calib-adv-1', { mtmPrice: 0.28, mtmPnl: -5.6, clvBps: -1700, updatedAt: now });
+
+    store.record({
+      id: 'shadow-adv-1',
+      marketId: cidShadow,
+      side: 'YES',
+      sizeUsd: 25,
+      entryPrice: 0.5,
+      strategy: 'barrier-vol-quant',
+      source: 'test',
+      confidence: 0.7,
+      theme: 'eth-crypto',
+      mode: 'shadow',
+      createdAt: now - 3_600_000,
+    });
+    store.updateTradeMtm('shadow-adv-1', { mtmPrice: 0.3, mtmPnl: -10, clvBps: -2000, updatedAt: now });
+
+    store.record({
+      id: 'active-adv-1',
+      marketId: cidActive,
+      side: 'YES',
+      sizeUsd: 25,
+      entryPrice: 0.55,
+      strategy: 'catalyst-news-lag',
+      source: 'test',
+      confidence: 0.75,
+      theme: 'macro',
+      mode: 'active',
+      createdAt: now - 3_600_000,
+    });
+    store.updateTradeMtm('active-adv-1', { mtmPrice: 0.4, mtmPnl: -6.8, clvBps: -1500, updatedAt: now });
+
+    const streamer = new PolyRealtimeStreamer(store, {
+      gammaFetcher: async () => [],
+    });
+    const report = await streamer.runWatchWindow({
+      noWs: true,
+      timeoutSec: 0.5,
+      warmupMs: 0,
+      now,
+      resolutionFetcher: async () => null,
+      enableNews: false,
+      handoffPath: path.join(tmpDir, 'handoff.json'),
+    });
+
+    const ids = report.adverseAlerts.map((a) => a.tradeId);
+    expect(ids).toEqual(['active-adv-1']);
+    expect(ids).not.toContain('calib-adv-1');
+    expect(ids).not.toContain('shadow-adv-1');
   });
 });
