@@ -89,12 +89,29 @@ export function evaluateSoloGraduationGates(
   const ambushIds = loadFilledAmbushIds(db);
 
   const settled = trades.filter((t) => t.resolved_outcome !== null && t.resolved_outcome !== '');
-  const settledCount = settled.length;
-  const brierErrors: number[] = [];
+  // Deduplicate settled active trades by DISTINCT market_id (stake-weighted est_prob per market)
+  const settledByMarket = new Map<string, { outcome: 0 | 1; probSum: number; probWeight: number }>();
   for (const t of settled) {
     const out = (t.resolved_outcome ?? '').toUpperCase();
-    if ((out === 'YES' || out === 'NO') && typeof t.est_prob === 'number' && Number.isFinite(t.est_prob) && t.est_prob > 0 && t.est_prob < 1) {
-      brierErrors.push((t.est_prob - (out === 'YES' ? 1 : 0)) ** 2);
+    if (out !== 'YES' && out !== 'NO') continue;
+    const marketKey = (t.market_id ?? '').trim().toLowerCase() || t.id;
+    const w = typeof t.size_usd === 'number' && Number.isFinite(t.size_usd) && t.size_usd > 0 ? t.size_usd : 1;
+    let bucket = settledByMarket.get(marketKey);
+    if (!bucket) {
+      bucket = { outcome: out === 'YES' ? 1 : 0, probSum: 0, probWeight: 0 };
+      settledByMarket.set(marketKey, bucket);
+    }
+    if (typeof t.est_prob === 'number' && Number.isFinite(t.est_prob) && t.est_prob > 0 && t.est_prob < 1) {
+      bucket.probSum += t.est_prob * w;
+      bucket.probWeight += w;
+    }
+  }
+  const settledCount = settledByMarket.size;
+  const brierErrors: number[] = [];
+  for (const bucket of settledByMarket.values()) {
+    if (bucket.probWeight > 0) {
+      const avgProb = bucket.probSum / bucket.probWeight;
+      brierErrors.push((avgProb - bucket.outcome) ** 2);
     }
   }
   const brierScore = settledCount >= 30 && brierErrors.length >= 30

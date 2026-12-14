@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { SqlitePaperStore } from '../sqlite-paper-store';
-import { listMakerAmbushes } from '../poly-binh-phap-ambush';
+import { listMakerAmbushes, sweepAndFillMakerAmbushes } from '../poly-binh-phap-ambush';
 import {
   attemptMakerOnlyDaemonEntry,
   DEFAULT_ANCHOR_ACTIVE_ARMS,
@@ -115,7 +115,7 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
     expect(store.list({ status: 'open', mode: 'active' })).toHaveLength(0);
   });
 
-  it('records unanchored arms as shadow-only maker trades without touching active ambushes', async () => {
+  it('routes unanchored arms to resting shadow ambushes (no instant fake fills or market stacking)', async () => {
     const now = Date.parse('2026-12-14T12:00:00Z');
     const out = await attemptMakerOnlyDaemonEntry(
       store,
@@ -131,10 +131,35 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
       expect(out.mode).toBe('shadow');
       expect(out.takerFeeRate).toBe(0);
     }
+    // Active ambushes untouched; shadow ambush rests until actual trade-through
     expect(listMakerAmbushes(store, { restingOnly: true, nowMs: now })).toHaveLength(0);
-    const shadowTrades = store.list({ status: 'open', mode: 'shadow' });
-    expect(shadowTrades).toHaveLength(1);
-    expect(shadowTrades[0]!.thesis).toContain('[SHADOW][MAKER_DAEMON]');
+    const restingShadow = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' });
+    expect(restingShadow).toHaveLength(1);
+    expect(store.list({ status: 'open', mode: 'shadow' })).toHaveLength(0);
+
+    // Fill via sweepAndFillMakerAmbushes ONLY when bestAsk <= limitPrice
+    const filled = await sweepAndFillMakerAmbushes(store, {
+      nowMs: now + 60_000,
+      quoteProbe: async (amb) => ({ bestAsk: amb.limit_price, lowestPrintSincePlacement: null }),
+    });
+    expect(filled).toHaveLength(1);
+    expect(filled[0]!.mode).toBe('shadow');
+    expect(filled[0]!.source).toBe('quant-daemon-maker');
+    expect(filled[0]!.thesis).toContain('[SHADOW][MAKER_DAEMON]');
+
+    // Subsequent attempt on same conditionId is blocked by DB-backed dedup (zero 29x stacking)
+    const dup = await attemptMakerOnlyDaemonEntry(
+      store,
+      makeCandidate({ strategyArm: 'barrier-vol-quant', conditionId: '0xcond-shadow-1', pYes: 0.8 }),
+      {
+        now: now + 120_000,
+        batchBooksFetcher: makeBookFetcher(0.56, 0.58, 0.42, 0.44),
+      },
+    );
+    expect(dup.entered).toBe(false);
+    if (!dup.entered) {
+      expect(dup.reason).toContain('already open');
+    }
   });
 
   it('rejects UMA HIGH resolution traps and implausible raw edges (>35%) fail-closed', async () => {

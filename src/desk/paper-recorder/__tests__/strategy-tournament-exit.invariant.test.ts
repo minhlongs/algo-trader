@@ -486,6 +486,7 @@ describe('strategy-tournament-exit invariants', () => {
 
       const res = await closeTradeEarlyLive(store, 'floor-1', {
         reason: 'thesis-broken',
+        oracleEvidence: 'Primary exchange feed invalidated contract threshold',
         now: T0 + 60_000,
         clobMarketFetcher: async (cid) => makeMarket(cid, CRYPTO_QUESTION),
         clobBookFetcher: async () => makeBook(0.0005, 0.001),
@@ -494,6 +495,9 @@ describe('strategy-tournament-exit invariants', () => {
       expect(res.exitPrice).toBe(0.001);
       // shares = 10 / 0.1 = 100; pnl = round2(100 * 0.001 - 10) = -9.9
       expect(res.pnl).toBe(-9.9);
+      // Persisted taker_fee remains a dimensionless rate in [0, 0.2), never USD dollars
+      expect(res.trade.taker_fee).toBeGreaterThanOrEqual(0);
+      expect(res.trade.taker_fee).toBeLessThan(0.2);
     });
 
     it('trims reason and falls back to manual-early-exit when reason is whitespace-only', async () => {
@@ -562,6 +566,7 @@ describe('strategy-tournament-exit invariants', () => {
 
       const res = await closeTradeEarlyLive(store, 'inv-10m', {
         reason: 'thesis-broken',
+        oracleEvidence: 'Primary source release invalidated thesis cleanly',
         now: T0 + TEN_MIN_MS,
         clobMarketFetcher: async (cid) => makeMarket(cid),
         clobBookFetcher: async () => makeBook(0.3, 0.3),
@@ -576,6 +581,7 @@ describe('strategy-tournament-exit invariants', () => {
 
       const res = await closeTradeEarlyLive(store, 'inv-clv-eq', {
         reason: 'thesis-broken',
+        oracleEvidence: 'Primary source release invalidated thesis cleanly',
         now: T0 + 60_000,
         clobMarketFetcher: async (cid) => makeMarket(cid),
         clobBookFetcher: async () => makeBook(0.4, 0.4),
@@ -646,6 +652,7 @@ describe('strategy-tournament-exit invariants', () => {
 
       const res = await closeTradeEarlyLive(store, 'bar-thesis', {
         reason: 'thesis-broken',
+        oracleEvidence: 'Official oracle statement invalidated barrier thesis',
         caller: 'qwen-poly',
         now: T0,
         clobMarketFetcher: async (cid) => makeMarket(cid),
@@ -749,13 +756,14 @@ describe('strategy-tournament-exit invariants', () => {
     });
 
     it.each(['take-profit', 'thesis-broken', 'auto-tp-95c', 'stop-loss-manual'])(
-      'allows non-stop-loss reason "%s" immediately at holdMs = 0 with mild loss',
+      'allows non-stop-loss reason "%s" immediately at holdMs = 0 with mild loss (when oracleEvidence supplied for thesis-broken)',
       async (reason) => {
         const id = `bypass-${reason}`;
         seedTrade({ id, entryPrice: 0.5, sizeUsd: 100 });
 
         const res = await closeTradeEarlyLive(store, id, {
           reason,
+          oracleEvidence: reason === 'thesis-broken' ? 'Official primary source invalidated thesis' : undefined,
           now: T0,
           clobMarketFetcher: async (cid) => makeMarket(cid),
           clobBookFetcher: async () => makeBook(0.45, 0.45),
@@ -765,6 +773,28 @@ describe('strategy-tournament-exit invariants', () => {
         expect(res.trade.exit_reason).toBe(reason);
       },
     );
+
+    it('blocks capital-rotation under 12h and thesis-broken under 2h without oracleEvidence', async () => {
+      seedTrade({ id: 'churn-rot', entryPrice: 0.5, sizeUsd: 100 });
+      await expect(
+        closeTradeEarlyLive(store, 'churn-rot', {
+          reason: 'capital-rotation',
+          now: T0 + 30 * 60_000,
+          clobMarketFetcher: async (cid) => makeMarket(cid),
+          clobBookFetcher: async () => makeBook(0.48, 0.49),
+        }),
+      ).rejects.toThrow(/Capital-rotation blocked/i);
+
+      seedTrade({ id: 'churn-thesis', entryPrice: 0.5, sizeUsd: 100 });
+      await expect(
+        closeTradeEarlyLive(store, 'churn-thesis', {
+          reason: 'thesis-broken',
+          now: T0 + 15 * 60_000,
+          clobMarketFetcher: async (cid) => makeMarket(cid),
+          clobBookFetcher: async () => makeBook(0.48, 0.49),
+        }),
+      ).rejects.toThrow(/Thesis-broken < 2h blocked/i);
+    });
   });
 
   // ---------------------------------------------------------------------------

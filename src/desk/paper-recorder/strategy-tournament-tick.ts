@@ -124,6 +124,7 @@ export async function runTournamentTick(
     const mode = (t.mode ?? 'active') as 'active' | 'shadow';
 
     if (opts.autoExit && !isCalibrationHoldPosition(t) && rawBid !== null && liqPrice >= 0.95) {
+      const exitTakerFee = round4(Math.max(0, feeRate));
       if (
         store.closeEarly(t.id, {
           exitPrice: liqPrice,
@@ -135,6 +136,7 @@ export async function runTournamentTick(
           // and this close flips the row — pass the mid so the closed row keeps
           // the realized closing line instead of freezing the pre-close tick.
           mid,
+          exitTakerFee,
         })
       ) {
         autoExited++;

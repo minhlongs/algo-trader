@@ -128,6 +128,7 @@ export interface MakerAmbushRow {
   created_at: number;
   expires_at: number;
   filled_trade_id: string | null;
+  mode?: 'active' | 'shadow';
 }
 
 export interface BasketLegInput {

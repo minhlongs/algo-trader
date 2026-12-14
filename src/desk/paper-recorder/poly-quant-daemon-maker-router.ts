@@ -235,36 +235,62 @@ export async function attemptMakerOnlyDaemonEntry(
     : undefined;
 
   if (mode === 'shadow') {
-    const tradeId = `paper-${now}-${Math.random().toString(36).slice(2, 7)}`;
-    store.record({
-      id: tradeId,
-      marketId: candidate.conditionId,
-      side,
-      sizeUsd: Math.min(sizeUsd, 25),
-      entryPrice: limitPrice,
-      strategy: armName,
-      source: 'quant-daemon-maker',
-      confidence: candidate.confidence,
-      estProb: effectivePYes,
-      thesis: `[SHADOW][MAKER_DAEMON][${candidate.triggerSource}] ${candidate.thesis}`,
-      theme,
-      takerFee: 0,
-      slippageBps: 0,
-      mode: 'shadow',
-      createdAt: now,
+    // Eliminate instant-fill & single-market stacking: enforce DB-backed per-conditionId dedup,
+    // cluster exposure cap, and resting shadow ambush verification via sweepAndFillMakerAmbushes().
+    const openShadow = store.list({ status: 'open', mode: 'shadow', limit: 200 });
+    if (openShadow.some((t) => t.market_id === candidate.conditionId)) {
+      return { entered: false, reason: `shadow position already open for ${candidate.conditionId}` };
+    }
+    const restingShadow = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' });
+    const shadowSizeUsd = Math.max(10, Math.min(sizeUsd, 25));
+    const shadowNodes: ExposureNode[] = [
+      ...openShadow.map((t) => ({ id: t.id, theme: t.theme || t.strategy || 'general', sizeUsd: t.size_usd })),
+      ...restingShadow.map((a) => ({ id: a.id, theme: a.theme || a.strategy_arm || 'general', sizeUsd: a.size_usd })),
+    ];
+    const shadowCluster = evaluateClusterExposure({
+      openPositions: shadowNodes,
+      candidate: { id: candidate.conditionId, theme, sizeUsd: shadowSizeUsd },
+      maxEffectiveCount: 3.0,
+      maxClusterExposureUsd: Math.max(75, Math.round(bankrollUsd * 0.25)),
     });
-    opts.cooldownMap?.set(cooldownKey, { at: now, pYes: candidate.pYes });
-    return {
-      entered: true,
-      tradeId,
-      mode: 'shadow',
-      side,
-      sizeUsd: Math.min(sizeUsd, 25),
-      effPrice: limitPrice,
-      netEdge,
-      slippageBps: 0,
-      takerFeeRate: 0,
-    };
+    if (!shadowCluster.allowed) {
+      return { entered: false, reason: `shadow cluster cap veto: ${shadowCluster.reason}` };
+    }
+    try {
+      const ambush = placeMakerAmbush(store, {
+        conditionId: candidate.conditionId,
+        question: candidate.question,
+        tokenId: side === 'YES' ? candidate.yesTokenId : candidate.noTokenId,
+        side,
+        limitPrice,
+        currentBestBid: bestBid,
+        currentBestAsk: bestAsk,
+        sizeUsd: shadowSizeUsd,
+        estProbYes: effectivePYes,
+        confidence: candidate.confidence,
+        strategyArm: armName,
+        theme,
+        thesis: `[SHADOW][MAKER_DAEMON][${candidate.triggerSource}] ${candidate.thesis}`,
+        hoursToExpiry,
+        nowMs: now,
+        bankrollUsd,
+        mode: 'shadow',
+      });
+      opts.cooldownMap?.set(cooldownKey, { at: now, pYes: candidate.pYes });
+      return {
+        entered: true,
+        tradeId: ambush.id,
+        mode: 'shadow',
+        side,
+        sizeUsd: ambush.size_usd,
+        effPrice: ambush.limit_price,
+        netEdge: round4(pWin - ambush.limit_price),
+        slippageBps: 0,
+        takerFeeRate: 0,
+      };
+    } catch (err) {
+      return { entered: false, reason: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   if (posture.mode === 'AN_BINH' || posture.maxStakeUsd < 10) {

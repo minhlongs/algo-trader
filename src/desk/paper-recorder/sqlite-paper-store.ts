@@ -186,7 +186,7 @@ export class SqlitePaperStore {
    */
   closeEarly(
     id: string,
-    payload: { exitPrice: number; pnl: number; reason: string; closedAt: number; mid?: number | null },
+    payload: { exitPrice: number; pnl: number; reason: string; closedAt: number; mid?: number | null; exitTakerFee?: number | null },
   ): boolean {
     return closeEarly(this.db, id, payload);
   }
