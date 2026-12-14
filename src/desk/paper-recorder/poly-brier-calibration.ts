@@ -312,3 +312,74 @@ export function decomposeBrierScore(
     subsetBrier: null,
   };
 }
+
+// ─── One-Way Calibration Shrinkage + Humility Margin ──────────────────────────
+
+/** Minimum resolved observations required before applying empirical shrinkage. */
+export const MIN_CALIBRATION_SHRINKAGE_SAMPLES = 20;
+
+/** Default humility margin subtracted after shrinkage before EV / Kelly sizing. */
+export const DEFAULT_HUMILITY_MARGIN = 0.01;
+
+export interface OneWayCalibrationStats {
+  /** Number of settled binary observations backing `hitRate` and `meanPredicted`. */
+  resolvedCount: number;
+  /** Realized win/YES hit rate in [0, 1]. */
+  hitRate: number;
+  /** Mean raw predicted probability in (0, 1]. */
+  meanPredicted: number;
+}
+
+export interface OneWayShrinkageResult {
+  rawProb: number;
+  calibratedProb: number;
+  shrinkFactor: number;
+  humilityMargin: number;
+  appliedShrinkage: boolean;
+}
+
+/**
+ * One-way empirical calibration shrinkage + humility margin:
+ * - When `resolvedCount >= 20` and `hitRate < meanPredicted`, scales `rawProb`
+ *   DOWN by `hitRate / meanPredicted`. NEVER inflates above `rawProb`.
+ * - Subtracts `humilityMargin` (default 0.01) to guard against residual
+ *   estimation noise, then clamps into `[0.01, 0.99]`.
+ * - Pure, deterministic, fail-closed on non-finite inputs.
+ */
+export function applyOneWayCalibrationShrinkage(
+  rawProb: number,
+  stats?: OneWayCalibrationStats | null,
+  humilityMargin: number = DEFAULT_HUMILITY_MARGIN,
+): OneWayShrinkageResult {
+  const cleanRaw = Number.isFinite(rawProb) ? Math.min(0.99, Math.max(0.01, rawProb)) : 0.5;
+  const cleanMargin =
+    Number.isFinite(humilityMargin) && humilityMargin >= 0 ? Math.min(0.25, humilityMargin) : DEFAULT_HUMILITY_MARGIN;
+
+  let shrinkFactor = 1;
+  let appliedShrinkage = false;
+  if (
+    stats &&
+    Number.isFinite(stats.resolvedCount) &&
+    stats.resolvedCount >= MIN_CALIBRATION_SHRINKAGE_SAMPLES &&
+    Number.isFinite(stats.hitRate) &&
+    Number.isFinite(stats.meanPredicted) &&
+    stats.hitRate >= 0 &&
+    stats.hitRate <= 1 &&
+    stats.meanPredicted > 0 &&
+    stats.meanPredicted <= 1 &&
+    stats.hitRate < stats.meanPredicted
+  ) {
+    shrinkFactor = Math.max(0.1, Math.min(1, stats.hitRate / stats.meanPredicted));
+    appliedShrinkage = shrinkFactor < 1;
+  }
+
+  const shrunk = Math.min(cleanRaw, cleanRaw * shrinkFactor);
+  const calibratedProb = r6(Math.min(0.99, Math.max(0.01, shrunk - cleanMargin)));
+  return {
+    rawProb: r6(cleanRaw),
+    calibratedProb,
+    shrinkFactor: r6(shrinkFactor),
+    humilityMargin: r6(cleanMargin),
+    appliedShrinkage,
+  };
+}
