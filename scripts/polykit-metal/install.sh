@@ -159,6 +159,13 @@ if [[ "$SKIP_BUILD" -eq 1 ]]; then SETUP_ARGS+=("--skip-build"); fi
 
 node --no-warnings "$SCRIPT_DIR/polykit-metal.mjs" "${SETUP_ARGS[@]}"
 
+if [[ -f "$REPO_ROOT/scripts/quantkit/qk.mjs" ]]; then
+  mkdir -p "$HOME/.local/bin"
+  chmod +x "$REPO_ROOT/scripts/quantkit/qk.mjs"
+  ln -sf "$REPO_ROOT/scripts/quantkit/qk.mjs" "$HOME/.local/bin/qk"
+  ok "Installed QuantKit CLI shim: $HOME/.local/bin/qk"
+fi
+
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   if [[ -f "$REPO_ROOT/dist/desk/cli/cashclaw-cli.js" ]]; then
     ok "Compiled CLI bundle ready: dist/desk/cli/cashclaw-cli.js"
