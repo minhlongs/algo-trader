@@ -860,7 +860,7 @@ describe('StreamerTick invariant hunt (tick.ts)', () => {
 
       const queue = tick.getBrainQueue();
       expect(queue.length).toBe(1);
-      expect(queue[0].priority).toBe(1);
+      expect(queue[0].priority).toBe(2);
       expect(queue[0].reason).toBe('barrier-already-crossed-verify');
     });
   });
@@ -868,7 +868,7 @@ describe('StreamerTick invariant hunt (tick.ts)', () => {
   // ─── I16: Barrier divergence guard ────────────────────────────────────────
 
   describe('I16 barrier divergence guard', () => {
-    it('enqueues P1 anomaly task when |pYes - refMid| > 0.28', async () => {
+    it('enqueues P2 anomaly task when |pYes - refMid| > 0.28', async () => {
       const tm = makeMarket({
         barrierSpec: {
           asset: 'BTC',
@@ -884,10 +884,10 @@ describe('StreamerTick invariant hunt (tick.ts)', () => {
 
       await expect(tick.exposeEvaluateBarrierBot(tm, 3000)).resolves.toBeUndefined();
 
-      // Should enqueue P1 anomaly task (divergence > 0.28)
+      // Should enqueue P2 anomaly task (divergence > 0.28) without starving P1 news/shocks
       const queue = tick.getBrainQueue();
       expect(queue.length).toBe(1);
-      expect(queue[0].priority).toBe(1);
+      expect(queue[0].priority).toBe(2);
       expect(queue[0].reason).toContain('barrier-anomaly-div');
     });
   });
