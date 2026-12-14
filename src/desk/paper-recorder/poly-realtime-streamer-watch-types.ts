@@ -42,6 +42,8 @@ export interface PolyStreamerOptions {
   activeAnchorArms?: readonly string[];
   /** Optional atomic JSON heartbeat path updated every maintenance cycle for daemon liveness checks. */
   heartbeatFile?: string;
+  /** Optional pause-flag path; when present, new entries are skipped while WS/MTM/resolve keep running. */
+  pauseFile?: string;
 }
 
 export type WatchTriggerEvent =

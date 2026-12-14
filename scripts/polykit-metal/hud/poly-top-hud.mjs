@@ -1,24 +1,33 @@
 #!/usr/bin/env node
 /**
- * poly-top-hud.mjs — Zero-lag Top Dock HUD for PolyKit Metal ("tmux-like without tmux").
+ * poly-top-hud.mjs — Attachable Read-Only Solo High Quant Cockpit (0 external deps, 0 LLM tokens).
  *
- * Pure ANSI alternate-screen dashboard (< 195 LOC, 0 external deps, 0 LLM tokens, read-only SQLite).
- * Designed to sit in a ~10-row top window/split above `polykit-metal ui`.
+ * Pure ANSI alternate-screen TUI for `poly-quant-daemon` (with legacy `hud-state.json` & `--compact`
+ * fallback). Open or close anytime without interrupting the 24/7 headless daemon.
+ * Hotkeys: [q]uit  [space]refresh  [f]ilter(EVENTS/QWEN/ALL)  [p]ause/resume  [r]esolve(SIGUSR1)
  */
 
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import {
+  cleanText,
+  pollMetalTelemetryAsync,
+  readCockpitDbSnapshot,
+  readDaemonState,
+  readFirstLineQuiet,
+  readJsonQuiet,
+  readTailEventLines,
+  signalDaemonResolve,
+  toggleDaemonPause,
+} from './poly-hud-data.mjs';
 
 const ANSI = {
   reset: '\x1b[0m', bold: '\x1b[1m', dim: '\x1b[2m',
   green: '\x1b[32m', yellow: '\x1b[33m', red: '\x1b[31m', cyan: '\x1b[36m',
 };
+const FILTERS = ['EVENTS', 'QWEN', 'ALL'];
 
 const stripAnsi = (s) => String(s || '').replace(/\x1b\[[0-9;]*m/g, '');
-const clean = (v, fb = '') => String(v ?? fb).replace(/[\x00-\x1f\x7f]/g, '').trim() || fb;
-
 function fitWidth(str, width) {
   const plain = stripAnsi(str);
   if (plain.length <= width) return str + ' '.repeat(Math.max(0, width - plain.length));
@@ -33,120 +42,157 @@ function fmtUsd(val, signed = false) {
   return `${col}${sign}$${Math.abs(n).toFixed(2)}${col ? ANSI.reset : ''}`;
 }
 
-function readJsonQuiet(filePath) {
-  try { return filePath && fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : null; }
-  catch { return null; }
+function fmtTtl(expiresAt, nowMs) {
+  const mins = Math.max(0, Math.round((Number(expiresAt || 0) - nowMs) / 60_000));
+  return mins >= 60 ? `${(mins / 60).toFixed(1)}h` : `${mins}m`;
 }
 
-function readOpenPositions(dbPath, limit = 3) {
-  const empty = { dbOk: false, positions: [], openCount: 0, totalOpenMtm: 0, totalClosedPnl: 0 };
-  if (!dbPath || !fs.existsSync(dbPath)) return empty;
-  let db;
-  try {
-    db = new DatabaseSync(dbPath, { open: true, readOnly: true });
-    db.exec('PRAGMA busy_timeout = 1500;');
-    const cols = new Set(db.prepare('PRAGMA table_info(paper_trades_v3)').all().map((c) => c.name));
-    if (!cols.has('status')) return empty;
-    const activeSql = cols.has('mode') ? " AND COALESCE(mode, 'active') = 'active'" : '';
-    const mtmCol = cols.has('mtm_pnl') ? 'COALESCE(SUM(mtm_pnl), 0)' : '0';
-    const cntRow = db
-      .prepare(`SELECT COUNT(*) AS cnt, ${mtmCol} AS total_mtm FROM paper_trades_v3 WHERE status = 'open'${activeSql}`)
-      .get();
-    const closedRow = db.prepare(`SELECT COALESCE(SUM(pnl), 0) AS total FROM paper_trades_v3 WHERE status = 'closed'${activeSql}`).get();
-    const rows = db
-      .prepare(
-        `SELECT id, market_id, theme, side, size_usd, entry_price, mtm_price, mtm_pnl, strategy
-         FROM paper_trades_v3
-         WHERE status = 'open'${activeSql}
-         ORDER BY ABS(COALESCE(mtm_pnl, 0)) DESC, created_at DESC
-         LIMIT ?`,
-      )
-      .all(limit);
-    return {
-      dbOk: true,
-      positions: rows,
-      openCount: Number(cntRow?.cnt ?? rows.length),
-      totalOpenMtm: Number(cntRow?.total_mtm ?? 0),
-      totalClosedPnl: Number(closedRow?.total ?? 0),
-    };
-  } catch {
-    return empty;
-  } finally {
-    try { db?.close(); } catch { /* ignore */ }
+function formatTelemetryLine(telemetry, stateDir) {
+  if (telemetry && (telemetry.kvHitPct !== null || telemetry.tokPerSec !== null)) {
+    const parts = [];
+    if (telemetry.kvHitPct !== null) parts.push(`KV ${telemetry.kvHitPct.toFixed(1)}%`);
+    if (telemetry.activeSlots !== null && telemetry.maxSlots !== null) parts.push(`Slots ${telemetry.activeSlots}/${telemetry.maxSlots}`);
+    if (telemetry.tokPerSec !== null && telemetry.tokPerSec > 0) parts.push(`${telemetry.tokPerSec.toFixed(1)} tok/s`);
+    if (telemetry.reqs !== null) parts.push(`req ${telemetry.reqs}${telemetry.errs ? ` err ${telemetry.errs}` : ''}`);
+    if (parts.length > 0) return parts.join(' | ');
   }
+  if (telemetry?.fallbackText) return telemetry.fallbackText;
+  return readFirstLineQuiet(path.join(stateDir || '', 'gw-hud.txt')) || 'KV --';
 }
 
-export function renderTopHudFrame({ stateDir, repoRoot, dbPath, columns = 92 } = {}) {
-  const width = Math.max(58, Math.min(132, Number(columns) || 92));
+export function renderTopHudFrame({
+  stateDir,
+  repoRoot,
+  dbPath,
+  columns = 108,
+  rows = 30,
+  compact = false,
+  filter = 'EVENTS',
+  telemetry = null,
+  statusMsg = '',
+  nowMs = Date.now(),
+} = {}) {
+  const width = Math.max(64, Math.min(132, Number(columns) || 108));
   const inner = width - 4;
-  const hudState = readJsonQuiet(path.join(stateDir || '', 'hud-state.json')) || {};
-  const handoff = readJsonQuiet(path.join(repoRoot || '', 'data', 'poly-next-input.json')) || {};
-  let gwLine = 'KV --';
-  try {
-    const gwPath = path.join(stateDir || '', 'gw-hud.txt');
-    if (fs.existsSync(gwPath)) gwLine = clean(fs.readFileSync(gwPath, 'utf8').split('\n')[0], 'KV --');
-  } catch { /* ignore */ }
-
-  const { dbOk, positions, openCount, totalOpenMtm, totalClosedPnl } = readOpenPositions(
-    dbPath || path.join(repoRoot || '', 'data', 'paper-trades.db'),
-    3,
-  );
-  const posture = clean(hudState.posture, 'CHINH_CHIEN').toUpperCase();
-  const pCol = posture === 'AN_BINH' ? ANSI.red : posture === 'THU_QUAN' || posture === 'PHONG_NGU' ? ANSI.yellow : ANSI.green;
-  const seq = Number(hudState.seq || handoff.sessionSeq || 0);
-  const relay =
-    Number.isFinite(Number(hudState.relayCount)) && Number.isFinite(Number(hudState.maxRelays))
-      ? ` (R${hudState.relayCount}/${hudState.maxRelays})`
-      : '';
-  const lastMode = clean(hudState.lastMode || handoff.lastMode, 'watch');
-  const nextMode = clean(hudState.nextMode || handoff.recommendedNextMode, lastMode);
-  const status = clean(hudState.status, 'ACTIVE');
-  const sCol = /HW|BRAKE|HALT|ERR/i.test(status) ? ANSI.red : /COOL|SLEEP/i.test(status) ? ANSI.yellow : ANSI.green;
-  const maxPos = Number(hudState.maxPositions || 8);
-  const posCount = dbOk ? openCount : Number(hudState.openPositions || 0);
-  const liveOpenMtm = dbOk ? totalOpenMtm : Number(hudState.openMtm || 0);
-  const equity = 1000 + totalClosedPnl + liveOpenMtm;
-  const ambush = Number(hudState.ambushCount || 0);
-  const brier =
-    hudState.brierScore !== null && hudState.brierScore !== undefined && Number.isFinite(Number(hudState.brierScore))
-      ? Number(hudState.brierScore).toFixed(3)
-      : 'n/a';
-
+  const isCompact = compact || Number(rows) < 20;
   const topBar = `+${'='.repeat(width - 2)}+`;
   const midBar = `+${'-'.repeat(width - 2)}+`;
   const row = (txt) => `| ${fitWidth(txt, inner)} |`;
+
+  const daemon = readDaemonState(stateDir, nowMs);
+  const hudState = readJsonQuiet(path.join(stateDir || '', 'hud-state.json')) || {};
+  const handoff = readJsonQuiet(path.join(repoRoot || '', 'data', 'poly-next-input.json')) || {};
+  const posLimit = isCompact ? 3 : Math.max(3, Math.min(8, Number(rows) - 22));
+  const snap = readCockpitDbSnapshot(dbPath || path.join(repoRoot || '', 'data', 'paper-trades.db'), {
+    posLimit,
+    ambushLimit: isCompact ? 0 : 4,
+    nowMs,
+  });
+
+  const equity = 1000 + snap.totalClosedPnl + (snap.dbOk ? snap.totalOpenMtm : Number(hudState.openMtm || 0));
+  const liveMtm = snap.dbOk ? snap.totalOpenMtm : Number(hudState.openMtm || 0);
+  const brierTxt = snap.activeBrier !== null ? `${snap.activeBrier.toFixed(3)}(n=${snap.activeResolvedN})` : 'n/a';
+  const clvTxt = snap.avgClvBps !== null ? `${snap.avgClvBps >= 0 ? '+' : ''}${snap.avgClvBps}bp` : 'n/a';
+
+  let headerLine;
+  if (daemon.hasDaemon) {
+    const stateTag = !daemon.alive
+      ? `${ANSI.red}DEAD${ANSI.reset}`
+      : daemon.paused
+        ? `${ANSI.yellow}PAUSED${ANSI.reset}`
+        : daemon.stale
+          ? `${ANSI.red}STALE(${daemon.hbAgeSec}s)${ANSI.reset}`
+          : `${ANSI.green}ALIVE${ANSI.reset}`;
+    const hbTxt = daemon.hbAgeSec !== null ? ` hb ${daemon.hbAgeSec}s` : '';
+    const slTxt = daemon.heartbeat?.disableMtmStopLoss ? 'MTM-SL:OFF' : 'MTM-SL:ON';
+    headerLine =
+      `${ANSI.bold}POLYKIT DESK${ANSI.reset} | DAEMON: ${stateTag} (PID ${daemon.pid ?? '-'}${hbTxt}) | ` +
+      `100% PAPER | MAKER-ONLY | ${slTxt}`;
+  } else {
+    const posture = cleanText(hudState.posture, 'CHINH_CHIEN').toUpperCase();
+    const seq = Number(hudState.seq || handoff.sessionSeq || 0);
+    headerLine = `${ANSI.bold}POLYKIT DESK${ANSI.reset} [${posture}] Seq #${seq} | ${cleanText(hudState.status, 'ACTIVE')}`;
+  }
+
   const lines = [
     topBar,
-    row(
-      `${ANSI.bold}POLYKIT DESK${ANSI.reset} ${ANSI.bold}${pCol}[${posture}]${ANSI.reset}  ` +
-        `Seq #${seq}${relay}  ${ANSI.dim}Mode:${ANSI.reset} ${lastMode}->${nextMode}  ${sCol}${status}${ANSI.reset}`,
-    ),
+    row(headerLine),
     midBar,
     row(
-      `Eq ${ANSI.bold}${fmtUsd(equity)}${ANSI.reset} | Daily ${fmtUsd(hudState.dailyPnl, true)} | ` +
-        `MTM ${fmtUsd(liveOpenMtm, true)} | Pos ${posCount}/${maxPos} | Ambush ${ANSI.cyan}${ambush}${ANSI.reset} | Brier ${brier}`,
+      `Eq ${ANSI.bold}${fmtUsd(equity)}${ANSI.reset} | Realized ${fmtUsd(snap.totalClosedPnl, true)} | ` +
+        `MTM ${fmtUsd(liveMtm, true)} | Active ${snap.openCount}/20 | Ambush ${ANSI.cyan}${snap.restingAmbushCount}${ANSI.reset} | ` +
+        `Brier ${brierTxt} | CLV ${clvTxt}`,
     ),
-    midBar,
-    row(`${ANSI.dim}TOP OPEN POSITIONS                 SIDE   SIZE    ENTRY   MARK     MTM${ANSI.reset}`),
   ];
 
-  if (positions.length === 0) {
+  if (daemon.hasDaemon && !isCompact) {
+    const hb = daemon.heartbeat || {};
+    const shBrier = snap.shadowBrier !== null ? snap.shadowBrier.toFixed(3) : 'n/a';
+    lines.push(
+      row(
+        `Feed: ${hb.trackedMarkets ?? 0} mkts | WS ${hb.wsMessages ?? 0} | Binance ${hb.binanceTicks ?? 0} | ` +
+          `QwenCal ${hb.qwenCalibrations ?? 0} | Shadow ${snap.shadowOpenCount} open (Brier ${shBrier}, n=${snap.shadowResolvedN})`,
+      ),
+    );
+  }
+
+  lines.push(midBar);
+  lines.push(row(`${ANSI.dim}ACTIVE POSITIONS                 SIDE   SIZE   ENTRY    MARK      MTM     CLV   ARM${ANSI.reset}`));
+  if (snap.positions.length === 0) {
     lines.push(row(`${ANSI.dim}(no active open positions in paper-trades.db)${ANSI.reset}`));
   } else {
-    for (let i = 0; i < positions.length; i += 1) {
-      const p = positions[i];
-      const label = clean(p.theme || p.strategy || p.market_id || p.id, 'pos').slice(0, 29).padEnd(29, ' ');
-      const side = clean(p.side, 'YES').toUpperCase().padEnd(4, ' ');
-      const size = `$${Number(p.size_usd || 0).toFixed(0)}`.padStart(5, ' ');
+    for (let i = 0; i < snap.positions.length; i += 1) {
+      const p = snap.positions[i];
+      const lbl = cleanText(p.theme || p.strategy || p.market_id || p.id, 'pos').slice(0, 26).padEnd(26, ' ');
+      const side = cleanText(p.side, 'YES').toUpperCase().padEnd(4, ' ');
+      const sz = `$${Number(p.size_usd || 0).toFixed(0)}`.padStart(5, ' ');
       const ep = Number(p.entry_price || 0).toFixed(3).padStart(6, ' ');
       const mk = Number(p.mtm_price ?? p.entry_price ?? 0).toFixed(3).padStart(6, ' ');
-      lines.push(row(`${i + 1}. ${label}  ${side}  ${size}  ${ep}  ${mk}  ${fmtUsd(p.mtm_pnl, true)}`));
+      const clv = p.clv_bps !== null && p.clv_bps !== undefined ? `${Number(p.clv_bps) >= 0 ? '+' : ''}${Math.round(Number(p.clv_bps))}bp`.padStart(6, ' ') : '   n/a';
+      const arm = cleanText(p.strategy, '-').slice(0, 18);
+      lines.push(row(`${i + 1}. ${lbl}  ${side}  ${sz}  ${ep}  ${mk}  ${fmtUsd(p.mtm_pnl, true)}  ${clv}  ${arm}`));
     }
   }
 
-  const ts = new Date().toTimeString().slice(0, 8);
+  if (!isCompact) {
+    lines.push(midBar);
+    lines.push(row(`${ANSI.dim}RESTING MAKER AMBUSHES (0% fee)  SIDE   SIZE   LIMIT   EST_P    EDGE   ARM               TTL${ANSI.reset}`));
+    if (snap.ambushes.length === 0) {
+      lines.push(row(`${ANSI.dim}(no resting 0%-fee Maker ambushes)${ANSI.reset}`));
+    } else {
+      for (let i = 0; i < snap.ambushes.length; i += 1) {
+        const a = snap.ambushes[i];
+        const q = cleanText(a.question, a.id).slice(0, 26).padEnd(26, ' ');
+        const side = cleanText(a.side, 'YES').toUpperCase().padEnd(4, ' ');
+        const sz = `$${Number(a.size_usd || 0).toFixed(0)}`.padStart(5, ' ');
+        const lim = Number(a.limit_price || 0).toFixed(3).padStart(6, ' ');
+        const pWin = side.trim() === 'YES' ? Number(a.est_prob_yes || 0) : 1 - Number(a.est_prob_yes || 0);
+        const edgePct = (pWin - Number(a.limit_price || 0)) * 100;
+        const edge = `${edgePct >= 0 ? '+' : ''}${edgePct.toFixed(1)}%`.padStart(6, ' ');
+        const arm = cleanText(a.strategy_arm, '-').slice(0, 16).padEnd(16, ' ');
+        lines.push(row(`${i + 1}. ${q}  ${side}  ${sz}  ${lim}  ${pWin.toFixed(3).padStart(6, ' ')}  ${edge}  ${arm}  ${fmtTtl(a.expires_at, nowMs)}`));
+      }
+    }
+
+    lines.push(midBar);
+    lines.push(row(`${ANSI.dim}LIVE EVENT TAPE [filter: ${filter}]${ANSI.reset}`));
+    const events = readTailEventLines(path.join(stateDir || '', 'quant-daemon.log'), filter, 4);
+    if (events.length === 0) {
+      lines.push(row(`${ANSI.dim}(no matching daemon events yet in quant-daemon.log)${ANSI.reset}`));
+    } else {
+      for (const ev of events) lines.push(row(ev.slice(0, inner)));
+    }
+  }
+
+  const metalLine = formatTelemetryLine(telemetry, stateDir);
+  const note = statusMsg ? ` | ${ANSI.yellow}${statusMsg}${ANSI.reset}` : '';
   lines.push(midBar);
-  lines.push(row(`${ANSI.cyan}METAL:${ANSI.reset} ${gwLine} | ${ANSI.dim}Updated ${ts} (5s refresh, Ctrl+C exit)${ANSI.reset}`));
+  lines.push(
+    row(
+      `${ANSI.cyan}METAL:${ANSI.reset} ${metalLine}${note} | ` +
+        `${ANSI.dim}[q]uit [space]ref [f]ilter [p]ause [r]esolve${ANSI.reset}`,
+    ),
+  );
   lines.push(topBar);
   return `${lines.join('\n')}\n`;
 }
@@ -157,25 +203,40 @@ function defaultStateDir() {
   );
 }
 
-export function runTopHudCli(argv = process.argv.slice(2)) {
+export async function runTopHudCli(argv = process.argv.slice(2)) {
   const once = argv.includes('--once');
+  const compact = argv.includes('--compact');
   const getArg = (flag, fb = '') => {
     const i = argv.lastIndexOf(flag);
     return i >= 0 && argv[i + 1] ? argv[i + 1] : fb;
   };
   const repoRoot = getArg('--repo', process.env.POLYKIT_REPO_ROOT || path.resolve(import.meta.dirname, '..', '..', '..'));
   const stateDir = getArg('--state-dir', defaultStateDir());
+  const dataHome = path.resolve(process.env.POLYKIT_DATA_HOME || path.dirname(stateDir));
   const dbPath = getArg('--db', process.env.PAPER_TRADES_DB || path.join(repoRoot, 'data', 'paper-trades.db'));
 
   if (once) {
-    process.stdout.write(renderTopHudFrame({ stateDir, repoRoot, dbPath, columns: process.stdout.columns || 92 }));
+    const telemetry = await pollMetalTelemetryAsync({ stateDir, dataHome });
+    process.stdout.write(
+      renderTopHudFrame({
+        stateDir, repoRoot, dbPath, compact, telemetry,
+        columns: process.stdout.columns || 108,
+        rows: process.stdout.rows || 30,
+      }),
+    );
     return;
   }
 
   let restored = false;
   let timer = null;
+  let filterIdx = 0;
+  let telemetry = null;
+  let statusMsg = '';
   const cleanup = () => {
     if (timer) { clearInterval(timer); timer = null; }
+    if (process.stdin.isTTY && process.stdin.isRaw) {
+      try { process.stdin.setRawMode(false); } catch { /* ignore */ }
+    }
     if (!restored) { restored = true; process.stdout.write('\x1b[?25h\x1b[?1049l'); }
   };
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
@@ -185,14 +246,46 @@ export function runTopHudCli(argv = process.argv.slice(2)) {
   process.stdout.write('\x1b[?1049h\x1b[?25l');
 
   const draw = () => {
-    const frame = renderTopHudFrame({ stateDir, repoRoot, dbPath, columns: process.stdout.columns || 92 });
+    const frame = renderTopHudFrame({
+      stateDir, repoRoot, dbPath, compact, telemetry, statusMsg,
+      filter: FILTERS[filterIdx],
+      columns: process.stdout.columns || 108,
+      rows: process.stdout.rows || 30,
+    });
     process.stdout.write(`\x1b[H\x1b[2J${frame}`);
   };
+  const refreshAsync = async () => {
+    telemetry = await pollMetalTelemetryAsync({ stateDir, dataHome });
+    draw();
+  };
+
+  if (process.stdin.isTTY) {
+    process.stdin.setRawMode(true);
+    process.stdin.resume();
+    process.stdin.on('data', (chunk) => {
+      const key = chunk.toString('utf8');
+      if (key === 'q' || key === 'Q' || key === '\x03') { cleanup(); process.exit(0); }
+      if (key === ' ') { statusMsg = 'refreshed'; void refreshAsync(); }
+      if (key === 'f' || key === 'F') { filterIdx = (filterIdx + 1) % FILTERS.length; statusMsg = `filter=${FILTERS[filterIdx]}`; draw(); }
+      if (key === 'p' || key === 'P') {
+        const res = toggleDaemonPause(stateDir);
+        statusMsg = res.paused ? 'DAEMON PAUSED' : 'DAEMON RESUMED';
+        draw();
+      }
+      if (key === 'r' || key === 'R') {
+        const res = signalDaemonResolve(stateDir);
+        statusMsg = res.signaled ? `SIGUSR1 -> PID ${res.pid}` : 'daemon not running';
+        draw();
+      }
+    });
+  }
+
   draw();
+  void refreshAsync();
   process.stdout.on('resize', draw);
-  timer = setInterval(draw, 5_000);
+  timer = setInterval(() => { statusMsg = ''; void refreshAsync(); }, 2_000);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
-  runTopHudCli();
+  void runTopHudCli();
 }

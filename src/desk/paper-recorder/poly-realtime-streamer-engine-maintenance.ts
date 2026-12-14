@@ -39,6 +39,19 @@ export class StreamerMaintenance extends StreamerBrain {
    * — a fail-open cycle. Each phase now logs and the cycle continues, mirroring
    * the Promise.allSettled fail-soft precedent in start() (lifecycle I4-I5).
    */
+  private maintenanceInFlight = false;
+
+  /** Trigger one immediate fail-soft maintenance pass (resolve, ambush sweep, MTM flush, heartbeat). */
+  async triggerMaintenanceNow(): Promise<void> {
+    if (this.maintenanceInFlight) return;
+    this.maintenanceInFlight = true;
+    try {
+      await this.periodicMaintenance();
+    } finally {
+      this.maintenanceInFlight = false;
+    }
+  }
+
   protected async periodicMaintenance(): Promise<void> {
     if (this.stopped) return;
     const now = Date.now();

@@ -48,6 +48,7 @@ export class StreamerCore {
   protected readonly disableMtmStopLoss: boolean;
   protected readonly activeAnchorArms?: readonly string[];
   protected readonly heartbeatFile?: string;
+  protected readonly pauseFile?: string;
   protected readonly pendingAsyncOps = new Set<Promise<unknown>>();
   protected onWatchEvent?: (ev: {
     trigger: WatchTriggerEvent;
@@ -116,6 +117,15 @@ export class StreamerCore {
     this.disableMtmStopLoss = opts.disableMtmStopLoss === true;
     this.activeAnchorArms = opts.activeAnchorArms;
     this.heartbeatFile = opts.heartbeatFile;
+    this.pauseFile = opts.pauseFile;
+  }
+
+  protected isPaused(): boolean {
+    try {
+      return Boolean(this.pauseFile && fs.existsSync(this.pauseFile));
+    } catch {
+      return false;
+    }
   }
 
   protected llmHeaders(): Record<string, string> {
@@ -133,6 +143,7 @@ export class StreamerCore {
         updatedAt: new Date(now).toISOString(),
         updatedAtMs: now,
         mode: this.makerOnly ? 'maker-only-daemon' : 'streamer',
+        paused: this.isPaused(),
         disableMtmStopLoss: this.disableMtmStopLoss,
         llmUrl: this.llmUrl,
         llmModel: this.llmModel,

@@ -7,6 +7,12 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { renderTopHudFrame } from '../../scripts/polykit-metal/hud/poly-top-hud.mjs';
+import {
+  readCockpitDbSnapshot,
+  readDaemonState,
+  readTailEventLines,
+  toggleDaemonPause,
+} from '../../scripts/polykit-metal/hud/poly-hud-data.mjs';
 import { findRunningPolyUiPid, resolveConfig } from '../../scripts/polykit-metal/polykit-metal.mjs';
 
 const require = createRequire(import.meta.url);
@@ -177,6 +183,91 @@ test('1-Tab Quant Cockpit SQLite exposure, SessionStart R0 reset, auto-compact <
     });
     assert.equal(cockpitCompact.stdout.trimEnd().split('\n').length, 2);
     assert.ok(!formatCompactPoly({ sessionSeq: 1, watchPositions: ['paper-123'] }).includes('WatchPositions='));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Solo High Quant Cockpit reads daemon heartbeat, resting Maker ambushes, Brier/CLV, 8KB log tail, and pause toggle', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-cockpit-'));
+  try {
+    const nowMs = Date.parse('2026-12-14T08:00:00Z');
+    const dbPath = path.join(tmp, 'paper-trades.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`CREATE TABLE paper_trades_v3 (
+      id TEXT, market_id TEXT, theme TEXT, side TEXT, size_usd REAL,
+      entry_price REAL, mtm_price REAL, mtm_pnl REAL, pnl REAL, clv_bps REAL,
+      est_prob REAL, resolved_outcome INTEGER, strategy TEXT, status TEXT, mode TEXT, created_at INTEGER, closed_at INTEGER
+    );
+    CREATE TABLE poly_maker_ambushes (
+      id TEXT, condition_id TEXT, question TEXT, token_id TEXT, side TEXT,
+      limit_price REAL, size_usd REAL, est_prob_yes REAL, confidence REAL,
+      strategy_arm TEXT, theme TEXT, thesis TEXT, status TEXT, created_at INTEGER, expires_at INTEGER, filled_trade_id TEXT
+    );`);
+    db.prepare(`INSERT INTO paper_trades_v3 VALUES ('p1','m1','weather-nyc','YES',25,0.6,0.68,3.3,0,80,0.72,NULL,'weather-metar','open','active',100,NULL)`).run();
+    db.prepare(`INSERT INTO paper_trades_v3 VALUES ('p2','m2','btc','NO',20,0.5,0.5,0,10,120,0.2,0,'cross-venue-price-transfer','closed','active',90,95)`).run();
+    db.prepare(`INSERT INTO paper_trades_v3 VALUES ('p3','m3','eth','YES',20,0.4,0.4,0,0,NULL,0.3,0,'barrier-vol-quant','open','shadow',92,NULL)`).run();
+    db.prepare(`INSERT INTO poly_maker_ambushes VALUES ('a1','m4','Will BTC stay > 50k?','t4','YES',0.55,15,0.68,0.8,'cross-venue-price-transfer','crypto','thesis','resting',100,?,NULL)`).run(nowMs + 3600_000);
+    db.close();
+
+    fs.writeFileSync(path.join(tmp, 'quant-daemon.pid'), `${process.pid}\n`);
+    fs.writeFileSync(
+      path.join(tmp, 'quant-daemon.json'),
+      JSON.stringify({
+        pid: process.pid,
+        updatedAtMs: nowMs - 5_000,
+        mode: 'maker-only-daemon',
+        paused: false,
+        disableMtmStopLoss: true,
+        trackedMarkets: 68,
+        wsMessages: 120,
+        binanceTicks: 4000,
+        qwenCalibrations: 9,
+      }),
+    );
+    fs.writeFileSync(
+      path.join(tmp, 'quant-daemon.log'),
+      [
+        'noise line ignored in EVENTS',
+        '[2026-12-14T07:59:50Z] INFO: [QWEN:CAL] pYes=0.680 conf=0.80 arm=cross-venue-price-transfer',
+        '[2026-12-14T07:59:55Z] INFO: [MAKER:FILL] Filled 1 resting 0%-fee Maker Ambush(es)',
+      ].join('\n'),
+    );
+
+    const ds = readDaemonState(tmp, nowMs);
+    assert.equal(ds.alive, true);
+    assert.equal(ds.stale, false);
+    assert.equal(ds.paused, false);
+
+    const snap = readCockpitDbSnapshot(dbPath, { nowMs });
+    assert.equal(snap.openCount, 1);
+    assert.equal(snap.shadowOpenCount, 1);
+    assert.equal(snap.restingAmbushCount, 1);
+    assert.equal(snap.avgClvBps, 120);
+    assert.equal(snap.activeResolvedN, 1);
+    assert.ok(Math.abs(snap.activeBrier - 0.04) < 1e-6);
+
+    assert.equal(readTailEventLines(path.join(tmp, 'quant-daemon.log'), 'EVENTS', 5).length, 2);
+    assert.equal(readTailEventLines(path.join(tmp, 'quant-daemon.log'), 'QWEN', 5).length, 1);
+    assert.equal(readTailEventLines(path.join(tmp, 'quant-daemon.log'), 'ALL', 5).length, 3);
+
+    const full = renderTopHudFrame({
+      stateDir: tmp, repoRoot: tmp, dbPath, columns: 110, rows: 32, nowMs,
+      telemetry: { kvHitPct: 93.9, activeSlots: 0, maxSlots: 3, reqs: 2800, errs: 0, tokPerSec: 64.4 },
+    });
+    assert.match(full, /POLYKIT DESK.*DAEMON:.*ALIVE/);
+    assert.match(full, /RESTING MAKER AMBUSHES \(0% fee\)/);
+    assert.match(full, /Will BTC stay > 50k/);
+    assert.match(full, /LIVE EVENT TAPE \[filter: EVENTS\]/);
+    assert.match(full, /64\.4 tok\/s/);
+
+    // Pause toggle writes flag file without touching SQLite
+    assert.equal(toggleDaemonPause(tmp).paused, true);
+    fs.writeFileSync(path.join(tmp, 'gw-hud.txt'), 'KV 91.5% | req 1234\n');
+    const pausedFrame = renderTopHudFrame({ stateDir: tmp, repoRoot: tmp, dbPath, columns: 110, rows: 32, nowMs });
+    assert.match(pausedFrame, /PAUSED/);
+    assert.match(pausedFrame, /KV 91\.5% \| req 1234/);
+    assert.equal(toggleDaemonPause(tmp).paused, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

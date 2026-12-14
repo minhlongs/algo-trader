@@ -274,4 +274,33 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
       expect(out.netEdge).toBeGreaterThanOrEqual(0.1 - 1e-4);
     }
   });
+
+  it('honors pauseFile IPC: blocks new entries and marks heartbeat paused until unpaused', async () => {
+    const now = Date.parse('2026-12-14T12:00:00Z');
+    const pauseFile = path.join(tmpDir, 'quant-daemon.pause');
+    const hbPath = path.join(tmpDir, 'quant-daemon.json');
+    fs.writeFileSync(pauseFile, 'paused-via-hud\n');
+
+    const streamer = new PolyRealtimeStreamer(store, {
+      llmUrl: 'http://127.0.0.1:8090/v1',
+      makerOnly: true,
+      disableMtmStopLoss: true,
+      pauseFile,
+      heartbeatFile: hbPath,
+      silentLogs: true,
+      batchBooksFetcher: makeBookFetcher(0.56, 0.58, 0.42, 0.44),
+    });
+
+    const blocked = await streamer.fireEntryFromBot(makeCandidate(), now);
+    expect(blocked.entered).toBe(false);
+    if (!blocked.entered) expect(blocked.reason).toContain('paused');
+
+    const internal = streamer as unknown as { writeHeartbeat(nowMs: number): void };
+    internal.writeHeartbeat(now);
+    expect((JSON.parse(fs.readFileSync(hbPath, 'utf8')) as { paused: boolean }).paused).toBe(true);
+
+    fs.unlinkSync(pauseFile);
+    const resumed = await streamer.fireEntryFromBot(makeCandidate(), now);
+    expect(resumed.entered).toBe(true);
+  });
 });

@@ -18,6 +18,9 @@ import { StreamerUniverse } from './poly-realtime-streamer-engine-universe';
 export class StreamerExecution extends StreamerUniverse {
   /** Serialized per-conditionId fill dispatcher so rapid WS ticks never race. */
   async fireEntryFromBot(candidate: EntryCandidate, now = Date.now()): Promise<EntryOutcome> {
+    if (this.isPaused()) {
+      return { entered: false, reason: 'daemon paused via pause-file' };
+    }
     if (this.inFlightEntries.has(candidate.conditionId)) {
       return { entered: false, reason: 'entry already in flight' };
     }
