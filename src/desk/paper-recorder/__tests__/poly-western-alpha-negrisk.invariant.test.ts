@@ -4,19 +4,19 @@
  * Deterministic invariant tests for the NegRisk Overround Fade engine
  * (`scanNegRiskOverroundFade`) and its orchestrator (`scanNegRiskAndMonotonicity`).
  * Every asserted value below was captured empirically against the LIVE implementation
- * via probe1–probe13 ground-truth runs (`node --import tsx`, 2026-12-14) BEFORE being
+ * via probe1–probe21 ground-truth runs (`node --import tsx`, 2026-12-14) BEFORE being
  * locked, so these tests pin actual behaviour (including float/rounding quirks and
  * gate-interaction surprises) rather than an idealized reading of the source.
  *
  * Loci (src/desk/paper-recorder/poly-western-alpha-negrisk.ts):
  *   NR1  gating            L34   !enabled || len<3 -> {checked:false}
- *   NR2  median gate       L36-38 sortedExp[floor(len/2)] (UPPER-middle even), /24>maxDays DROP
+ *   NR2  median gate       L36-38 sortedExp[floor(len/2)] (UPPER-middle even, NR2f index locked), /24>maxDays DROP
  *   NR3  sum gate          L40-41 round4(sum)<1.045 DROP; sum includes eligibility-dropped legs
  *   NR4  eligibility       L43-57 liq>=minLiquidity, h/24<=maxDays (NR4f per-leg inclusive), yesMid in [0.12,0.88], !open
  *   NR5  rank sort         L49-56 yesMid*log10(liq+10)*dailyBoost desc; boost 1.3 iff h in [24,72]
  *   NR6  primary loop      L63-70 edge=min(0.14,round4((sum-1)*(yes/sum)*1.35))>=0.03 (NR6c inclusive), CONTINUE past <0.03
  *   NR7  starvation        L76-90 only when no primary; daily [24,72] incl; single highest-liq; NO rescue; edge>=0.015 (NR7d inclusive)
- *   NR8  signal fields     L94-120 overroundBps, velocity, days floor 0.25, rankScore capped/cd 0.25 + min(400,..)
+ *   NR8  signal fields     L94-120 overroundBps, velocity, days floor 0.25 (NR8e h4 engages), rankScore capped/cd 0.25 + min(400,..)
  *   NR9  orchestrator      L125-157 title trim, Boolean(negRisk||enableNegRisk), monotonicity interference
  *   NR10 export contract   module EXACTLY 2 fns; barrel re-exports orchestrator only
  *   NR11 purity            frozen inputs, order preserved, byte-identical repeats
@@ -156,6 +156,25 @@ describe('NR2 — median expiry gate (upper-middle, inclusive boundary)', () => 
     expect(scanNegRiskOverroundFade(true, evenLegs(), 'Ev', ctxOf({ maxDaysToExpiry: 1.24 }))).toEqual(
       { checked: true, signal: null },
     );
+  });
+
+  it('NR2f even-length UPPER-middle INDEX locked: [10,26,30,400]@maxDays1.2 -> upper-mid 30h DROP (lower-mid 26h would PASS->u2 starvation)', () => {
+    // hours [10,26,30,400], yes0.2625*4 sum1.05. sortedExp idx floor(4/2)=2 -> UPPER-middle 30h ->
+    // 30/24=1.25 > 1.2 -> median DROP -> null. TRUE index discriminator: the LOWER-middle (idx1=26h)
+    // would give 26/24=1.083 <= 1.2 PASS -> per-leg drops h30(1.25)/h400 -> eligible [h10,h26] -> the
+    // only daily leg h26 fires starvation (edge 0.0169 >= 0.015). So null vs u2-starvation pins the
+    // UPPER-middle index. (probe18/20: 4-leg@1.2 -> null; 3-leg [10,26,30] median-26h PASS -> u2 starvation.)
+    // NR2c/d/e cannot distinguish upper (idx2=30h) from lower (idx1=20h) middle — this fixture can.
+    const upperMid = (): ParsedBinaryMarket[] => [
+      mkt({ conditionId: 'u1', yesMid: 0.2625, noMid: 0.7375, hoursToExpiry: 10 }),
+      mkt({ conditionId: 'u2', yesMid: 0.2625, noMid: 0.7375, hoursToExpiry: 26 }),
+      mkt({ conditionId: 'u3', yesMid: 0.2625, noMid: 0.7375, hoursToExpiry: 30 }),
+      mkt({ conditionId: 'u4', yesMid: 0.2625, noMid: 0.7375, hoursToExpiry: 400 }),
+    ];
+    expect(scanNegRiskOverroundFade(true, upperMid(), 'Ev', ctxOf({ maxDaysToExpiry: 1.2 }))).toEqual({
+      checked: true,
+      signal: null,
+    });
   });
 });
 
@@ -353,10 +372,20 @@ describe('NR4 — eligibility filter (liq, yesMid band, openMarketIds; all inclu
     expect(r.signal?.estimatedEdge).toBe(0.0225);
   });
 
-  it('NR4f3 contrast: maxDays0.9 < median 1.0 -> EVENT-level median gate DROP (distinct from per-leg filter)', () => {
-    // Median 24h -> 1.0 > 0.9 -> the event-level median gate drops the whole event BEFORE per-leg
-    // eligibility runs. cid null. (NR4f/NR4f2 lock the per-leg filter; NR2a/NR2e lock the median gate.)
-    expect(scanNegRiskOverroundFade(true, mixed(), 'Ev', ctxOf({ maxDaysToExpiry: 0.9 }))).toEqual({
+  it('NR4f3 contrast: median 720h >> maxDays2.0 -> EVENT-level median gate DROP while m1(h24) passes per-leg (isolates median from per-leg)', () => {
+    // hours [24,720,720]: sortedExp idx floor(3/2)=1 = 720h -> 720/24=30 > 2.0 -> the event-level
+    // median gate drops the whole event BEFORE per-leg eligibility. cid null. TRUE median-gate
+    // discriminator: m1(h24) WOULD pass the per-leg filter (24/24=1 <= 2.0) and is the only daily leg,
+    // so if the median gate were removed m1 fires starvation (edge 0.0225) — the null therefore proves
+    // the MEDIAN gate (not the per-leg filter) dropped the event. (probe21: @maxDays30 median-PASS ->
+    // m1 starvation; @maxDays2.0 median-DROP -> null.) The old mixed()@0.9 fixture was confounded: at
+    // maxDays 0.9 EVERY leg also fails per-leg (t 2>0.9, x/y 1>0.9), so null was not median-attributable.
+    const medHi = (): ParsedBinaryMarket[] => [
+      mkt({ conditionId: 'm1', yesMid: 0.35, noMid: 0.65, hoursToExpiry: 24 }),
+      mkt({ conditionId: 'm2', yesMid: 0.35, noMid: 0.65, hoursToExpiry: 720 }),
+      mkt({ conditionId: 'm3', yesMid: 0.35, noMid: 0.65, hoursToExpiry: 720 }),
+    ];
+    expect(scanNegRiskOverroundFade(true, medHi(), 'Ev', ctxOf({ maxDaysToExpiry: 2.0 }))).toEqual({
       checked: true,
       signal: null,
     });
@@ -600,35 +629,28 @@ describe('NR8 — signal field derivation (overroundBps, velocity, days floor, r
     expect(r.signal?.rankScore).toBe(205.5);
   });
 
-  it('NR8e days floor 0.25 engages for sub-6h legs (velocity divided by 0.25, not h/24)', () => {
-    // h6 -> h/24=0.25 (floor is exactly at boundary). sum 1.05, primary fires on yes0.40.
+  it('NR8e days floor 0.25 ENGAGES for sub-6h legs (h4: velocity divided by 0.25, NOT h/24=0.1667)', () => {
+    // h4 legs, sum 1.15 (0.35+0.5+0.3). b(yes0.5) edge round4(0.15*(0.5/1.15)*1.35)=0.088>=0.03 FIRE b
+    // (primary, NOT starvation — h4 < 24 is outside the daily window). days = Math.max(0.25, 4/24=0.1667)
+    // = 0.25 -> the FLOOR engages (4/24 < 0.25). vel = round((0.088*1e4)/0.25) = round(880/0.25) = 3520.
+    // TRUE floor discriminator: WITHOUT the floor days=4/24=0.1667 -> vel=round(880/0.1667)=5280, so the
+    // 3520 assertion FAILS if the floor is removed. (probe18: h4 -> vel 3520.) Contrast h6: h/24=0.25
+    // EXACTLY, so max(0.25,0.25)=0.25 is indistinguishable from no floor (vel 3520 either way) — which is
+    // why h4, not h6, is the load-bearing fixture for the days floor.
     const r = scanNegRiskOverroundFade(
       true,
       [
-        mkt({ conditionId: 'a', yesMid: 0.35, noMid: 0.65, hoursToExpiry: 6 }),
-        mkt({ conditionId: 'b', yesMid: 0.4, noMid: 0.6, hoursToExpiry: 6 }),
-        mkt({ conditionId: 'c', yesMid: 0.3, noMid: 0.7, hoursToExpiry: 6 }),
+        mkt({ conditionId: 'a', yesMid: 0.35, noMid: 0.65, hoursToExpiry: 4 }),
+        mkt({ conditionId: 'b', yesMid: 0.5, noMid: 0.5, hoursToExpiry: 4 }),
+        mkt({ conditionId: 'c', yesMid: 0.3, noMid: 0.7, hoursToExpiry: 4 }),
       ],
       'Ev',
       ctxOf(),
     );
-    // edge round4(0.05*(0.40/1.05)*1.35)=0.0257<0.03 -> no primary; not daily -> no fallback -> null.
-    // Use a fixture that DOES fire primary at h6 to observe the floor. yes0.50 leg:
-    const r2 = scanNegRiskOverroundFade(
-      true,
-      [
-        mkt({ conditionId: 'a', yesMid: 0.35, noMid: 0.65, hoursToExpiry: 6 }),
-        mkt({ conditionId: 'b', yesMid: 0.5, noMid: 0.5, hoursToExpiry: 6 }),
-        mkt({ conditionId: 'c', yesMid: 0.3, noMid: 0.7, hoursToExpiry: 6 }),
-      ],
-      'Ev',
-      ctxOf(),
-    );
-    // sum 1.15. b edge round4(0.15*(0.5/1.15)*1.35)=round4(0.0880)=0.088>=0.03 FIRE b.
-    // vel round(880 / max(0.25, 6/24=0.25)) = round(880/0.25)=3520.
-    expect(r.signal).toBeNull();
-    expect(r2.signal?.conditionId).toBe('b');
-    expect(r2.signal?.velocityBpsPerDay).toBe(3520);
+    expect(r.signal?.conditionId).toBe('b');
+    expect(r.signal?.strategyArm).toBe('negrisk-structural-arb');
+    expect(r.signal?.estimatedEdge).toBe(0.088);
+    expect(r.signal?.velocityBpsPerDay).toBe(3520);
   });
 
   it('NR8f liquidityUsd/volume24hr are Math.round-ed; marketMidPrice = noMid verbatim', () => {
