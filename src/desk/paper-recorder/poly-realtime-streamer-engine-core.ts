@@ -136,6 +136,10 @@ export class StreamerCore {
   protected llmHeaders(): Record<string, string> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.llmApiKey) headers.Authorization = `Bearer ${this.llmApiKey}`;
+    if (this.makerOnly) {
+      headers['X-Kit-Id'] = 'polykit';
+      headers['X-Kit-Priority'] = 'p0';
+    }
     return headers;
   }
 

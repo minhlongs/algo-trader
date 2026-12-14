@@ -42,15 +42,18 @@ export function resolveQuantDaemonConfig(env = process.env) {
     env.POLYKIT_DATA_HOME || path.join(os.homedir(), '.local', 'share', 'polykit-metal'),
   );
   const stateDir = path.resolve(env.POLYKIT_STATE_DIR || path.join(dataHome, 'state'));
-  const port = Math.trunc(parseFiniteNum(env.POLYKIT_PORT, 8090));
-  if (port < 1 || port > 65535) {
-    throw new Error(`Quant daemon port out of range: ${port}`);
+  const gatewayPort = Math.trunc(parseFiniteNum(env.POLYKIT_GATEWAY_PORT, 8091));
+  const explicitPort = env.POLYKIT_PORT !== undefined && String(env.POLYKIT_PORT).trim() !== ''
+    ? Math.trunc(parseFiniteNum(env.POLYKIT_PORT, gatewayPort))
+    : gatewayPort;
+  if (explicitPort < 1 || explicitPort > 65535) {
+    throw new Error(`Quant daemon port out of range: ${explicitPort}`);
   }
   const host = String(env.POLYKIT_HOST || '127.0.0.1').trim();
   if (!LOOPBACK_HOSTS.has(host)) {
     throw new Error(`Quant daemon llm host must stay loopback, received ${host}`);
   }
-  const llmUrl = String(env.POLYKIT_DAEMON_LLM_URL || `http://${host}:${port}/v1`).replace(/\/+$/, '');
+  const llmUrl = String(env.POLYKIT_DAEMON_LLM_URL || `http://${host}:${explicitPort}/v1`).replace(/\/+$/, '');
   let parsedUrl;
   try {
     parsedUrl = new URL(llmUrl);
