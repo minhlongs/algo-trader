@@ -732,6 +732,25 @@ async function cmdDoctor(cfg, jsonMode = false) {
   const activeAkSkills = fs.existsSync(skillsDir) ? fs.readdirSync(skillsDir).sort() : [];
   const activeAkAgents = fs.existsSync(agentsDir) ? fs.readdirSync(agentsDir).sort() : [];
 
+  let m1GateStatus = 'missing';
+  let m1GateWarning = null;
+  try {
+    const st = fs.lstatSync(cfg.m1GateBin);
+    if (st.isSymbolicLink()) {
+      const target = fs.readlinkSync(cfg.m1GateBin);
+      if (/orca-gate/.test(target)) {
+        m1GateStatus = `symlink->${target}`;
+        m1GateWarning = 'm1-gate is symlinked to orca-gate (bypasses nice/taskpolicy/semaphore; may starve qwen-poly :8090)';
+      } else {
+        m1GateStatus = `symlink->${target}`;
+      }
+    } else {
+      m1GateStatus = 'standalone';
+    }
+  } catch {
+    m1GateStatus = 'missing';
+  }
+
   const report = {
     repoRoot: cfg.repoRoot,
     worktreePath: cfg.worktreePath,
@@ -739,6 +758,8 @@ async function cmdDoctor(cfg, jsonMode = false) {
     paperDbExists: fs.existsSync(cfg.paperDbPath),
     akCli: akVersion || null,
     claudeBin: claudeBin || null,
+    m1GateStatus,
+    m1GateWarning,
     endpoint: {
       mode: endpoint.mode,
       baseUrl: endpoint.baseUrl,
@@ -764,6 +785,7 @@ async function cmdDoctor(cfg, jsonMode = false) {
   console.log(`Live Trade Ledger : ${cfg.paperDbPath} (${report.paperDbExists ? 'CONNECTED READ-ONLY' : 'EMPTY/NEW'})`);
   console.log(`AgentKit CLI (ak) : ${akVersion || 'MISSING'}`);
   console.log(`Claude Code CLI   : ${claudeBin || 'MISSING'}`);
+  console.log(`M1 Gate Wrapper   : ${m1GateStatus}${m1GateWarning ? ` [WARN: ${m1GateWarning}]` : ''}`);
   console.log(`LLM Endpoint      : ${endpoint.mode} (${endpoint.baseUrl}, model=${endpoint.model}, ctx=${endpoint.maxContextTokens})`);
   console.log(`Unlocked ak-*     : ${activeAkSkills.length} skills (${activeAkSkills.join(', ') || 'run setup'})`);
   console.log(`Specialist Agents : ${activeAkAgents.length} global + repo quant agents`);
@@ -1096,6 +1118,27 @@ async function cmdUi(cfg, openTerminal = false) {
       PAPER_TRADES_DB: cfg.paperDbPath,
       POLY_HANDOFF_PATH: cfg.polyHandoffPath,
       CORE_HANDOFF_PATH: cfg.coreHandoffPath,
+      // Reserve M1 Max P-cores & Metal memory bandwidth for qwen-poly (:8090) when multiple qwen-code slots run tests.
+      VITEST_MAX_WORKERS: (() => {
+        const raw = String(process.env.QWEN_CODE_VITEST_WORKERS || '').trim();
+        return /^\d+$/.test(raw) && Number(raw) > 0 ? raw : '2';
+      })(),
+      UV_THREADPOOL_SIZE: (() => {
+        const raw = String(process.env.QWEN_CODE_UV_THREADS || '').trim();
+        return /^\d+$/.test(raw) && Number(raw) > 0 ? raw : '2';
+      })(),
+      NODE_OPTIONS: (() => {
+        const rawMb = String(process.env.QWEN_CODE_MAX_OLD_SPACE_MB || '').trim();
+        const maxOldSpaceMb = /^\d+$/.test(rawMb) && Number(rawMb) > 0 ? rawMb : '3072';
+        return [
+          String(process.env.NODE_OPTIONS || '')
+            .replace(/(^|\s)--max-old-space-size(?:=|\s+)\d+/g, ' ')
+            .trim(),
+          `--max-old-space-size=${maxOldSpaceMb}`,
+        ]
+          .filter(Boolean)
+          .join(' ');
+      })(),
       CLAUDE_CODE_MAX_THINKING_TOKENS: reasoning.maxThinkingTokens,
       CLAUDE_CODE_SUBAGENT_EFFORT: reasoning.effort,
       CLAUDE_CODE_MODEL_CAPABILITIES:
@@ -1143,8 +1186,25 @@ async function cmdUi(cfg, openTerminal = false) {
     delete childEnv.all_proxy;
 
     const caffeinate = whichSync('caffeinate', ['/usr/bin']);
-    const runBin = caffeinate || claudeBin;
-    const runArgs = caffeinate ? ['-i', claudeBin, ...claudeArgs] : claudeArgs;
+    const baseBin = caffeinate || claudeBin;
+    const baseArgs = caffeinate ? ['-i', claudeBin, ...claudeArgs] : claudeArgs;
+
+    // Wrap qwen-code child sessions in macOS utility QoS + nice +12 (zero-sudo, inherited by tsc/vitest)
+    // so qwen-poly Metal (:8090, NI=0 foreground) always wins Apple Silicon P-cores & I/O scheduling.
+    const taskpolicy = process.platform === 'darwin' ? whichSync('taskpolicy', ['/usr/sbin']) : null;
+    const niceBin = whichSync('nice', ['/usr/bin']);
+    let runBin = baseBin;
+    let runArgs = baseArgs;
+    if (taskpolicy && niceBin) {
+      runBin = taskpolicy;
+      runArgs = ['-c', 'utility', niceBin, '-n', '12', baseBin, ...baseArgs];
+    } else if (taskpolicy) {
+      runBin = taskpolicy;
+      runArgs = ['-c', 'utility', baseBin, ...baseArgs];
+    } else if (niceBin) {
+      runBin = niceBin;
+      runArgs = ['-n', '12', baseBin, ...baseArgs];
+    }
 
     const res = spawnSync(runBin, runArgs, {
       cwd: cfg.worktreePath,

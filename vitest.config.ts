@@ -1,5 +1,9 @@
 import { defineConfig } from 'vitest/config';
 
+const rawMaxWorkers = (process.env.VITEST_MAX_WORKERS || '').trim();
+const vitestMaxWorkers =
+  /^\d+$/.test(rawMaxWorkers) && Number(rawMaxWorkers) > 0 ? Number(rawMaxWorkers) : undefined;
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -14,6 +18,7 @@ export default defineConfig({
     globals: true,
     testTimeout: 30000,
     pool: 'forks',
+    ...(vitestMaxWorkers ? { maxWorkers: vitestMaxWorkers } : {}),
     setupFiles: ['tests/setup-proxy-bypass.ts'],
     include: [
       'tests/**/*.{test,spec}.{ts,js,mts,mjs,cts,cjs}',
