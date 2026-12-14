@@ -116,5 +116,17 @@ export function computeActiveSizingUsd(args: {
       ? fullKelly * shGuard.edgeMultiplier
       : fullKelly;
   const rawTarget = bankrollUsd * 0.25 * banditMult * effectiveKelly;
-  return clamp(minTradeUsd, Math.min(maxTradeUsd, shGuard.maxStakeUsd), round2(rawTarget));
+  // FAIL-CLOSED (EVERGREEN-INVARIANT-POLY-REALTIME-STREAMER-SIZIN): a non-finite bankroll
+  // (or banditMult) previously propagated NaN through clamp() — or, for Infinity, an
+  // unintentionally uncapped stake — and the caller would size the trade with targetUsd=NaN.
+  // Same philosophy as computeConfidenceEdgePremium: a corrupted input must never buy its
+  // way past the bar — reject with null ('non-positive Kelly' path at the entry gate).
+  if (!Number.isFinite(rawTarget)) return null;
+  // Reviewer M-1: clamp bounds must be finite too — a NaN minTradeUsd/maxTradeUsd/
+  // maxStakeUsd would leak NaN through clamp() even with a finite rawTarget. maxStakeUsd
+  // may legitimately be Infinity (no short-horizon cap), so the cap is accepted when
+  // finite OR +Infinity; NaN fails closed.
+  const cap = Math.min(maxTradeUsd, shGuard.maxStakeUsd);
+  if (!Number.isFinite(minTradeUsd) || !(Number.isFinite(cap) || cap === Infinity)) return null;
+  return clamp(minTradeUsd, cap, round2(rawTarget));
 }
