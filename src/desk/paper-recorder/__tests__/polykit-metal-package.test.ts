@@ -429,9 +429,11 @@ describe('polykit-metal portable Apple Silicon package', () => {
     const tStart = Date.now();
     expect(runStopHook('sess-1', tStart).decision).toBe('block');
     expect(runStopHook('sess-1', tStart).decision).toBe('block');
-    // 3rd cycle triggers clean-session-rotation (MAX_RELAYS_PER_SESSION = 3)
-    const third = runStopHook('sess-1', tStart);
-    expect(third.continue).toBe(true);
+    expect(runStopHook('sess-1', tStart).decision).toBe('block');
+    expect(runStopHook('sess-1', tStart).decision).toBe('block');
+    // 5th cycle triggers clean-session-rotation (MAX_RELAYS_PER_SESSION = 5)
+    const fifth = runStopHook('sess-1', tStart);
+    expect(fifth.continue).toBe(true);
     const tracker = JSON.parse(fs.readFileSync(path.join(stateDir, 'relay-poly.json'), 'utf8'));
     expect(tracker.pausedReason).toBe('clean-session-rotation');
   });

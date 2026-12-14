@@ -85,7 +85,7 @@ export function computeMetalServerPlan(hw, opts = {}) {
   const threads = isMaxThermal
     ? Math.max(4, Math.min(12, pCores - 2))
     : isFullResidentPre
-      ? Math.max(4, Math.min(6, pCores))
+      ? Math.max(4, Math.min(8, pCores))
       : 4;
   const threadsBatch = isMaxThermal
     ? Math.max(6, Math.min(16, pCores))
@@ -143,6 +143,14 @@ export function computeMetalServerPlan(hw, opts = {}) {
   const kvTypeK = 'q8_0';
   const kvTypeV = 'q8_0';
   const fitMode = isFullResident ? 'off' : 'on';
+  // On 64GB+ unified-memory Macs (ramGb >= 60), allocate a 4 GiB RAM prompt cache + KV checkpoints
+  // so session rotations and devil subagent calls never trigger 7-8s 3,500-token prefill stalls
+  // (keep 0 on tuned 48GB Macs to prevent macOS swap pressure), and lift MTP speculative draft cap
+  // from 5 -> 8 on full-resident tiers (live acceptance 72-78.5%, mean len 4.7-4.8/5.0).
+  const isRam64Plus = ramGb >= 60;
+  const cacheRamMb = isRam64Plus ? 4096 : 0;
+  const specDraftNMax = isFullResident ? 8 : 5;
+  const specDraftPMin = isFullResident ? '0.35' : '0.40';
 
   const args = [
     'serve',
@@ -164,7 +172,8 @@ export function computeMetalServerPlan(hw, opts = {}) {
     '0.1',
     '--no-cache-idle-slots',
     '--cache-ram',
-    '0',
+    String(cacheRamMb),
+    ...(isRam64Plus ? ['--ctx-checkpoints', '16', '--checkpoint-min-step', '2048'] : []),
     '--temp',
     '0.6',
     '--top-p',
@@ -199,9 +208,9 @@ export function computeMetalServerPlan(hw, opts = {}) {
     '--spec-type',
     'draft-mtp',
     '--spec-draft-n-max',
-    '5',
+    String(specDraftNMax),
     '--spec-draft-p-min',
-    '0.40',
+    specDraftPMin,
     '--cache-type-k-draft',
     kvTypeK,
     '--cache-type-v-draft',

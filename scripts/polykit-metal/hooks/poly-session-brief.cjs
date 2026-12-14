@@ -137,7 +137,7 @@ function buildSessionBriefText(opts = {}) {
     brierScore,
     seq: handoff?.sessionSeq ?? 0,
     relayCount: 0,
-    maxRelays: Number(process.env.POLYKIT_MAX_RELAYS_PER_SESSION) || 3,
+    maxRelays: Number(process.env.POLYKIT_MAX_RELAYS_PER_SESSION) || 5,
     lastMode: handoff?.lastMode || 'watch',
     nextMode: handoff?.recommendedNextMode || handoff?.lastMode || 'watch',
     status: 'ACTIVE',

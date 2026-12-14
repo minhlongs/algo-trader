@@ -168,7 +168,7 @@ test('1-Tab Quant Cockpit SQLite exposure, SessionStart R0 reset, auto-compact <
     assert.equal(fullLines.length, 3);
     assert.match(fullLines[0], /Eq.*\$1002\.85.*Pos 1\/8 \(\$25\)/);
     assert.match(fullLines[1], /weather-nyc.*YES.*\$25.*0\.610->0\.680/);
-    assert.match(fullLines[2], /\(R0\/3\).*KV 91\.2% \| req 7000.*35%/);
+    assert.match(fullLines[2], /\(R0\/5\).*KV 91\.2% \| req 7000.*35%/);
 
     const cockpitCompact = spawnSync('/bin/sh', [STATUSLINE_SH], {
       input: '{"context_window":{"used_percentage":35}}',

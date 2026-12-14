@@ -312,7 +312,9 @@ test('M1 Max 64GB keeps fast symmetric q8_0/q8_0 Metal kernel + similarity=0.1 +
   assert.ok(plan64.args.includes('--reasoning-preserve'));
   assert.ok(!plan64.args.includes('--no-reasoning-preserve'));
   assert.ok(plan64.args.includes('--no-cache-idle-slots'));
-  assert.ok(plan64.args.includes('5'));
+  assert.equal(plan64.args[plan64.args.indexOf('--spec-draft-n-max') + 1], '8');
+  assert.equal(plan64.args[plan64.args.indexOf('--cache-ram') + 1], '4096');
+  assert.equal(plan64.args[plan64.args.indexOf('--ctx-checkpoints') + 1], '16');
 
   const plan32 = computeMetalServerPlan(
     { isAppleSilicon: true, platform: 'darwin', arch: 'arm64', totalRamGb: 32, pCores: 8, wiredLimitMb: 0 },
@@ -324,6 +326,9 @@ test('M1 Max 64GB keeps fast symmetric q8_0/q8_0 Metal kernel + similarity=0.1 +
   assert.equal(plan32.parallel, 2);
   assert.equal(plan32.perSlotCtxSize, 32768);
   assert.equal(plan32.kvTypeV, 'q8_0');
+  assert.equal(plan32.args[plan32.args.indexOf('--spec-draft-n-max') + 1], '5');
+  assert.equal(plan32.args[plan32.args.indexOf('--cache-ram') + 1], '0');
+  assert.equal(plan32.args.includes('--ctx-checkpoints'), false);
   assert.ok(plan32.args.includes('--reasoning-preserve'));
   assert.ok(!plan32.args.includes('--no-reasoning-preserve'));
 });
