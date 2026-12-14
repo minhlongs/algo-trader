@@ -13,6 +13,7 @@ import type { GammaBinaryMarket, NewsHeadline } from './qwen-batch-runner';
 import type { MarketResolutionFetcher, ResolutionReport } from './resolution-tracker';
 import type { PaperScorecard } from './sqlite-paper-store';
 import type { StrategyLeaderboardEntry } from './strategy-tournament';
+import type { RunDevilReviewOpts, RunDevilReviewResult } from './poly-devil-review';
 import type { BatchBooksFetcher } from './poly-realtime-streamer-types';
 
 export interface PolyStreamerOptions {
@@ -44,6 +45,8 @@ export interface PolyStreamerOptions {
   heartbeatFile?: string;
   /** Optional pause-flag path; when present, new entries are skipped while WS/MTM/resolve keep running. */
   pauseFile?: string;
+  /** Optional injectable Devil's Advocate reviewer for deterministic testing (defaults to `runDevilReview`). */
+  devilReviewer?: (opts: RunDevilReviewOpts) => Promise<RunDevilReviewResult>;
 }
 
 export type WatchTriggerEvent =

@@ -13,8 +13,14 @@ import { DatabaseSync } from 'node:sqlite';
 
 const TAIL_BYTES = 8192;
 const STALE_HB_MS = 90_000;
-const EVENT_RE = /\[(QWEN:CAL|MAKER:FILL|BOT:ENTRY|SETTLE|EXIT|STREAM:HEARTBEAT)\]/;
+const EVENT_RE = /\[(QWEN:CAL|MAKER:FILL|ANCHOR:SCAN|BOT:ENTRY|SETTLE|EXIT|STREAM:HEARTBEAT)\]/;
 const QWEN_RE = /\[QWEN:CAL\]/;
+const ANCHOR_ARMS = new Set([
+  'cross-venue-price-transfer',
+  'catalyst-news-lag',
+  'negrisk-structural-arb',
+  'weather-metar',
+]);
 
 export const cleanText = (v, fb = '') => String(v ?? fb).replace(/[\x00-\x1f\x7f]/g, '').trim() || fb;
 
@@ -73,7 +79,99 @@ export function readDaemonState(stateDir, nowMs = Date.now()) {
   return { hasDaemon, alive, paused, stale, pid, hbAgeSec, heartbeat };
 }
 
-export function readCockpitDbSnapshot(dbPath, { posLimit = 6, ambushLimit = 4, nowMs = Date.now() } = {}) {
+export function readCleanEpochSinceMs(stateDir) {
+  const epoch = readJsonQuiet(path.join(stateDir || '', 'quant-daemon-epoch.json'));
+  const ts = toFiniteOrNull(epoch?.cleanEpochSinceMs);
+  return ts !== null && ts > 0 ? Math.trunc(ts) : 0;
+}
+
+function computeGraduationSummary(db, cols, activeSql, cleanEpochSinceMs, startingBankrollUsd = 1000) {
+  const hasCreatedAt = cols.has('created_at');
+  const hasClosedAt = cols.has('closed_at');
+  const hasPnl = cols.has('pnl');
+  const hasClv = cols.has('clv_bps');
+  const hasEst = cols.has('est_prob');
+  const hasEntry = cols.has('entry_price');
+  const hasSide = cols.has('side');
+  const hasRes = cols.has('resolved_outcome');
+  const hasStrat = cols.has('strategy');
+
+  const epochFilter = hasCreatedAt && cleanEpochSinceMs > 0 ? ' AND created_at >= ?' : '';
+  const sql = `SELECT status, ${hasStrat ? 'strategy' : "'' AS strategy"}, ${hasCreatedAt ? 'created_at' : '0 AS created_at'}, ${hasClosedAt ? 'closed_at' : 'NULL AS closed_at'}, ${hasPnl ? 'pnl' : '0 AS pnl'}, ${hasClv ? 'clv_bps' : 'NULL AS clv_bps'}, ${hasEst ? 'est_prob' : 'NULL AS est_prob'}, ${hasEntry ? 'entry_price' : 'NULL AS entry_price'}, ${hasSide ? 'side' : "'YES' AS side"}, ${hasRes ? 'resolved_outcome' : 'NULL AS resolved_outcome'} FROM paper_trades_v3 WHERE 1=1${activeSql}${epochFilter}`;
+  const rows = epochFilter ? db.prepare(sql).all(cleanEpochSinceMs) : db.prepare(sql).all();
+
+  const parseOutcome = (v) => (v === 1 || v === '1' || v === 'YES' || v === 'yes' ? 1 : v === 0 || v === '0' || v === 'NO' || v === 'no' ? 0 : null);
+  const resolved = rows.filter((r) => parseOutcome(r.resolved_outcome) !== null);
+  const closed = rows.filter((r) => String(r.status || '').toLowerCase() === 'closed');
+  const anchorArms = new Set();
+  let sumBrier = 0;
+  let brierN = 0;
+  let sumMktBrier = 0;
+  let sumSubBrier = 0;
+  let mktN = 0;
+  for (const r of resolved) {
+    const arm = String(r.strategy || '').trim().toLowerCase();
+    if (ANCHOR_ARMS.has(arm)) anchorArms.add(arm);
+    const p = toFiniteOrNull(r.est_prob);
+    const y = parseOutcome(r.resolved_outcome);
+    if (p !== null && p > 0 && p < 1 && y !== null) {
+      const sq = (p - y) * (p - y);
+      sumBrier += sq;
+      brierN += 1;
+      const ep = toFiniteOrNull(r.entry_price);
+      if (ep !== null && ep > 0 && ep < 1) {
+        const mktYes = String(r.side || 'YES').toUpperCase() === 'YES' ? ep : 1 - ep;
+        sumSubBrier += sq;
+        sumMktBrier += (mktYes - y) * (mktYes - y);
+        mktN += 1;
+      }
+    }
+  }
+
+  const brier = brierN > 0 ? sumBrier / brierN : null;
+  const brierSkillScore = mktN > 0 && sumMktBrier / mktN > 1e-6 ? 1 - (sumSubBrier / mktN) / (sumMktBrier / mktN) : null;
+  const clvs = closed.map((r) => toFiniteOrNull(r.clv_bps)).filter((v) => v !== null);
+  const avgClvBps = clvs.length > 0 ? Math.round(clvs.reduce((a, b) => a + b, 0) / clvs.length) : null;
+  const realizedPnlUsd = closed.reduce((s, r) => s + (toFiniteOrNull(r.pnl) ?? 0), 0);
+  const roiPct = Math.round((realizedPnlUsd / startingBankrollUsd) * 10_000) / 100;
+
+  const ordered = [...closed].sort((a, b) => Number(a.closed_at ?? a.created_at ?? 0) - Number(b.closed_at ?? b.created_at ?? 0));
+  let eq = startingBankrollUsd;
+  let peak = startingBankrollUsd;
+  let maxDrawdownPct = 0;
+  for (const r of ordered) {
+    eq += toFiniteOrNull(r.pnl) ?? 0;
+    if (eq > peak) peak = eq;
+    if (peak > 0) maxDrawdownPct = Math.max(maxDrawdownPct, ((peak - eq) / peak) * 100);
+  }
+  maxDrawdownPct = Math.round(maxDrawdownPct * 100) / 100;
+
+  const checks = [
+    resolved.length >= 50,
+    anchorArms.size >= 2,
+    brier !== null && brier <= 0.18,
+    brierSkillScore !== null && brierSkillScore > 0.03,
+    avgClvBps !== null && avgClvBps > 50,
+    roiPct >= 3.0,
+    maxDrawdownPct <= 10.0,
+  ];
+  const passedCount = checks.filter(Boolean).length;
+  return {
+    cleanEpochSinceMs,
+    resolvedN: resolved.length,
+    distinctAnchorArms: anchorArms.size,
+    brier,
+    brierSkillScore,
+    avgClvBps,
+    roiPct,
+    maxDrawdownPct,
+    passedCount,
+    totalGates: 7,
+    passed: passedCount === 7,
+  };
+}
+
+export function readCockpitDbSnapshot(dbPath, { posLimit = 6, ambushLimit = 4, nowMs = Date.now(), cleanEpochSinceMs = 0 } = {}) {
   const empty = {
     dbOk: false,
     positions: [],
@@ -88,6 +186,7 @@ export function readCockpitDbSnapshot(dbPath, { posLimit = 6, ambushLimit = 4, n
     shadowBrier: null,
     shadowResolvedN: 0,
     restingAmbushCount: 0,
+    graduation: null,
   };
   if (!dbPath || !fs.existsSync(dbPath)) return empty;
   let db;
@@ -119,15 +218,17 @@ export function readCockpitDbSnapshot(dbPath, { posLimit = 6, ambushLimit = 4, n
     let shadowBrier = null;
     let shadowResolvedN = 0;
     if (cols.has('est_prob') && cols.has('resolved_outcome')) {
+      const outcomeExpr =
+        "CASE WHEN resolved_outcome IN (1, '1', 'YES', 'yes') THEN 1 WHEN resolved_outcome IN (0, '0', 'NO', 'no') THEN 0 END";
       const ab = db.prepare(
-        `SELECT COUNT(*) AS n, AVG((est_prob - resolved_outcome) * (est_prob - resolved_outcome)) AS brier
-         FROM paper_trades_v3 WHERE resolved_outcome IN (0, 1) AND est_prob IS NOT NULL${activeSql}`,
+        `SELECT COUNT(*) AS n, AVG((est_prob - (${outcomeExpr})) * (est_prob - (${outcomeExpr}))) AS brier
+         FROM paper_trades_v3 WHERE (${outcomeExpr}) IS NOT NULL AND est_prob IS NOT NULL${activeSql}`,
       ).get();
       activeResolvedN = Number(ab?.n ?? 0);
       activeBrier = activeResolvedN > 0 && Number.isFinite(Number(ab?.brier)) ? Number(ab.brier) : null;
       const sb = db.prepare(
-        `SELECT COUNT(*) AS n, AVG((est_prob - resolved_outcome) * (est_prob - resolved_outcome)) AS brier
-         FROM paper_trades_v3 WHERE resolved_outcome IN (0, 1) AND est_prob IS NOT NULL${shadowSql}`,
+        `SELECT COUNT(*) AS n, AVG((est_prob - (${outcomeExpr})) * (est_prob - (${outcomeExpr}))) AS brier
+         FROM paper_trades_v3 WHERE (${outcomeExpr}) IS NOT NULL AND est_prob IS NOT NULL${shadowSql}`,
       ).get();
       shadowResolvedN = Number(sb?.n ?? 0);
       shadowBrier = shadowResolvedN > 0 && Number.isFinite(Number(sb?.brier)) ? Number(sb.brier) : null;
@@ -164,6 +265,8 @@ export function readCockpitDbSnapshot(dbPath, { posLimit = 6, ambushLimit = 4, n
         .all(nowMs, ambushLimit);
     }
 
+    const graduation = computeGraduationSummary(db, cols, activeSql, cleanEpochSinceMs);
+
     return {
       dbOk: true,
       positions,
@@ -178,6 +281,7 @@ export function readCockpitDbSnapshot(dbPath, { posLimit = 6, ambushLimit = 4, n
       shadowBrier,
       shadowResolvedN,
       restingAmbushCount,
+      graduation,
     };
   } catch {
     return empty;

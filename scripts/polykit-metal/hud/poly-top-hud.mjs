@@ -12,6 +12,7 @@ import path from 'node:path';
 import {
   cleanText,
   pollMetalTelemetryAsync,
+  readCleanEpochSinceMs,
   readCockpitDbSnapshot,
   readDaemonState,
   readFirstLineQuiet,
@@ -83,10 +84,12 @@ export function renderTopHudFrame({
   const hudState = readJsonQuiet(path.join(stateDir || '', 'hud-state.json')) || {};
   const handoff = readJsonQuiet(path.join(repoRoot || '', 'data', 'poly-next-input.json')) || {};
   const posLimit = isCompact ? 3 : Math.max(3, Math.min(8, Number(rows) - 22));
+  const cleanEpochSinceMs = readCleanEpochSinceMs(stateDir);
   const snap = readCockpitDbSnapshot(dbPath || path.join(repoRoot || '', 'data', 'paper-trades.db'), {
     posLimit,
     ambushLimit: isCompact ? 0 : 4,
     nowMs,
+    cleanEpochSinceMs,
   });
 
   const equity = 1000 + snap.totalClosedPnl + (snap.dbOk ? snap.totalOpenMtm : Number(hudState.openMtm || 0));
@@ -134,6 +137,19 @@ export function renderTopHudFrame({
           `QwenCal ${hb.qwenCalibrations ?? 0} | Shadow ${snap.shadowOpenCount} open (Brier ${shBrier}, n=${snap.shadowResolvedN})`,
       ),
     );
+    if (snap.graduation) {
+      const g = snap.graduation;
+      const gBrier = g.brier !== null ? g.brier.toFixed(3) : 'n/a';
+      const gBss = g.brierSkillScore !== null ? `${g.brierSkillScore >= 0 ? '+' : ''}${g.brierSkillScore.toFixed(3)}` : 'n/a';
+      const gClv = g.avgClvBps !== null ? `${g.avgClvBps >= 0 ? '+' : ''}${g.avgClvBps}bp` : 'n/a';
+      const gateTag = g.passed ? `${ANSI.green}7/7 GRADUATED${ANSI.reset}` : `${ANSI.yellow}${g.passedCount}/7 PAPER-LOCKED${ANSI.reset}`;
+      lines.push(
+        row(
+          `EPOCH: N=${g.resolvedN}/50 | Arms ${g.distinctAnchorArms}/2 | BS ${gBrier} | BSS ${gBss} | CLV ${gClv} | ` +
+            `ROI ${g.roiPct >= 0 ? '+' : ''}${g.roiPct.toFixed(1)}% | DD ${g.maxDrawdownPct.toFixed(1)}% | ${gateTag}`,
+        ),
+      );
+    }
   }
 
   lines.push(midBar);

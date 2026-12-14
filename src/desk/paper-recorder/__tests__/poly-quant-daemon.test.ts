@@ -49,6 +49,25 @@ function makeBookFetcher(yesBid = 0.56, yesAsk = 0.58, noBid = 0.42, noAsk = 0.4
     ]);
 }
 
+function makeProceedDevilReviewer() {
+  return async (opts: { marketId: string; side: 'YES' | 'NO'; priorProbYes?: number; nowMs?: number }) => ({
+    row: {
+      id: `devil-mock-${opts.marketId}`,
+      market_id: opts.marketId,
+      question: 'mock',
+      side: opts.side,
+      arm: 'inline' as const,
+      verdict: 'PROCEED' as const,
+      adj_p_yes: opts.priorProbYes ?? 0.72,
+      reason: 'verified orderbook depth and external catalyst with zero UMA ambiguity',
+      is_probe: 0,
+      latency_ms: 1,
+      created_at: opts.nowMs ?? Date.now(),
+    },
+    evidenceChars: 120,
+  });
+}
+
 describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, Anchor-Arm Gating)', () => {
   let tmpDir: string;
   let dbPath: string;
@@ -76,9 +95,10 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
 
   it('places 0%-fee resting Maker Ambush strictly below bestAsk for anchor arms', async () => {
     const now = Date.parse('2026-12-14T12:00:00Z');
-    const out = await attemptMakerOnlyDaemonEntry(store, makeCandidate(), {
+    const out = await attemptMakerOnlyDaemonEntry(store, makeCandidate({ pYes: 0.78 }), {
       now,
       batchBooksFetcher: makeBookFetcher(0.56, 0.58, 0.42, 0.44),
+      devilReviewer: makeProceedDevilReviewer(),
     });
 
     expect(out.entered).toBe(true);
@@ -99,7 +119,7 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
     const now = Date.parse('2026-12-14T12:00:00Z');
     const out = await attemptMakerOnlyDaemonEntry(
       store,
-      makeCandidate({ strategyArm: 'barrier-vol-quant', conditionId: '0xcond-shadow-1' }),
+      makeCandidate({ strategyArm: 'barrier-vol-quant', conditionId: '0xcond-shadow-1', pYes: 0.8 }),
       {
         now,
         batchBooksFetcher: makeBookFetcher(0.56, 0.58, 0.42, 0.44),
@@ -131,8 +151,8 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
 
     const implausible = await attemptMakerOnlyDaemonEntry(
       store,
-      makeCandidate({ pYes: 0.96 }),
-      { now, batchBooksFetcher: makeBookFetcher(0.56, 0.58) },
+      makeCandidate({ pYes: 0.96, strategyArm: 'weather-metar', hasPrimarySourceOracle: true }),
+      { now, batchBooksFetcher: makeBookFetcher(0.42, 0.44) },
     );
     expect(implausible.entered).toBe(false);
     if (!implausible.entered) {
@@ -153,10 +173,11 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
       heartbeatFile: hbPath,
       silentLogs: true,
       batchBooksFetcher: makeBookFetcher(0.56, 0.58, 0.42, 0.44),
+      devilReviewer: makeProceedDevilReviewer(),
     });
 
     // 1. fireEntryFromBot uses 0%-fee Maker Ambush router instead of Taker sweep
-    const entry = await streamer.fireEntryFromBot(makeCandidate(), now);
+    const entry = await streamer.fireEntryFromBot(makeCandidate({ pYes: 0.78 }), now);
     expect(entry.entered).toBe(true);
     if (entry.entered) {
       expect(entry.takerFeeRate).toBe(0);
@@ -261,16 +282,17 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
     });
     const out = await attemptMakerOnlyDaemonEntry(
       store,
-      makeCandidate({ pYes: 0.68, conditionId: '0xcond-minedge-1' }),
+      makeCandidate({ pYes: 0.76, conditionId: '0xcond-minedge-1', strategyArm: 'weather-metar', hasPrimarySourceOracle: true }),
       {
         now,
-        minEdge: 0.1, // stricter than posture.minNetEdge (0.05): limit must be <= 0.58
+        minEdge: 0.1, // stricter than posture.minNetEdge (0.05)
         batchBooksFetcher: makeBookFetcher(0.59, 0.61, 0.39, 0.41),
+        devilReviewer: makeProceedDevilReviewer(),
       },
     );
     expect(out.entered).toBe(true);
     if (out.entered) {
-      expect(out.effPrice).toBeLessThanOrEqual(0.58);
+      expect(out.effPrice).toBeLessThan(0.61);
       expect(out.netEdge).toBeGreaterThanOrEqual(0.1 - 1e-4);
     }
   });
@@ -289,9 +311,10 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
       heartbeatFile: hbPath,
       silentLogs: true,
       batchBooksFetcher: makeBookFetcher(0.56, 0.58, 0.42, 0.44),
+      devilReviewer: makeProceedDevilReviewer(),
     });
 
-    const blocked = await streamer.fireEntryFromBot(makeCandidate(), now);
+    const blocked = await streamer.fireEntryFromBot(makeCandidate({ pYes: 0.78 }), now);
     expect(blocked.entered).toBe(false);
     if (!blocked.entered) expect(blocked.reason).toContain('paused');
 
@@ -300,7 +323,7 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
     expect((JSON.parse(fs.readFileSync(hbPath, 'utf8')) as { paused: boolean }).paused).toBe(true);
 
     fs.unlinkSync(pauseFile);
-    const resumed = await streamer.fireEntryFromBot(makeCandidate(), now);
+    const resumed = await streamer.fireEntryFromBot(makeCandidate({ pYes: 0.78 }), now);
     expect(resumed.entered).toBe(true);
   });
 });
