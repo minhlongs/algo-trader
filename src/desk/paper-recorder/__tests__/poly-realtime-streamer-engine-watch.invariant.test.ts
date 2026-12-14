@@ -549,12 +549,14 @@ describe('StreamerWatch.runWatchWindow orchestration invariants (EVERGREEN-INVAR
       expect(report.adverseAlerts).toHaveLength(0);
     });
 
-    it('W5c: shadow trades map to mode=shadow; untracked markets fall back to market_id', async () => {
-      seedTrade('t3', 'm-untracked', 'shadow', -1500);
+    it('W5c: shadow trades are excluded from adverseAlerts; untracked active markets fall back to market_id', async () => {
+      seedTrade('t3-shadow', 'm-untracked-shadow', 'shadow', -1500);
+      seedTrade('t3-active', 'm-untracked', 'active', -1500);
       const report = await runWatch({ timeoutSec: 0.5 }); // no markets -> m-untracked untracked
       expect(report.adverseAlerts).toHaveLength(1);
       const alert = report.adverseAlerts[0];
-      expect(alert.mode).toBe('shadow');
+      expect(alert.tradeId).toBe('t3-active');
+      expect(alert.mode).toBe('active');
       expect(alert.question).toBe('m-untracked');
       expect(alert.clvBps).toBe(-1500);
     });
