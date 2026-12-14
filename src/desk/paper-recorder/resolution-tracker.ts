@@ -51,12 +51,31 @@ export interface ResolutionReport {
   checked: number;
   resolved: number;
   stillOpen: number;
+  backfilledClosed?: number;
   details: Array<{
     id: string;
     marketId: string;
     outcome: 'YES' | 'NO' | null;
     pnl: number | null;
   }>;
+}
+
+export interface BackfillClosedOptions {
+  /** Resolution source; defaults to the live CLOB API fetcher */
+  fetcher?: MarketResolutionFetcher;
+  /** Tag stored in resolution_source; defaults to 'clob-api' */
+  resolutionSource?: string;
+  /** Max unique markets queried per pass (default 25) */
+  maxMarkets?: number;
+  /** Max closed rows inspected per pass (default 500) */
+  maxRows?: number;
+}
+
+export interface BackfillClosedReport {
+  checked: number;
+  marketsQueried: number;
+  backfilled: number;
+  stillUnresolved: number;
 }
 
 // ─── CLOB API fetcher (default, live) ─────────────────────────────────────────
@@ -134,6 +153,91 @@ export interface ResolveOptions {
   resolutionSource?: string;
   /** Epoch ms override for resolvedAt (tests) */
   now?: number;
+  /** Also backfill resolved_outcome on already-closed trades (default true) */
+  backfillClosed?: boolean;
+  /** Max unique closed markets queried per pass during backfill (default 25) */
+  backfillMaxMarkets?: number;
+}
+
+/**
+ * Backfill `resolved_outcome` and `resolution_source` onto already-closed
+ * trades (`stop-loss`, `take-profit`, `capital-rotation`, `auto-tp-95c`, etc.)
+ * whose markets have since settled to YES/NO, unlocking real Brier calibration
+ * without ever altering realized `pnl`, `exit_price`, `closed_at`, or `status`.
+ */
+export async function backfillClosedTradeResolutions(
+  store: SqlitePaperStore,
+  opts: BackfillClosedOptions = {},
+): Promise<BackfillClosedReport> {
+  const fetcher = opts.fetcher ?? clobResolutionFetcher;
+  const resolutionSource = opts.resolutionSource ?? 'clob-api';
+  const rawMaxMarkets = typeof opts.maxMarkets === 'number' && Number.isFinite(opts.maxMarkets) ? opts.maxMarkets : 25;
+  const rawMaxRows = typeof opts.maxRows === 'number' && Number.isFinite(opts.maxRows) ? opts.maxRows : 500;
+  const maxMarkets = Math.max(1, Math.min(200, Math.floor(rawMaxMarkets)));
+  const maxRows = Math.max(1, Math.min(5000, Math.floor(rawMaxRows)));
+
+  const rows = store
+    .getDb()
+    .prepare(
+      `SELECT id, market_id
+       FROM paper_trades_v3
+       WHERE status = 'closed' AND (resolved_outcome IS NULL OR resolved_outcome = '')
+       ORDER BY created_at DESC
+       LIMIT ?`,
+    )
+    .all(maxRows) as unknown as Array<{ id: string; market_id: string }>;
+
+  if (rows.length === 0) {
+    return { checked: 0, marketsQueried: 0, backfilled: 0, stillUnresolved: 0 };
+  }
+
+  const uniqueMarkets: string[] = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (!r.market_id || seen.has(r.market_id)) continue;
+    seen.add(r.market_id);
+    uniqueMarkets.push(r.market_id);
+    if (uniqueMarkets.length >= maxMarkets) break;
+  }
+
+  const resolutions = new Map<string, MarketResolution>();
+  await Promise.allSettled(
+    uniqueMarkets.map(async (marketId) => {
+      const res = await fetcher(marketId);
+      if (res && (res.outcome === 'YES' || res.outcome === 'NO')) {
+        resolutions.set(marketId, res);
+      }
+    }),
+  );
+
+  let backfilled = 0;
+  let stillUnresolved = 0;
+  const queriedSet = new Set(uniqueMarkets);
+  for (const r of rows) {
+    if (!queriedSet.has(r.market_id)) continue;
+    const res = resolutions.get(r.market_id);
+    if (!res) {
+      stillUnresolved++;
+      continue;
+    }
+    if (store.backfillResolvedOutcome(r.id, { outcome: res.outcome, resolutionSource })) {
+      backfilled++;
+    }
+  }
+
+  if (backfilled > 0) {
+    logger.info('[PaperRecorder] Backfilled resolved_outcome on closed trades', {
+      backfilled,
+      marketsQueried: uniqueMarkets.length,
+    });
+  }
+
+  return {
+    checked: rows.length,
+    marketsQueried: uniqueMarkets.length,
+    backfilled,
+    stillUnresolved,
+  };
 }
 
 /**
@@ -165,7 +269,17 @@ export async function resolveOpenPaperTrades(
   }
 
   const report: ResolutionReport = { checked: openTrades.length, resolved: 0, stillOpen: 0, details: [] };
-  if (openTrades.length === 0) return report;
+  if (openTrades.length === 0) {
+    if (opts.backfillClosed !== false) {
+      const bf = await backfillClosedTradeResolutions(store, {
+        fetcher,
+        resolutionSource,
+        maxMarkets: opts.backfillMaxMarkets ?? 25,
+      });
+      report.backfilledClosed = bf.backfilled;
+    }
+    return report;
+  }
 
   // One lookup per unique market — several trades may share a market
   const marketIds = Array.from(new Set(openTrades.map((t) => t.market_id)));
@@ -215,6 +329,15 @@ export async function resolveOpenPaperTrades(
         pnl: math.pnl.toFixed(4),
       });
     }
+  }
+
+  if (opts.backfillClosed !== false) {
+    const bf = await backfillClosedTradeResolutions(store, {
+      fetcher,
+      resolutionSource,
+      maxMarkets: opts.backfillMaxMarkets ?? 25,
+    });
+    report.backfilledClosed = bf.backfilled;
   }
 
   return report;

@@ -27,6 +27,36 @@ export function markResolved(db: DatabaseSync, id: string, res: PaperTradeResolu
   return Number(result.changes) > 0;
 }
 
+/**
+ * Backfill `resolved_outcome` and `resolution_source` onto an ALREADY-CLOSED
+ * trade (e.g. closed early via stop-loss, take-profit, or capital-rotation)
+ * once its underlying market settles to YES/NO.
+ *
+ * Strictly read-only on realized P&L fields: NEVER modifies `pnl`, `exit_price`,
+ * `closed_at`, `exit_reason`, or `status`. Idempotent (`resolved_outcome IS NULL`).
+ */
+export function backfillResolvedOutcome(
+  db: DatabaseSync,
+  id: string,
+  res: { outcome: 'YES' | 'NO'; resolutionSource: string },
+): boolean {
+  if (res.outcome !== 'YES' && res.outcome !== 'NO') {
+    throw new Error(`Invalid backfill resolution outcome ${String(res.outcome)} for "${id}" — must be 'YES' or 'NO'`);
+  }
+  const source = typeof res.resolutionSource === 'string' ? res.resolutionSource.trim() : '';
+  if (!source) {
+    throw new Error(`Invalid backfill resolutionSource for "${id}" — must be non-empty`);
+  }
+  const result = db
+    .prepare(
+      `UPDATE paper_trades_v3
+       SET resolved_outcome = ?, resolution_source = COALESCE(NULLIF(resolution_source, ''), ?)
+       WHERE id = ? AND status = 'closed' AND (resolved_outcome IS NULL OR resolved_outcome = '')`,
+    )
+    .run(res.outcome, source, id);
+  return Number(result.changes) > 0;
+}
+
 /** Update live CLOB mark-to-market price, unrealized P&L, and CLV bps on an open trade. */
 export function updateTradeMtm(
   db: DatabaseSync,

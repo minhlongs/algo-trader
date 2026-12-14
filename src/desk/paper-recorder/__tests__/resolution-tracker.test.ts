@@ -13,6 +13,7 @@ import { SqlitePaperStore, type PaperTradeRecordInput } from '../sqlite-paper-st
 import {
   computeResolution,
   resolveOpenPaperTrades,
+  backfillClosedTradeResolutions,
   clobResolutionFetcher,
   type MarketResolutionFetcher,
 } from '../resolution-tracker';
@@ -175,6 +176,101 @@ describe('resolveOpenPaperTrades', () => {
     });
     expect(report).toMatchObject({ checked: 0, resolved: 0, stillOpen: 0 });
     expect(calls).toBe(0);
+  });
+});
+
+describe('backfillClosedTradeResolutions', () => {
+  const bfFixtureFetcher: MarketResolutionFetcher = async (marketId) => {
+    if (marketId === '0xmarket-alpha') return { outcome: 'YES', settledAt: 1700200000000 };
+    if (marketId === '0xmarket-beta') return { outcome: 'NO', settledAt: 1700200000000 };
+    return null;
+  };
+
+  it('populates resolved_outcome on early-closed trades without modifying pnl/exit_price/exit_reason and unlocks Brier score', async () => {
+    store.record(makeTrade({ id: 'sl-1', marketId: '0xmarket-alpha', side: 'YES', entryPrice: 0.45, estProb: 0.70 }));
+    store.closeEarly('sl-1', { exitPrice: 0.35, pnl: -22.22, reason: 'stop-loss', closedAt: 1700150000000, mid: 0.36 });
+
+    store.record(makeTrade({ id: 'tp-1', marketId: '0xmarket-beta', side: 'NO', entryPrice: 0.40, estProb: 0.25 }));
+    store.closeEarly('tp-1', { exitPrice: 0.55, pnl: 37.50, reason: 'take-profit', closedAt: 1700160000000, mid: 0.54 });
+
+    // Open trade must NEVER be touched by backfill
+    store.record(makeTrade({ id: 'open-1', marketId: '0xmarket-alpha', side: 'YES', entryPrice: 0.50, estProb: 0.65 }));
+
+    expect(store.scorecard().brierScore).toBeNull();
+
+    const bf = await backfillClosedTradeResolutions(store, {
+      fetcher: bfFixtureFetcher,
+      resolutionSource: 'clob-backfill',
+    });
+
+    expect(bf).toEqual({ checked: 2, marketsQueried: 2, backfilled: 2, stillUnresolved: 0 });
+
+    const sl = store.get('sl-1')!;
+    expect(sl.status).toBe('closed');
+    expect(sl.resolved_outcome).toBe('YES');
+    // Preserves existing 'clob-early-exit' provenance when already set
+    expect(sl.resolution_source).toBe('clob-early-exit');
+    expect(sl.pnl).toBeCloseTo(-22.22, 6);
+    expect(sl.exit_price).toBeCloseTo(0.35, 6);
+    expect(sl.exit_reason).toBe('stop-loss');
+    expect(sl.closed_at).toBe(1700150000000);
+
+    const tp = store.get('tp-1')!;
+    expect(tp.resolved_outcome).toBe('NO');
+    expect(tp.pnl).toBeCloseTo(37.50, 6);
+    expect(tp.exit_reason).toBe('take-profit');
+
+    // Open trade untouched
+    expect(store.get('open-1')!.status).toBe('open');
+    expect(store.get('open-1')!.resolved_outcome).toBeNull();
+
+    // Brier score unlocked: sl-1 (estProb=0.70, y=1 -> 0.09), tp-1 (estProb=0.25, y=0 -> 0.0625) -> mean 0.07625 rounded to 0.0763
+    expect(store.scorecard().brierScore).toBeCloseTo(0.0763, 4);
+
+    // Idempotent second run: 0 rows left to check, 0 fetcher calls
+    let calls = 0;
+    const second = await backfillClosedTradeResolutions(store, {
+      fetcher: async () => { calls++; return null; },
+    });
+    expect(second).toEqual({ checked: 0, marketsQueried: 0, backfilled: 0, stillUnresolved: 0 });
+    expect(calls).toBe(0);
+  });
+
+  it('deduplicates market lookups, respects maxMarkets, and fails closed on invalid backfill values', async () => {
+    store.record(makeTrade({ id: 'c1', marketId: '0xmarket-alpha' }));
+    store.closeEarly('c1', { exitPrice: 0.5, pnl: 0, reason: 'capital-rotation', closedAt: 1700150000000 });
+    store.record(makeTrade({ id: 'c2', marketId: '0xmarket-alpha' }));
+    store.closeEarly('c2', { exitPrice: 0.5, pnl: 0, reason: 'capital-rotation', closedAt: 1700150001000 });
+    store.record(makeTrade({ id: 'c3', marketId: '0xmarket-beta' }));
+    store.closeEarly('c3', { exitPrice: 0.5, pnl: 0, reason: 'capital-rotation', closedAt: 1700150002000 });
+
+    const seen: string[] = [];
+    const bf = await backfillClosedTradeResolutions(store, {
+      fetcher: async (id) => { seen.push(id); return bfFixtureFetcher(id); },
+      maxMarkets: 1,
+    });
+    expect(seen).toHaveLength(1);
+    expect(bf.marketsQueried).toBe(1);
+    expect(bf.backfilled).toBeGreaterThanOrEqual(1);
+
+    expect(() =>
+      store.backfillResolvedOutcome('c3', { outcome: 'MAYBE' as 'YES', resolutionSource: 'clob-api' }),
+    ).toThrow(/Invalid backfill resolution outcome/);
+    expect(() =>
+      store.backfillResolvedOutcome('c3', { outcome: 'YES', resolutionSource: '   ' }),
+    ).toThrow(/Invalid backfill resolutionSource/);
+  });
+
+  it('resolveOpenPaperTrades automatically backfills early-closed trades when open=0', async () => {
+    store.record(makeTrade({ id: 'rot-1', marketId: '0xmarket-alpha', estProb: 0.80 }));
+    store.closeEarly('rot-1', { exitPrice: 0.60, pnl: 10, reason: 'capital-rotation', closedAt: 1700150000000 });
+
+    const rep = await resolveOpenPaperTrades(store, { fetcher: bfFixtureFetcher });
+    expect(rep.checked).toBe(0);
+    expect(rep.resolved).toBe(0);
+    expect(rep.backfilledClosed).toBe(1);
+    expect(store.get('rot-1')!.resolved_outcome).toBe('YES');
+    expect(store.get('rot-1')!.pnl).toBeCloseTo(10, 6);
   });
 });
 
