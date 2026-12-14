@@ -84,6 +84,7 @@ export function resolveQuantDaemonConfig(env = process.env) {
     pidPath: path.join(stateDir, 'quant-daemon.pid'),
     logPath: path.join(stateDir, 'quant-daemon.log'),
     heartbeatPath: path.join(stateDir, 'quant-daemon.json'),
+    pausePath: path.join(stateDir, 'quant-daemon.pause'),
     maxMarkets: Math.max(10, Math.trunc(parseFiniteNum(env.POLYKIT_DAEMON_MAX_MARKETS, 60))),
     minEdge: Math.max(0.03, parseFiniteNum(env.POLYKIT_DAEMON_MIN_EDGE, 0.05)),
     minConfidence: Math.max(0.5, parseFiniteNum(env.POLYKIT_DAEMON_MIN_CONF, 0.62)),
@@ -173,6 +174,7 @@ export async function cmdRun(cfg) {
     disableMtmStopLoss: true,
     activeAnchorArms: cfg.activeAnchorArms,
     heartbeatFile: cfg.heartbeatPath,
+    pauseFile: cfg.pausePath,
     handoffPath: cfg.handoffPath,
     maxMarkets: cfg.maxMarkets,
     minEdge: cfg.minEdge,
@@ -180,9 +182,16 @@ export async function cmdRun(cfg) {
     bankrollUsd: cfg.bankrollUsd,
   });
 
+  const onUsr1 = () => {
+    console.log('[poly-quant-daemon] SIGUSR1 received — running immediate maintenance pass');
+    void streamer.triggerMaintenanceNow();
+  };
+  process.on('SIGUSR1', onUsr1);
+
   try {
     await streamer.start();
   } finally {
+    process.removeListener('SIGUSR1', onUsr1);
     store.close();
     cleanupPid();
   }
