@@ -256,6 +256,7 @@ test('Solo High Quant Cockpit reads daemon heartbeat, resting Maker ambushes, Br
       telemetry: { kvHitPct: 93.9, activeSlots: 0, maxSlots: 3, reqs: 2800, errs: 0, tokPerSec: 64.4 },
     });
     assert.match(full, /POLYKIT DESK.*DAEMON:.*ALIVE/);
+    assert.match(full, /EPOCH: N=1\/50.*\/7 PAPER-LOCKED/);
     assert.match(full, /RESTING MAKER AMBUSHES \(0% fee\)/);
     assert.match(full, /Will BTC stay > 50k/);
     assert.match(full, /LIVE EVENT TAPE \[filter: EVENTS\]/);

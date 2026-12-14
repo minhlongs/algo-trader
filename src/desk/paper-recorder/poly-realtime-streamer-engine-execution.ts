@@ -35,6 +35,10 @@ export class StreamerExecution extends StreamerUniverse {
             activeAnchorArms: this.activeAnchorArms,
             cooldownMap: this.cooldownMap,
             batchBooksFetcher: this.batchBooksFetcher,
+            devilReviewer: this.devilReviewer,
+            llmUrl: this.llmUrl,
+            llmApiKey: this.llmApiKey,
+            llmModel: this.llmModel,
           })
         : await attemptLiveOrderbookEntry(this.store, candidate, {
             now,

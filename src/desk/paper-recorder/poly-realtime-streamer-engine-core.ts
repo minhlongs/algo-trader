@@ -49,6 +49,7 @@ export class StreamerCore {
   protected readonly activeAnchorArms?: readonly string[];
   protected readonly heartbeatFile?: string;
   protected readonly pauseFile?: string;
+  protected readonly devilReviewer?: PolyStreamerOptions['devilReviewer'];
   protected readonly pendingAsyncOps = new Set<Promise<unknown>>();
   protected onWatchEvent?: (ev: {
     trigger: WatchTriggerEvent;
@@ -121,6 +122,7 @@ export class StreamerCore {
     this.activeAnchorArms = opts.activeAnchorArms;
     this.heartbeatFile = opts.heartbeatFile;
     this.pauseFile = opts.pauseFile;
+    this.devilReviewer = opts.devilReviewer;
   }
 
   protected isPaused(): boolean {

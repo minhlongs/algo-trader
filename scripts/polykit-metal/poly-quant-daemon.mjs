@@ -85,6 +85,7 @@ export function resolveQuantDaemonConfig(env = process.env) {
     logPath: path.join(stateDir, 'quant-daemon.log'),
     heartbeatPath: path.join(stateDir, 'quant-daemon.json'),
     pausePath: path.join(stateDir, 'quant-daemon.pause'),
+    epochPath: path.join(stateDir, 'quant-daemon-epoch.json'),
     maxMarkets: Math.max(10, Math.trunc(parseFiniteNum(env.POLYKIT_DAEMON_MAX_MARKETS, 60))),
     minEdge: Math.max(0.03, parseFiniteNum(env.POLYKIT_DAEMON_MIN_EDGE, 0.05)),
     minConfidence: Math.max(0.5, parseFiniteNum(env.POLYKIT_DAEMON_MIN_CONF, 0.62)),
@@ -144,6 +145,14 @@ async function loadRuntimeModules(repoRoot) {
 export async function cmdRun(cfg) {
   process.env.LIVE_TRADING_ENABLED = 'false';
   fs.mkdirSync(cfg.stateDir, { recursive: true, mode: 0o700 });
+  if (cfg.epochPath && !fs.existsSync(cfg.epochPath)) {
+    const epochNow = Date.now();
+    fs.writeFileSync(
+      cfg.epochPath,
+      `${JSON.stringify({ cleanEpochSinceMs: epochNow, startedAt: new Date(epochNow).toISOString(), label: 'maker-only-v1' }, null, 2)}\n`,
+      { mode: 0o600 },
+    );
+  }
   const existing = readDaemonPid(cfg.pidPath);
   if (existing && existing !== process.pid) {
     console.log(`[poly-quant-daemon] already running (pid=${existing})`);
