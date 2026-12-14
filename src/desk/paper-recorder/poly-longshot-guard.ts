@@ -158,6 +158,35 @@ function bpsOf(edge: number): number {
   return Math.round(bps);
 }
 
+/**
+ * PM-LIVE-CALIBRATION: Single fail-safe mid-price builder shared across live streamer entry gate,
+ * deterministic devil pre-gate, and devil evidence brief. Returns `(bestBid + bestAsk) / 2` only
+ * when both quotes are finite, strictly inside `(0, 1)`, and uncrossed (`bestBid <= bestAsk`);
+ * otherwise returns `undefined` so corrupt/one-sided books never throw or pass bogus mids.
+ */
+export function computeReferenceMid(
+  bestBid: number | null | undefined,
+  bestAsk: number | null | undefined,
+): number | undefined {
+  if (
+    bestBid === null ||
+    bestBid === undefined ||
+    bestAsk === null ||
+    bestAsk === undefined ||
+    !Number.isFinite(bestBid) ||
+    !Number.isFinite(bestAsk) ||
+    bestBid <= 0 ||
+    bestBid >= 1 ||
+    bestAsk <= 0 ||
+    bestAsk >= 1 ||
+    bestBid > bestAsk
+  ) {
+    return undefined;
+  }
+  const mid = (bestBid + bestAsk) / 2;
+  return Number.isFinite(mid) && mid > 0 && mid < 1 ? mid : undefined;
+}
+
 export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): LongshotGuardResult {
   if (input.side !== 'YES' && input.side !== 'NO') {
     throw new RangeError(`side must be YES or NO, received ${String(input.side)}`);

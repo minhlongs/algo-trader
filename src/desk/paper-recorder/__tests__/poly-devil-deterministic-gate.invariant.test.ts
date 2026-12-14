@@ -32,10 +32,10 @@ import type { VwapSideSummary, MarketTapeSummary, UmaResolutionScan } from '../p
 
 function makeVwapSide(overrides: Partial<VwapSideSummary> = {}): VwapSideSummary {
   return {
-    bestBid: 0.55,
+    bestBid: 0.58,
     bestAsk: 0.60,
-    spread: 0.05,
-    vwapPrice: 0.58,
+    spread: 0.02,
+    vwapPrice: 0.59,
     filledUsd: 0,
     filledShares: 0,
     unfilledUsd: 100,
@@ -677,5 +677,40 @@ describe('I15 — NO-side adjPYes uses cleanPrior + haircut', () => {
     expect(result).not.toBeNull();
     expect(result!.verdict).toBe('CAUTION');
     expect(result!.adjPYes).toBe(0.25);
+  });
+});
+
+// --- I16: PM-LIVE-CALIBRATION wide-spread TAKER entry-vs-mid veto ---
+describe('I16 — wide-spread TAKER entry-vs-mid veto (PM-LIVE-CALIBRATION)', () => {
+  it('vetoes (KILL) a wide-spread TAKER sweep > 175bps above prevailing mid', () => {
+    // bestBid=0.55, bestAsk=0.60 -> mid=0.575; entryPx=0.60 is +250bps > 175bps TAKER cap
+    const report = makeReport({
+      yes: makeVwapSide({
+        bestBid: 0.55,
+        bestAsk: 0.60,
+        spread: 0.05,
+        effectiveCostWithFee: 0.60,
+        sufficientDepth: true,
+        depthWithin4cUsd: 200,
+      }),
+    });
+    const result = evaluateDeterministicDevilGate(report, 'YES', 0.68, 50);
+    expect(result).not.toBeNull();
+    expect(result!.verdict).toBe('KILL');
+    expect(result!.hardVeto).toBe(true);
+    expect(result!.reason).toContain('SKIP_NEGATIVE_EDGE');
+    expect(result!.reason).toContain('250bps');
+  });
+
+  it('ignores crossed or missing bestBid without throwing RangeError', () => {
+    const report = makeReport({
+      yes: makeVwapSide({
+        bestBid: 0.65, // crossed > bestAsk 0.60
+        bestAsk: 0.60,
+        effectiveCostWithFee: 0.60,
+      }),
+    });
+    expect(() => evaluateDeterministicDevilGate(report, 'YES', 0.68, 50)).not.toThrow();
+    expect(evaluateDeterministicDevilGate(report, 'YES', 0.68, 50)).toBeNull();
   });
 });

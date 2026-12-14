@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeReferenceMid,
   evaluateLongshotCalibrationGuard,
   formatLongshotCalibrationLine,
   MAX_ENTRY_VS_MID_BPS,
@@ -818,6 +819,24 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       expect(line).toContain('calEdge=451bps');
       expect(line).not.toContain('Infinity');
       expect(line).not.toContain('NaN');
+    });
+  });
+
+  describe('computeReferenceMid (PM-LIVE-CALIBRATION shared mid-price helper)', () => {
+    it('returns (bestBid + bestAsk) / 2 for valid uncrossed quotes strictly inside (0, 1)', () => {
+      expect(computeReferenceMid(0.58, 0.6)).toBeCloseTo(0.59, 6);
+      expect(computeReferenceMid(0.5, 0.5)).toBe(0.5);
+    });
+
+    it('returns undefined on crossed, missing, boundary, or non-finite quotes (never throws)', () => {
+      expect(computeReferenceMid(0.62, 0.58)).toBeUndefined(); // crossed book
+      expect(computeReferenceMid(null, 0.6)).toBeUndefined();
+      expect(computeReferenceMid(0.58, undefined)).toBeUndefined();
+      expect(computeReferenceMid(0, 0.5)).toBeUndefined();
+      expect(computeReferenceMid(0.5, 1)).toBeUndefined();
+      expect(computeReferenceMid(-0.1, 0.5)).toBeUndefined();
+      expect(computeReferenceMid(Number.NaN, 0.6)).toBeUndefined();
+      expect(computeReferenceMid(0.5, Number.POSITIVE_INFINITY)).toBeUndefined();
     });
   });
 });

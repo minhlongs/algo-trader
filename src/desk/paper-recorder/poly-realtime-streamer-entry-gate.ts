@@ -15,6 +15,7 @@ import {
 } from './poly-desk-inspector';
 import { ensureTournamentStrategies } from './strategy-tournament';
 import {
+  computeReferenceMid,
   evaluateLongshotCalibrationGuard,
   formatLongshotCalibrationLine,
 } from './poly-longshot-guard';
@@ -335,14 +336,8 @@ export async function attemptLiveOrderbookEntry(
   }
 
   // ALPHA-02 + P0-A: Jon-Becker favorite-longshot calibration guard & entry-vs-mid cap.
-  // Ensure preTradeMid is strictly inside (0, 1) before passing as referenceMid.
-  const preTradeMid =
-    finalVwap.bestBid !== null &&
-    finalVwap.bestAsk !== null &&
-    finalVwap.bestBid > 0 &&
-    finalVwap.bestAsk < 1
-      ? (finalVwap.bestBid + finalVwap.bestAsk) / 2
-      : undefined;
+  // Ensure preTradeMid is strictly inside (0, 1) and uncrossed before passing as referenceMid.
+  const preTradeMid = computeReferenceMid(finalVwap.bestBid, finalVwap.bestAsk);
   // PM-LIVE-CALIBRATION (wave 222): pass the SAME `requiredEdge` bar the raw netEdge check
   // above enforced as the guard's `minEdgeFloor`, so the Jon-Becker confidence-shrunk edge
   // must ALSO clear it — a high-extremity claim whose shrink discount pulls it below the arm
