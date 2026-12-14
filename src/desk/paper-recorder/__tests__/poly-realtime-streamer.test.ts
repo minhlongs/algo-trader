@@ -3779,3 +3779,110 @@ describe('PM-LIVE-0ENQ7 Horizon-Symmetric Đổi Quân Swap Regression', () => {
     expect(plans[0].velocityRatio).toBe(20.53);
   });
 });
+
+/**
+ * PM-LIVE-PQ412 — Fresh Post-Mitigation Trade Loss regression.
+ *
+ * Ledger evidence: `paper-1797227904952-pq412` (overreaction-fade, side=NO, entry=0.749,
+ * exit=0.6254, reason=thesis-broken, pnl=-$6.60, clv=-1040bps, size=$40, confidence=0.68,
+ * est_prob=0.17) on "ETH>1500 Dec14 candle-close NO".
+ *
+ * ROOT CAUSE: `armMinEdgeFloor` had no dedicated floor for `overreaction-fade`, falling back
+ * to `baseMinEdge` (4%). At confidence 0.68 (minConfidence 0.60), the confidence premium only
+ * lifted requiredEdge to 5.6%, letting an 8.1% raw edge fade pass uncut.
+ *
+ * FIX: Raise `armMinEdgeFloor('overreaction-fade', baseMinEdge)` to 7.0% (matching
+ * `macro-consensus-arb`). At confidence 0.68, requiredEdge = 7.0% + 2.8% = 9.8%, blocking
+ * the 8.1% replay while still admitting high-conviction / wider-edge overreaction fades.
+ */
+describe('PM-LIVE-PQ412 Overreaction-Fade 7% Arm Edge Floor', () => {
+  let tmpDir: string;
+  let store: SqlitePaperStore;
+  const NOW = 1_797_227_904_952;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-pq412-'));
+    store = new SqlitePaperStore(path.join(tmpDir, 'paper-trades.db'));
+  });
+
+  afterEach(() => {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const pq412Books = (noAsk: number): BatchBooksFetcher => async () => {
+    const m = new Map();
+    m.set('tok-pq412-y', {
+      bids: [{ price: 0.24, size: 3000 }],
+      asks: [{ price: 0.26, size: 3000 }],
+    });
+    m.set('tok-pq412-n', {
+      bids: [{ price: Number((noAsk - 0.01).toFixed(4)), size: 4000 }],
+      asks: [{ price: noAsk, size: 4000 }],
+    });
+    return m;
+  };
+
+  it('blocks paper-1797227904952-pq412 replay (8.1% raw edge @ 0.68 confidence < 9.8% bar)', async () => {
+    expect(armMinEdgeFloor('overreaction-fade', 0.04)).toBeCloseTo(0.07, 10);
+
+    const outcome = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xpq412-replay',
+        question: 'Will ETH close above $1,500 on Dec 14?',
+        description: 'Resolves YES if daily candle closes above $1,500.',
+        endDateIso: new Date(NOW + 12 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-pq412-y',
+        noTokenId: 'tok-pq412-n',
+        pYes: 0.17,
+        confidence: 0.68,
+        strategyArm: 'overreaction-fade',
+        thesis: 'ETH>1500 Dec14 candle-close NO; model pYes=0.17 vs mkt 0.25; devil CAUTION',
+        triggerSource: 'ws-fair-sniper',
+      },
+      {
+        now: NOW,
+        minEdge: 0.04,
+        minConfidence: 0.6,
+        bankrollUsd: 500,
+        maxTradeUsd: 40,
+        batchBooksFetcher: pq412Books(0.749),
+      },
+    );
+
+    expect(outcome.entered).toBe(false);
+    expect(outcome.reason).toMatch(/netEdge .* < 9\.80%/);
+    expect(store.countOpen()).toBe(0);
+  });
+
+  it('admits a genuinely high-conviction, wide-edge overreaction-fade clearing the 7% floor', async () => {
+    const outcome = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xpq412-strong',
+        question: 'Will CPI print below consensus?',
+        description: 'Resolves YES based on official BLS release.',
+        endDateIso: new Date(NOW + 48 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-pq412-y',
+        noTokenId: 'tok-pq412-n',
+        pYes: 0.14,
+        confidence: 0.92,
+        strategyArm: 'overreaction-fade',
+        thesis: 'Wide overreaction fade on NO with 15% edge and high conviction',
+        triggerSource: 'ws-fair-sniper',
+      },
+      {
+        now: NOW,
+        minEdge: 0.04,
+        minConfidence: 0.6,
+        bankrollUsd: 500,
+        maxTradeUsd: 40,
+        batchBooksFetcher: pq412Books(0.70),
+      },
+    );
+
+    expect(outcome.entered).toBe(true);
+    expect(store.countOpen()).toBe(1);
+  });
+});

@@ -30,6 +30,13 @@ export function armMinEdgeFloor(strategyArm: string, baseMinEdge: number): numbe
   // haircut already enforces a 13% raw edge requirement, making the 6.0->6.5 tightening moot.
   if (strategyArm === 'barrier-vol-quant') return Math.max(baseMinEdge, 0.065);
   if (strategyArm === 'smart-money-flow') return Math.max(baseMinEdge, 0.055);
+  // PM-LIVE-PQ412: overreaction-fade had no dedicated per-arm edge floor (fell back to
+  // bare baseMinEdge=4%), letting `paper-1797227904952-pq412` (overreaction-fade, NO @ 0.749,
+  // pYes=0.17, raw edge 8.1%, confidence 0.68, ETH>1500 Dec14 candle-close) enter at full $40
+  // and stop out at -1040bps CLV (-$6.60) in 16m. Fading tape moves without a primary oracle
+  // is structurally thin alpha (0/2 live); align its floor with macro-consensus-arb (7.0%) so
+  // marginal-confidence fades (0.68 -> +2.8% confidence premium -> 9.8% bar) are blocked.
+  if (strategyArm === 'overreaction-fade') return Math.max(baseMinEdge, 0.07);
   return baseMinEdge;
 }
 

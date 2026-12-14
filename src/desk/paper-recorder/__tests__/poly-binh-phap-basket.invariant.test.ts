@@ -28,6 +28,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { SqlitePaperStore } from '../sqlite-paper-store';
 import { executeKyChinhBasket } from '../poly-binh-phap-basket';
 import type { BasketLegInput } from '../poly-binh-phap-types';
@@ -162,7 +163,6 @@ describe('PolyKit Kỳ-Chính Basket Invariants & Counterexamples', () => {
       // Seed then prune the arm
       store.seedStrategies([{ name: 'pruned-arm', ruleDirective: 'test' }]);
       // Use raw SQL to set status='pruned' (store API doesn't expose prune directly)
-      const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(dbPath);
       db.prepare("UPDATE poly_strategies SET status = 'pruned' WHERE name = 'pruned-arm'").run();
       db.close();
