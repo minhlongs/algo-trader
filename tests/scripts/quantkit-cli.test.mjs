@@ -11,19 +11,22 @@ import {
   readAndVerifyLocalLicense,
   signQuantKitLicense,
 } from '../../scripts/quantkit/ed25519-license-runtime.mjs';
-import { loadKitManifests, runQkCli, validateKitManifest } from '../../scripts/quantkit/qk.mjs';
+import { loadKitManifests, resolveHyperforestCli, runQkCli, validateKitManifest } from '../../scripts/quantkit/qk.mjs';
 import { issueQuantKitLicense } from '../../scripts/quantkit/qk-issue.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
 test('QuantKit sub-kit manifests validate cleanly and contain zero hardcoded /Users/ paths', () => {
   const kits = loadKitManifests();
-  assert.ok(kits.length >= 2);
+  assert.ok(kits.length >= 3);
   const ids = kits.map((k) => k.data.id);
   assert.ok(ids.includes('polykit'));
   assert.ok(ids.includes('cashclawkit'));
-  for (const { data } of kits) {
+  assert.ok(ids.includes('hyperforestkit'));
+  for (const { file, data } of kits) {
     assert.deepEqual(validateKitManifest(data), []);
+    const raw = fs.readFileSync(path.join(REPO_ROOT, 'scripts/quantkit/kits', file), 'utf8');
+    assert.ok(!/\/Users\/[a-zA-Z0-9_-]+/.test(raw), `${file} hardcoded /Users/`);
   }
   for (const rel of [
     'scripts/quantkit/ed25519-license-runtime.mjs',
@@ -183,6 +186,22 @@ test('qk-issue.mjs enforces 0600 private key perms, signs per-machine Ed25519 to
       QUANTKIT_LICENSE_FILE: path.join(tmp, 'missing.key'),
     });
     assert.equal(mutatingLedgerCode, 7);
+    const hfBlockedCode = await runQkCli(['hyperforest', 'start', '--json'], {
+      QUANTKIT_LICENSE_FILE: path.join(tmp, 'missing.key'),
+    });
+    assert.equal(hfBlockedCode, 7);
+    const hfOmittedSubCode = await runQkCli(['hyperforest', '--json'], {
+      QUANTKIT_LICENSE_FILE: path.join(tmp, 'missing.key'),
+    });
+    assert.equal(hfOmittedSubCode, 7);
+    const hfMutatingGateCode = await runQkCli(['hyperforest', 'gate', 'resume', '--json'], {
+      QUANTKIT_LICENSE_FILE: path.join(tmp, 'missing.key'),
+    });
+    assert.equal(hfMutatingGateCode, 7);
+    assert.equal(
+      resolveHyperforestCli({}, { HYPERFOREST_CLI_PATH: path.join(tmp, 'custom-hf.mjs') }),
+      path.join(tmp, 'custom-hf.mjs'),
+    );
 
     // Reject combining --floating with --machine-hash
     assert.throws(

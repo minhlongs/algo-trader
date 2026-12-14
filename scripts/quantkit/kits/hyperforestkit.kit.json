@@ -1,0 +1,19 @@
+{
+  "id": "hyperforestkit",
+  "displayName": "HyperForestKit Multi-Agent & Cross-Venue HL Perp Engine",
+  "version": "1.0.0",
+  "minCoreVersion": "1.0.0",
+  "requiredEntitlement": "hyperforestkit",
+  "requiredTier": "solo",
+  "localPlane": {
+    "needsMetal": true,
+    "gatewayPort": 8091,
+    "priorityLane": "p1",
+    "maxMemoryGb": 28
+  },
+  "entrypoints": {
+    "cli": "../hyperforest_ai_fund/scripts/hyperforest-metal/hyperforest-metal.mjs",
+    "daemon": "../hyperforest_ai_fund/start_hyperforest.py",
+    "hud": "../hyperforest_ai_fund/scripts/hyperforest-metal/hyperforest-metal.mjs hud"
+  }
+}
