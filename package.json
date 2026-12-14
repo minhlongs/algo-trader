@@ -14,7 +14,8 @@
   "bin": {
     "algo-trader": "./dist/index.js",
     "cashclaw": "./dist/desk/cli/cashclaw-cli.js",
-    "polykit-metal": "./scripts/polykit-metal/polykit-metal.mjs"
+    "polykit-metal": "./scripts/polykit-metal/polykit-metal.mjs",
+    "qk": "./scripts/quantkit/qk.mjs"
   },
   "scripts": {
     "prepublishOnly": "npm run build && npm test",

@@ -5,9 +5,11 @@
  * Commands:
  *   qk auth activate <key-or-file> [--json]   Verify & save Ed25519 license key (0600)
  *   qk auth status [--kit <id>] [--json]      Show verified license status & entitlements
+ *   qk auth machine-id [--json]               Print exact 32-char hardware machineHash for issuer signing
  *   qk kit list [--json]                      List installed sub-kits & entitlement status
  *   qk kit validate [--json]                  Validate sub-kit manifest schemas
- *   qk poly <daemon|hud> [args...]            Dispatch to PolyKit (enforces `polykit` key)
+ *   qk poly <daemon|hud|...> [args...]        Dispatch to PolyKit (enforces `polykit` key)
+ *   qk cashclaw <subcmd> [args...]            Dispatch to CashClawKit (enforces `cashclawkit` key)
  *   qk doctor [--json]                        Check license gate, :8090 Metal, :8091 QoS GW
  */
 
@@ -88,6 +90,15 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return res.saved ? 0 : v.exitCode;
   }
 
+  if (group === 'auth' && sub === 'machine-id') {
+    outResult(
+      { machineHash, length: machineHash.length },
+      asJson,
+      [machineHash],
+    );
+    return 0;
+  }
+
   if (group === 'auth' && sub === 'status') {
     const kitIdx = rest.indexOf('--kit');
     const requiredKit = kitIdx >= 0 ? rest[kitIdx + 1] : undefined;
@@ -152,6 +163,43 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return child.status ?? 1;
   }
 
+  if (group === 'cashclaw') {
+    const lic = readAndVerifyLocalLicense({ licensePath, requiredKit: 'cashclawkit', machineHash });
+    const READ_ONLY_LEDGER_SUBS = new Set([
+      'list',
+      'stats',
+      'scorecard',
+      'multi-asset-scorecard',
+      'strategies',
+      'fair-values',
+      'posture',
+    ]);
+    const isReadOnlyOrStop =
+      sub === 'status' ||
+      sub === 'doctor' ||
+      sub === 'stop' ||
+      (sub === 'paper-ledger' && READ_ONLY_LEDGER_SUBS.has(rest[0]));
+    if (!isReadOnlyOrStop && !lic.allowEntries) {
+      outResult(
+        { ok: false, status: lic.status, closeOnly: lic.closeOnly, reason: lic.reason },
+        asJson,
+        [`[qk] CashClawKit command blocked (${lic.status}): ${lic.reason}. Run \`qk auth activate <key>\`.`],
+      );
+      return lic.exitCode;
+    }
+    const cliPath = path.join(REPO_ROOT, 'dist', 'desk', 'cli', 'cashclaw-cli.js');
+    if (!fs.existsSync(cliPath)) {
+      outResult(
+        { ok: false, reason: `CashClaw CLI not built at ${cliPath}; run pnpm run build:fast` },
+        asJson,
+        [`[qk] CashClaw CLI not found at ${cliPath}. Run \`pnpm run build:fast\` first.`],
+      );
+      return 1;
+    }
+    const child = spawnSync(process.execPath, [cliPath, ...(sub ? [sub] : []), ...rest], { stdio: 'inherit', env });
+    return child.status ?? 1;
+  }
+
   if (group === 'doctor') {
     const lic = readAndVerifyLocalLicense({ licensePath, machineHash });
     const kits = loadKitManifests();
@@ -173,17 +221,28 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return report.ok ? 0 : lic.allowEntries ? 1 : lic.exitCode;
   }
 
-  outResult({ usage: 'qk <auth activate|auth status|kit list|kit validate|poly|doctor> [--json]' }, asJson, [
+  outResult({ usage: 'qk <auth activate|auth status|auth machine-id|kit list|kit validate|poly|cashclaw|doctor> [--json]' }, asJson, [
     'QuantKit CLI (qk) — Multi-Kit Solo High Quant Platform',
     '  qk auth activate <key-or-file> [--json]',
     '  qk auth status [--kit <id>] [--json]',
+    '  qk auth machine-id [--json]',
     '  qk kit list | validate [--json]',
     '  qk poly daemon <start|stop|status> | hud [--once]',
+    '  qk cashclaw <subcmd> [args...]',
     '  qk doctor [--json]',
   ]);
   return 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)) {
+function isMainEntry(argv1, selfFile) {
+  if (!argv1) return false;
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(selfFile);
+  } catch {
+    return path.resolve(argv1) === path.resolve(selfFile);
+  }
+}
+
+if (isMainEntry(process.argv[1], __filename)) {
   runQkCli().then((code) => process.exit(code));
 }
