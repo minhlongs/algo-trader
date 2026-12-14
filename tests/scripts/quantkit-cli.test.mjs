@@ -179,6 +179,10 @@ test('qk-issue.mjs enforces 0600 private key perms, signs per-machine Ed25519 to
       QUANTKIT_LICENSE_FILE: path.join(tmp, 'missing.key'),
     });
     assert.equal(omittedSubCode, 7);
+    const mutatingLedgerCode = await runQkCli(['cashclaw', 'paper-ledger', 'open', '--json'], {
+      QUANTKIT_LICENSE_FILE: path.join(tmp, 'missing.key'),
+    });
+    assert.equal(mutatingLedgerCode, 7);
 
     // Reject combining --floating with --machine-hash
     assert.throws(

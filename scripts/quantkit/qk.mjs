@@ -165,11 +165,21 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
 
   if (group === 'cashclaw') {
     const lic = readAndVerifyLocalLicense({ licensePath, requiredKit: 'cashclawkit', machineHash });
+    const READ_ONLY_LEDGER_SUBS = new Set([
+      'list',
+      'stats',
+      'scorecard',
+      'multi-asset-scorecard',
+      'strategies',
+      'fair-values',
+      'ambushes',
+      'posture',
+    ]);
     const isReadOnlyOrStop =
       sub === 'status' ||
       sub === 'doctor' ||
       sub === 'stop' ||
-      sub === 'paper-ledger';
+      (sub === 'paper-ledger' && READ_ONLY_LEDGER_SUBS.has(rest[0]));
     if (!isReadOnlyOrStop && !lic.allowEntries) {
       outResult(
         { ok: false, status: lic.status, closeOnly: lic.closeOnly, reason: lic.reason },
