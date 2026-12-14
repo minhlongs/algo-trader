@@ -7,14 +7,15 @@
  * Zero external dependencies, zero hardcoded user paths.
  */
 
-const PRIORITY_RANK = { p0: 0, p1: 1, p2: 2, p3: 3 };
+const PRIORITY_RANK = Object.assign(Object.create(null), { p0: 0, p1: 1, p2: 2, p3: 3 });
 const KIT_ID_RE = /^[a-z0-9_-]{1,32}$/i;
+const FORBIDDEN_KIT_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export function parseKitQosHeaders(headers = {}) {
   const rawKit = String(headers['x-kit-id'] || '').trim().toLowerCase();
-  const kitId = KIT_ID_RE.test(rawKit) ? rawKit : 'default';
+  const kitId = KIT_ID_RE.test(rawKit) && !FORBIDDEN_KIT_IDS.has(rawKit) ? rawKit : 'default';
   const rawPrio = String(headers['x-kit-priority'] || '').trim().toLowerCase();
-  const priority = rawPrio in PRIORITY_RANK ? rawPrio : 'p2';
+  const priority = Object.hasOwn(PRIORITY_RANK, rawPrio) ? rawPrio : 'p2';
   const rank = PRIORITY_RANK[priority];
   return { kitId, priority, rank, isRealtime: rank <= 1 };
 }
@@ -168,7 +169,7 @@ export function createQosScheduler({
   };
 
   const getMetrics = () => {
-    const kits = {};
+    const kits = Object.create(null);
     for (const [k, v] of byKit.entries()) {
       kits[k] = { ...v };
     }

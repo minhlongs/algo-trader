@@ -1,0 +1,17 @@
+{
+  "id": "cashclawkit",
+  "displayName": "CashClawKit Autonomous Ops & CEX/Worker Engine",
+  "version": "1.0.0",
+  "minCoreVersion": "1.0.0",
+  "requiredEntitlement": "cashclawkit",
+  "requiredTier": "solo",
+  "localPlane": {
+    "needsMetal": true,
+    "gatewayPort": 8091,
+    "priorityLane": "p2",
+    "maxMemoryGb": 28
+  },
+  "entrypoints": {
+    "cli": "src/desk/cli/cashclaw-cli.ts"
+  }
+}

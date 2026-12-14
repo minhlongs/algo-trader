@@ -262,13 +262,14 @@ test('Solo High Quant Cockpit reads daemon heartbeat, resting Maker ambushes, Br
     assert.match(full, /LIVE EVENT TAPE \[filter: EVENTS\]/);
     assert.match(full, /64\.4 tok\/s/);
 
-    // Pause toggle writes flag file without touching SQLite
+    // Pause toggle writes flag file without touching SQLite; unpause is blocked when unlicensed
     assert.equal(toggleDaemonPause(tmp).paused, true);
     fs.writeFileSync(path.join(tmp, 'gw-hud.txt'), 'KV 91.5% | req 1234\n');
     const pausedFrame = renderTopHudFrame({ stateDir: tmp, repoRoot: tmp, dbPath, columns: 110, rows: 32, nowMs });
     assert.match(pausedFrame, /PAUSED/);
     assert.match(pausedFrame, /KV 91\.5% \| req 1234/);
-    assert.equal(toggleDaemonPause(tmp).paused, false);
+    assert.equal(toggleDaemonPause(tmp, { licenseStatus: { allowEntries: false } }).lockedByLicense, true);
+    assert.equal(toggleDaemonPause(tmp, { licenseStatus: { allowEntries: true } }).paused, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

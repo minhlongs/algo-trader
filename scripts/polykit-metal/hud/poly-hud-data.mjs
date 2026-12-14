@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { readAndVerifyLocalLicense } from '../../quantkit/ed25519-license-runtime.mjs';
 
 const TAIL_BYTES = 8192;
 const STALE_HB_MS = 90_000;
@@ -55,6 +56,17 @@ export function isPidAlive(pid) {
   } catch {
     return false;
   }
+}
+
+export function readLicenseHudStatus() {
+  const v = readAndVerifyLocalLicense({ requiredKit: 'polykit' });
+  return {
+    status: v.status,
+    tier: v.claims?.tier ?? null,
+    allowEntries: v.allowEntries,
+    closeOnly: v.closeOnly,
+    graceDaysLeft: v.graceDaysLeft,
+  };
 }
 
 export function readDaemonState(stateDir, nowMs = Date.now()) {
@@ -359,11 +371,15 @@ export async function pollMetalTelemetryAsync({ stateDir, dataHome, gatewayPort 
   return out;
 }
 
-export function toggleDaemonPause(stateDir) {
+export function toggleDaemonPause(stateDir, { licenseStatus } = {}) {
   if (!stateDir) return { paused: false };
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const pausePath = path.join(stateDir, 'quant-daemon.pause');
   if (fs.existsSync(pausePath)) {
+    const lic = licenseStatus ?? readLicenseHudStatus();
+    if (!lic.allowEntries) {
+      return { paused: true, lockedByLicense: true };
+    }
     fs.unlinkSync(pausePath);
     return { paused: false };
   }

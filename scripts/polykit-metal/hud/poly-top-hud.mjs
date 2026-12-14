@@ -17,6 +17,7 @@ import {
   readDaemonState,
   readFirstLineQuiet,
   readJsonQuiet,
+  readLicenseHudStatus,
   readTailEventLines,
   signalDaemonResolve,
   toggleDaemonPause,
@@ -108,9 +109,16 @@ export function renderTopHudFrame({
           : `${ANSI.green}ALIVE${ANSI.reset}`;
     const hbTxt = daemon.hbAgeSec !== null ? ` hb ${daemon.hbAgeSec}s` : '';
     const slTxt = daemon.heartbeat?.disableMtmStopLoss ? 'MTM-SL:OFF' : 'MTM-SL:ON';
+    const lic = readLicenseHudStatus();
+    const licTag =
+      lic.status === 'active'
+        ? `${ANSI.green}LIC:${String(lic.tier || 'OK').toUpperCase()}${ANSI.reset}`
+        : lic.status === 'grace'
+          ? `${ANSI.yellow}LIC:GRACE(${lic.graceDaysLeft}d)${ANSI.reset}`
+          : `${ANSI.red}LIC:CLOSE-ONLY${ANSI.reset}`;
     headerLine =
       `${ANSI.bold}POLYKIT DESK${ANSI.reset} | DAEMON: ${stateTag} (PID ${daemon.pid ?? '-'}${hbTxt}) | ` +
-      `100% PAPER | MAKER-ONLY | ${slTxt}`;
+      `PAPER | MAKER | ${slTxt} | ${licTag}`;
   } else {
     const posture = cleanText(hudState.posture, 'CHINH_CHIEN').toUpperCase();
     const seq = Number(hudState.seq || handoff.sessionSeq || 0);

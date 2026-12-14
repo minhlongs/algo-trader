@@ -351,7 +351,8 @@ export function createMetalGatewayServer(opts = {}) {
     gwMetrics.requestsTotal += 1;
     let normalizedPath = reqUrl;
     try {
-      normalizedPath = new URL(reqUrl, 'http://127.0.0.1').pathname.replace(/\/{2,}/g, '/');
+      const safeUrl = reqUrl.replace(/^\/+/, '/');
+      normalizedPath = new URL(safeUrl, 'http://127.0.0.1').pathname.replace(/\/{2,}/g, '/');
     } catch { /* fallback to raw reqUrl */ }
     const isMessagesRoute = normalizedPath === '/v1/messages' || normalizedPath.startsWith('/v1/messages/');
     const isInferenceRoute =
