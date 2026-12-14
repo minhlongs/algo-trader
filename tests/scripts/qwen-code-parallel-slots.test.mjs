@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { resolveBackendEndpoint, resolveQwenCodeConfig } from '../../scripts/core-auto/qwen-code.mjs';
+import { computeAutocompactPct, resolveBackendEndpoint, resolveQwenCodeConfig } from '../../scripts/core-auto/qwen-code.mjs';
 import { claimMissionForSlot, readActiveLeases, releaseSlotLease } from '../../scripts/core-auto/mission-lease.mjs';
 import { runSafeMainMerge } from '../../scripts/core-auto/safe-main-merge.mjs';
 import { discoverEvergreenMissions } from '../../scripts/core-opt-evergreen-queue.mjs';
@@ -127,12 +127,18 @@ test('colab-max-speed-server.sh emits tier-accurate flags for G4 96GB (8-slot VR
     const stubBin = path.join(tmpDir, 'llama-server');
     fs.writeFileSync(
       stubBin,
-      '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo "--load-mode --lazy-mode --fit --kv-unified-per-slot --cache-ram --cache-idle-slots --no-cache-idle-slots --spec-type --cache-type-k-draft --cache-type-v-draft --reasoning-preserve --reasoning-budget --threads --threads-batch --poll --ctx-checkpoints --checkpoint-min-step"; exit 0; fi\nprintf "%s\n" "$*"\n',
+      '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo "--load-mode --lazy-mode --fit --kv-unified-per-slot --cache-ram --cache-idle-slots --no-cache-idle-slots --spec-type --spec-draft-p-min --cache-type-k-draft --cache-type-v-draft --reasoning-preserve --reasoning-budget --threads --threads-batch --poll --ctx-checkpoints --checkpoint-min-step"; exit 0; fi\nprintf "%s\n" "$*"\n',
       { mode: 0o755 },
     );
-    const runTier = (vramMb) => {
+    const stubNproc = path.join(tmpDir, 'nproc');
+    fs.writeFileSync(stubNproc, '#!/usr/bin/env bash\necho 48\n', { mode: 0o755 });
+    const cleanBaseEnv = { ...process.env, PATH: `${tmpDir}:${process.env.PATH}`, LLAMA_BIN: stubBin, MODEL_PATH: '/tmp/fake.gguf', ENABLE_TUNNEL: '0' };
+    for (const k of ['DRAFT_N_MAX', 'DRAFT_P_MIN', 'QWEN4_REASONING_BUDGET', 'REASONING_BUDGET', 'CTX_SIZE', 'PER_SLOT_CTX', 'CTX_CHECKPOINTS', 'CACHE_RAM', 'CACHE_IDLE_SLOTS', 'PARALLEL', 'KV_TYPE_K', 'KV_TYPE_V', 'BATCH_SIZE', 'UBATCH_SIZE', 'CPU_EMBD']) {
+      delete cleanBaseEnv[k];
+    }
+    const runTier = (vramMb, extraEnv = {}) => {
       const r = spawnSync('bash', [shPath], {
-        env: { ...process.env, LLAMA_BIN: stubBin, MODEL_PATH: '/tmp/fake.gguf', VRAM_MB: String(vramMb), ENABLE_TUNNEL: '0' },
+        env: { ...cleanBaseEnv, VRAM_MB: String(vramMb), ...extraEnv },
         encoding: 'utf8',
       });
       assert.equal(r.status, 0, `tier VRAM_MB=${vramMb} failed: ${r.stderr}`);
@@ -148,9 +154,13 @@ test('colab-max-speed-server.sh emits tier-accurate flags for G4 96GB (8-slot VR
     assert.match(g4, /--no-cache-idle-slots/);
     assert.match(g4, /--slot-prompt-similarity 0\.5/);
     assert.match(g4, /--ctx-checkpoints 16 --checkpoint-min-step 4096/);
+    assert.match(g4, /--spec-draft-n-max 8 --spec-draft-p-min 0\.20/);
     assert.match(g4, /--reasoning-preserve/);
+    assert.match(g4, /--reasoning-budget 1536/);
+    assert.match(g4, /--threads 4 --threads-batch 16/);
     assert.match(g4, /--poll 0/);
     assert.doesNotMatch(g4, /--cache-reuse/);
+    assert.doesNotMatch(g4, /--backend-sampling/);
 
     const h100 = runTier(81559);
     assert.match(h100, /--parallel 5/);
@@ -159,16 +169,23 @@ test('colab-max-speed-server.sh emits tier-accurate flags for G4 96GB (8-slot VR
     assert.match(h100, /--batch-size 2048 --ubatch-size 512/);
     assert.match(h100, /--cache-ram 0/);
     assert.match(h100, /--no-cache-idle-slots/);
+    assert.match(h100, /--spec-draft-n-max 6 --spec-draft-p-min 0\.30/);
     assert.match(h100, /--ctx-checkpoints 16 --checkpoint-min-step 4096/);
     assert.match(h100, /--reasoning-preserve/);
+    assert.match(h100, /--reasoning-budget 1536/);
+    assert.match(h100, /--threads 4 --threads-batch 16/);
+    assert.match(h100, /--poll 0/);
+    assert.doesNotMatch(h100, /--backend-sampling/);
 
     const a100 = runTier(40960);
     assert.match(a100, /--parallel 3/);
     assert.match(a100, /--ctx-size 262144/);
     assert.match(a100, /--kv-unified-per-slot 131072/);
     assert.match(a100, /--batch-size 2048 --ubatch-size 512/);
+    assert.match(a100, /--spec-draft-n-max 3 --spec-draft-p-min 0\.50/);
     assert.match(a100, /--ctx-checkpoints 12 --checkpoint-min-step 4096/);
     assert.match(a100, /--reasoning-preserve/);
+    assert.match(a100, /--reasoning-budget 1536/);
 
     const l4 = runTier(23034);
     assert.match(l4, /--parallel 3/);
@@ -176,8 +193,51 @@ test('colab-max-speed-server.sh emits tier-accurate flags for G4 96GB (8-slot VR
     assert.match(l4, /--kv-unified-per-slot 131072/);
     assert.match(l4, /--cache-type-k q4_0 --cache-type-v q4_0/);
     assert.match(l4, /--slot-prompt-similarity 0\.5/);
+    assert.match(l4, /--spec-draft-n-max 3 --spec-draft-p-min 0\.50/);
     assert.match(l4, /--ctx-checkpoints 12 --checkpoint-min-step 4096/);
     assert.match(l4, /--reasoning-preserve/);
+    assert.match(l4, /--reasoning-budget 1536/);
+
+    const badDraftN = spawnSync('bash', [shPath], {
+      env: { ...process.env, LLAMA_BIN: stubBin, MODEL_PATH: '/tmp/fake.gguf', VRAM_MB: '97887', ENABLE_TUNNEL: '0', DRAFT_N_MAX: '0' },
+      encoding: 'utf8',
+    });
+    assert.equal(badDraftN.status, 2);
+    assert.match(badDraftN.stderr, /invalid DRAFT_N_MAX/);
+
+    const badDraftBig = spawnSync('bash', [shPath], {
+      env: { ...cleanBaseEnv, VRAM_MB: '97887', DRAFT_N_MAX: '999999999999999999999' },
+      encoding: 'utf8',
+    });
+    assert.equal(badDraftBig.status, 2);
+    assert.match(badDraftBig.stderr, /invalid DRAFT_N_MAX/);
+
+    const badDraftP = spawnSync('bash', [shPath], {
+      env: { ...cleanBaseEnv, VRAM_MB: '97887', DRAFT_P_MIN: '1.5' },
+      encoding: 'utf8',
+    });
+    assert.equal(badDraftP.status, 2);
+    assert.match(badDraftP.stderr, /invalid DRAFT_P_MIN/);
+
+    const octalAndDot = runTier(97887, { DRAFT_N_MAX: '08', DRAFT_P_MIN: '.25' });
+    assert.match(octalAndDot, /--spec-draft-n-max 8 --spec-draft-p-min \.25/);
+
+    const pOne = runTier(97887, { DRAFT_P_MIN: '1.0' });
+    assert.match(pOne, /--spec-draft-p-min 1\.0/);
+
+    assert.doesNotMatch(a100, /--backend-sampling/);
+    assert.doesNotMatch(l4, /--backend-sampling/);
+
+    // Older llama binary without --spec-draft-p-min must omit the flag cleanly
+    const stubNoPmin = path.join(tmpDir, 'llama-server-old');
+    fs.writeFileSync(
+      stubNoPmin,
+      '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then echo "--spec-type --threads --threads-batch --poll"; exit 0; fi\nprintf "%s\n" "$*"\n',
+      { mode: 0o755 },
+    );
+    const noPminOut = runTier(97887, { LLAMA_BIN: stubNoPmin });
+    assert.match(noPminOut, /--spec-type draft-mtp --spec-draft-n-max 8/);
+    assert.doesNotMatch(noPminOut, /--spec-draft-p-min/);
 
     // Overriding CTX_SIZE below default PER_SLOT_CTX must clamp PER_SLOT_CTX <= CTX_SIZE
     const clamped = spawnSync('bash', [shPath], {
@@ -289,7 +349,14 @@ test('qwen-code rotates cleanly after 1 wave (MAX_RELAYS_PER_SESSION=1) and uses
   assert.match(relaySrc, /MAX_RELAYS_PER_SESSION\s*=\s*Number\(process\.env\.QWEN_CODE_MAX_RELAYS\)\s*\|\|\s*1/);
 
   const qwenCodeSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts/core-auto/qwen-code.mjs'), 'utf8');
-  assert.match(qwenCodeSrc, /QWEN_CODE_AUTO_COMPACT_WINDOW\s*\|\|\s*\(Number\(cfg\.slot \|\| 1\) === 1 \? 112000 : 52000\)/);
+  const maxOutMatches = qwenCodeSrc.match(/QWEN_CODE_MAX_OUTPUT_TOKENS\s*\|\|\s*'16384'/g) || [];
+  assert.equal(maxOutMatches.length, 2, 'both materializeAgentKitHome and cmdUi must default MAX_OUTPUT to 16384');
+  assert.doesNotMatch(qwenCodeSrc, /CLAUDE_CODE_MAX_OUTPUT_TOKENS.*8192/);
+  // Verify compact window + 16384 output never exceeds context cap across slots
+  assert.equal(computeAutocompactPct(1, {}), '85');
+  assert.equal(computeAutocompactPct(2, {}), '70');
+  assert.equal(computeAutocompactPct(2, { QWEN_CODE_AUTO_COMPACT_WINDOW: '60000' }), '75');
+  assert.equal(computeAutocompactPct(2, { QWEN_CODE_MAX_CONTEXT_TOKENS: '98304', QWEN_CODE_AUTO_COMPACT_WINDOW: '82000' }), '83');
 });
 
 

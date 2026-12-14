@@ -2,7 +2,7 @@
 # colab-max-speed-server.sh — Max-Throughput Qwen4-35B-A3B Server Launcher for Google Colab (G4 96GB / H100 80GB / A100 40GB / L4 24GB).
 #
 # Key speedups over default llama-server:
-#   1. MTP Speculative Decoding (--spec-type draft-mtp --spec-draft-n-max 3) -> +1.8x-2.6x decode tok/s
+#   1. MTP Speculative Decoding (--spec-type draft-mtp --spec-draft-n-max 8/6/3) -> +2.0x-2.5x decode tok/s
 #   2. FlashAttention + quantized KV Cache (--flash-attn on --kv-unified) -> +35% prefill, -45% VRAM
 #   3. Balanced 2048/512 batch/ubatch + hybrid DeltaNet checkpoints (--ctx-checkpoints --reasoning-preserve)
 #   4. Bounded thinking budget (--reasoning-budget) to preserve deep reasoning while cutting infinite <think> loops
@@ -90,7 +90,9 @@ if (( VRAM_MB >= 92160 )); then
   CACHE_RAM="${CACHE_RAM:-0}"
   CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-0}"
   CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-16}"
-  DEFAULT_RBUDGET=2048
+  DRAFT_N_MAX="${DRAFT_N_MAX:-8}"
+  DRAFT_P_MIN="${DRAFT_P_MIN:-0.20}"
+  DEFAULT_RBUDGET=1536
 elif (( VRAM_MB >= 66560 )); then
   # H100 80GB (81559 MiB): 100% VRAM-resident 5-slot unified KV (655k shared pool, q8_0/q8_0), 0 RAM thrash.
   CTX_SIZE="${CTX_SIZE:-655360}"
@@ -104,7 +106,9 @@ elif (( VRAM_MB >= 66560 )); then
   CACHE_RAM="${CACHE_RAM:-0}"
   CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-0}"
   CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-16}"
-  DEFAULT_RBUDGET=2048
+  DRAFT_N_MAX="${DRAFT_N_MAX:-6}"
+  DRAFT_P_MIN="${DRAFT_P_MIN:-0.30}"
+  DEFAULT_RBUDGET=1536
 elif (( VRAM_MB >= 35840 )); then
   # A100 40GB: Engram token embd in CPU RAM + 3 concurrent slots
   CTX_SIZE="${CTX_SIZE:-262144}"
@@ -118,6 +122,8 @@ elif (( VRAM_MB >= 35840 )); then
   CACHE_RAM="${CACHE_RAM:-16384}"
   CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-1}"
   CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-12}"
+  DRAFT_N_MAX="${DRAFT_N_MAX:-3}"
+  DRAFT_P_MIN="${DRAFT_P_MIN:-0.50}"
   DEFAULT_RBUDGET=1536
 else
   # L4 24GB: q4_0/q4_0 KV + CPU token_embd fits 3 warm slots inside 131k unified pool with CUDA headroom.
@@ -132,6 +138,8 @@ else
   CACHE_RAM="${CACHE_RAM:-8192}"
   CACHE_IDLE_SLOTS="${CACHE_IDLE_SLOTS:-1}"
   CTX_CHECKPOINTS="${CTX_CHECKPOINTS:-12}"
+  DRAFT_N_MAX="${DRAFT_N_MAX:-3}"
+  DRAFT_P_MIN="${DRAFT_P_MIN:-0.50}"
   DEFAULT_RBUDGET=1536
 fi
 
@@ -175,6 +183,15 @@ if ! [[ "${CTX_CHECKPOINTS}" =~ ^[0-9]+$ ]]; then
   exit 2
 fi
 CTX_CHECKPOINTS="$(( 10#${CTX_CHECKPOINTS} ))"
+if ! [[ "${DRAFT_N_MAX}" =~ ^[0-9]{1,3}$ ]] || (( 10#${DRAFT_N_MAX} < 1 || 10#${DRAFT_N_MAX} > 64 )); then
+  echo "[colab-max-speed] ERROR: invalid DRAFT_N_MAX='${DRAFT_N_MAX}' (expected integer in 1..64)" >&2
+  exit 2
+fi
+DRAFT_N_MAX="$(( 10#${DRAFT_N_MAX} ))"
+if ! [[ "${DRAFT_P_MIN}" =~ ^(0(\.[0-9]+)?|\.[0-9]+|1(\.0+)?)$ ]]; then
+  echo "[colab-max-speed] ERROR: invalid DRAFT_P_MIN='${DRAFT_P_MIN}' (expected float in [0, 1])" >&2
+  exit 2
+fi
 # Clamp CACHE_RAM against host /proc/meminfo so small-RAM hosts never OOM
 if [[ -r /proc/meminfo ]]; then
   HOST_RAM_MB="$(awk '/^MemTotal:/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
@@ -202,7 +219,7 @@ has_flag() {
   grep -Eq "(^|[[:space:]])$1([[:space:],=]|$)" <<< "${HELP_OUT}"
 }
 
-echo "[colab-max-speed] GPU=${GPU_NAME} (${VRAM_MB} MB VRAM) | ctx=${CTX_SIZE} per_slot=${PER_SLOT_CTX} cram=${CACHE_RAM} ctx_cp=${CTX_CHECKPOINTS} | parallel=${PARALLEL} | kv=${KV_TYPE_K}/${KV_TYPE_V} | batch=${BATCH_SIZE}/${UBATCH_SIZE} | cpu_embd=${CPU_EMBD} | rbudget=${REASONING_BUDGET}"
+echo "[colab-max-speed] GPU=${GPU_NAME} (${VRAM_MB} MB VRAM) | ctx=${CTX_SIZE} per_slot=${PER_SLOT_CTX} cram=${CACHE_RAM} ctx_cp=${CTX_CHECKPOINTS} | parallel=${PARALLEL} | kv=${KV_TYPE_K}/${KV_TYPE_V} | batch=${BATCH_SIZE}/${UBATCH_SIZE} | dmax=${DRAFT_N_MAX}/${DRAFT_P_MIN} | cpu_embd=${CPU_EMBD} | rbudget=${REASONING_BUDGET}"
 
 ARGS=(
   --model "${MODEL_PATH}"
@@ -240,20 +257,22 @@ else
 fi
 if has_flag "--threads" && has_flag "--threads-batch"; then
   NCPU="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 12)"
+  (( NCPU < 1 )) && NCPU=1
   if [[ "${CPU_EMBD}" == "0" ]]; then
-    GEN_T=$(( NCPU / 4 )); (( GEN_T < 4 )) && GEN_T=4; (( GEN_T > 12 )) && GEN_T=12
-    BATCH_T=$(( NCPU / 2 )); (( BATCH_T < 8 )) && BATCH_T=8; (( BATCH_T > 24 )) && BATCH_T=24
+    GEN_T=$(( NCPU < 4 ? NCPU : 4 ))
+    BATCH_T=$(( NCPU / 2 )); (( BATCH_T < 8 )) && BATCH_T=8; (( BATCH_T > 16 )) && BATCH_T=16; (( BATCH_T > NCPU )) && BATCH_T="${NCPU}"
     ARGS+=(--threads "${GEN_T}" --threads-batch "${BATCH_T}")
     has_flag "--poll" && ARGS+=(--poll 0)
   else
-    GEN_T=$(( NCPU / 2 )); (( GEN_T < 4 )) && GEN_T=4
+    GEN_T=$(( NCPU / 2 )); (( GEN_T < 4 )) && GEN_T=4; (( GEN_T > NCPU )) && GEN_T="${NCPU}"
     BATCH_T=$(( NCPU >= 8 ? NCPU - 2 : NCPU ))
     ARGS+=(--threads "${GEN_T}" --threads-batch "${BATCH_T}")
     has_flag "--poll" && ARGS+=(--poll 50)
   fi
 fi
 if has_flag "--spec-type"; then
-  ARGS+=(--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.50)
+  ARGS+=(--spec-type draft-mtp --spec-draft-n-max "${DRAFT_N_MAX}")
+  has_flag "--spec-draft-p-min" && ARGS+=(--spec-draft-p-min "${DRAFT_P_MIN}")
   has_flag "--cache-type-k-draft" && ARGS+=(--cache-type-k-draft "${KV_TYPE_K}")
   has_flag "--cache-type-v-draft" && ARGS+=(--cache-type-v-draft "${KV_TYPE_V}")
 fi

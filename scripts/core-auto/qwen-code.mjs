@@ -429,6 +429,17 @@ export function ensureWorktree(cfg) {
   }
 }
 
+export function computeAutocompactPct(slot, env = process.env) {
+  const isSlot1 = Number(slot || 1) === 1;
+  const defaultCtx = isSlot1 ? 131072 : 65536;
+  const defaultWin = isSlot1 ? 112000 : 46000;
+  const maxCtx = Math.max(1, Number(env.QWEN_CODE_MAX_CONTEXT_TOKENS || defaultCtx) || defaultCtx);
+  const maxOut = Math.max(0, Number(env.QWEN_CODE_MAX_OUTPUT_TOKENS || 16384) || 16384);
+  const reqWin = Number(env.QWEN_CODE_AUTO_COMPACT_WINDOW || defaultWin) || defaultWin;
+  const safeWin = Math.max(1, Math.min(reqWin, Math.max(1, maxCtx - maxOut)));
+  return String(Math.min(85, Math.max(25, Math.round((safeWin / maxCtx) * 100))));
+}
+
 export function materializeAgentKitHome(cfg, endpoint) {
   ensureSecureDir(cfg.dataHome);
   touchNeverIndex(cfg.dataHome, false);
@@ -613,28 +624,11 @@ export function materializeAgentKitHome(cfg, endpoint) {
       CLAUDE_CODE_NORMALIZE_PREFIX_CACHE: '1',
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
-      CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(process.env.QWEN_CODE_MAX_OUTPUT_TOKENS || '8192'),
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(process.env.QWEN_CODE_MAX_OUTPUT_TOKENS || '16384'),
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(
         process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || (Number(cfg.slot || 1) === 1 ? '131072' : '65536'),
       ),
-      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(
-        Math.min(
-          85,
-          Math.max(
-            25,
-            Math.round(
-              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || (Number(cfg.slot || 1) === 1 ? 112000 : 52000)) ||
-                (Number(cfg.slot || 1) === 1 ? 112000 : 52000)) /
-                Math.max(
-                  1,
-                  Number(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || (Number(cfg.slot || 1) === 1 ? 131072 : 65536)) ||
-                    (Number(cfg.slot || 1) === 1 ? 131072 : 65536),
-                )) *
-                100,
-            ),
-          ),
-        ),
-      ),
+      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: computeAutocompactPct(cfg.slot),
       CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '1000',
       CLAUDE_CODE_MODEL_CAPABILITIES:
         'qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt;Qwen4*=fast_mode,effort,xhigh_effort,adaptive_thinking,lean_prompt',
@@ -1150,28 +1144,11 @@ async function cmdUi(cfg, openTerminal = false) {
       CLAUDE_CODE_NORMALIZE_PREFIX_CACHE: '1',
       CLAUDE_CODE_PLAIN_DELTA_FAST_PATH: '1',
       CLAUDE_CODE_DISABLE_1M_CONTEXT: '1',
-      CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(process.env.QWEN_CODE_MAX_OUTPUT_TOKENS || '8192'),
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(process.env.QWEN_CODE_MAX_OUTPUT_TOKENS || '16384'),
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(
         process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || (Number(cfg.slot || 1) === 1 ? '131072' : '65536'),
       ),
-      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: String(
-        Math.min(
-          85,
-          Math.max(
-            25,
-            Math.round(
-              ((Number(process.env.QWEN_CODE_AUTO_COMPACT_WINDOW || (Number(cfg.slot || 1) === 1 ? 112000 : 52000)) ||
-                (Number(cfg.slot || 1) === 1 ? 112000 : 52000)) /
-                Math.max(
-                  1,
-                  Number(process.env.QWEN_CODE_MAX_CONTEXT_TOKENS || (Number(cfg.slot || 1) === 1 ? 131072 : 65536)) ||
-                    (Number(cfg.slot || 1) === 1 ? 131072 : 65536),
-                )) *
-                100,
-            ),
-          ),
-        ),
-      ),
+      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: computeAutocompactPct(cfg.slot),
     };
     delete childEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
     delete childEnv.ANTHROPIC_API_KEY;
