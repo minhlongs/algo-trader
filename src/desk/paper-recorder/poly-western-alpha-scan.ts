@@ -4,7 +4,7 @@
  * Extracted verbatim from poly-western-alpha.ts (EVERGREEN-MOD-POLY-WESTERN-ALPHA).
  */
 
-import { readPolySessionHandoff } from './poly-realtime-streamer';
+import { readPolySessionHandoff } from './poly-realtime-streamer-handoff';
 import { L4_ZERO_STREAK_THRESHOLD } from './poly-realtime-streamer-starvation';
 import type { SqlitePaperStore } from './sqlite-paper-store';
 import { defaultEventsFetcher } from './poly-western-alpha-fetchers';

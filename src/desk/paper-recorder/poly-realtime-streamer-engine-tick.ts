@@ -192,24 +192,34 @@ export class StreamerTick extends StreamerExecution {
 
     const pYes = computeCryptoBarrierProbYes(tm.barrierSpec, spot, sig, { studentTDof: 5 });
     if (pYes === null) {
-      this.enqueueBrainTask({
-        conditionId: tm.conditionId,
-        priority: 1,
-        reason: 'barrier-already-crossed-verify',
-        queuedAt: now,
-      });
+      const cdKey = `${tm.conditionId}:crossed`;
+      const last = this.barrierBrainCooldown.get(cdKey);
+      if (last === undefined || now - last >= 15 * 60_000) {
+        this.barrierBrainCooldown.set(cdKey, now);
+        this.enqueueBrainTask({
+          conditionId: tm.conditionId,
+          priority: 2,
+          reason: 'barrier-already-crossed-verify',
+          queuedAt: now,
+        });
+      }
       return;
     }
 
     const refMid = tm.lastMid ?? 0.5;
     const rawDiv = Math.abs(pYes - refMid);
     if (rawDiv > 0.28) {
-      this.enqueueBrainTask({
-        conditionId: tm.conditionId,
-        priority: 1,
-        reason: `barrier-anomaly-div=${(rawDiv * 100).toFixed(1)}%`,
-        queuedAt: now,
-      });
+      const cdKey = `${tm.conditionId}:div`;
+      const last = this.barrierBrainCooldown.get(cdKey);
+      if (last === undefined || now - last >= 15 * 60_000) {
+        this.barrierBrainCooldown.set(cdKey, now);
+        this.enqueueBrainTask({
+          conditionId: tm.conditionId,
+          priority: 2,
+          reason: `barrier-anomaly-div=${(rawDiv * 100).toFixed(1)}%`,
+          queuedAt: now,
+        });
+      }
       return;
     }
 

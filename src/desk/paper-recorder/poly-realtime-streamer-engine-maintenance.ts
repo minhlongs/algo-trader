@@ -8,6 +8,7 @@
  */
 import { logger } from '../../shared/utils/logger';
 import { sweepAndFillMakerAmbushes } from './poly-binh-phap-ambush';
+import { buildDaemonAmbushProbes, pruneDaemonMaps, runDaemonAnchorScanners } from './poly-quant-daemon-anchor-scanners';
 import { backfillClosedTradeResolutions, resolveOpenPaperTrades } from './resolution-tracker';
 import { evaluateStrategyTournament, evolveStrategyArm, type StrategyLeaderboardEntry } from './strategy-tournament';
 import { StreamerBrain } from './poly-realtime-streamer-engine-brain';
@@ -68,9 +69,19 @@ export class StreamerMaintenance extends StreamerBrain {
     } catch (err) {
       logger.warn('[MAINT:ERR] CLOB resolve pass failed (cycle continues)', errCtx(err));
     }
+    pruneDaemonMaps(this.externalFairByCondition, this.barrierBrainCooldown, now);
     if (this.makerOnly) {
       try {
-        const filled = await sweepAndFillMakerAmbushes(this.store, { nowMs: now });
+        const probes = buildDaemonAmbushProbes(
+          this.marketsByCondition,
+          this.externalFairByCondition,
+          { nowMs: now, batchBooksFetcher: this.batchBooksFetcher },
+        );
+        const filled = await sweepAndFillMakerAmbushes(this.store, {
+          nowMs: now,
+          quoteProbe: probes.quoteProbe,
+          maintenanceProbe: probes.maintenanceProbe,
+        });
         if (filled.length > 0) {
           logger.info(`[MAKER:FILL] Filled ${filled.length} resting 0%-fee Maker Ambush(es)`);
         }
@@ -81,6 +92,26 @@ export class StreamerMaintenance extends StreamerBrain {
         await backfillClosedTradeResolutions(this.store);
       } catch (err) {
         logger.warn('[MAINT:ERR] Resolution backfill failed (cycle continues)', errCtx(err));
+      }
+      if (!this.isPaused() && now - this.lastAnchorScanAt >= 5 * 60_000) {
+        this.lastAnchorScanAt = now;
+        try {
+          const summary = await runDaemonAnchorScanners(
+            this.store,
+            this.marketsByCondition,
+            this.externalFairByCondition,
+            (c, ts) => this.fireEntryFromBot(c, ts),
+            { nowMs: now },
+          );
+          const total = summary.weatherSubmitted + summary.negriskSubmitted + summary.crossVenueSubmitted;
+          if (total > 0) {
+            logger.info(
+              `[ANCHOR:SCAN] Submitted ${total} anchor candidate(s) (weather=${summary.weatherSubmitted} negrisk=${summary.negriskSubmitted} xvenue=${summary.crossVenueSubmitted})`,
+            );
+          }
+        } catch (err) {
+          logger.warn('[MAINT:ERR] External anchor scanner pass failed (cycle continues)', errCtx(err));
+        }
       }
     }
     try {

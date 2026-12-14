@@ -35,6 +35,36 @@ const finiteOr = (v: unknown, fb: number): number =>
 const finiteOrNull = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) ? v : null;
 
+const EXTERNAL_ANCHOR_ONLY_ARMS = new Set([
+  'cross-venue-price-transfer',
+  'negrisk-structural-arb',
+  'weather-metar',
+]);
+const FRESH_NEWS_MAX_AGE_MS = 6 * 3_600_000;
+
+/**
+ * Prevents Qwen4 LLM calibration from hallucinating external-anchor arms (which require
+ * verified Kalshi/NegRisk/METAR feeds) or claiming `catalyst-news-lag` without fresh <6h news.
+ */
+export function sanitizeBrainStrategyArm(
+  rawArm: string,
+  headlines: readonly NewsHeadline[],
+  nowMs: number,
+): string {
+  const norm = String(rawArm || '').trim().toLowerCase();
+  if (EXTERNAL_ANCHOR_ONLY_ARMS.has(norm)) {
+    return 'macro-consensus-arb';
+  }
+  if (norm === 'catalyst-news-lag') {
+    const hasFreshNews = headlines.some((h) => {
+      const ts = Date.parse(h.pubDate);
+      return Number.isFinite(ts) && ts <= nowMs + 5 * 60_000 && nowMs - ts <= FRESH_NEWS_MAX_AGE_MS;
+    });
+    if (!hasFreshNews) return 'overreaction-fade';
+  }
+  return norm || 'overreaction-fade';
+}
+
 export class StreamerBrain extends StreamerWs {
   protected async runQwenBrainLoop(): Promise<void> {
     while (!this.stopped) {
@@ -109,7 +139,7 @@ export class StreamerBrain extends StreamerWs {
       'You are the continuous real-time Polymarket calibration brain (Paper Mode).',
       'Think concisely (<350 words) and respond ONLY with valid JSON:',
       '{"probability": <float 0.02..0.98>, "confidence": <float 0.0..1.0>, "strategyArm": "<one of the 5 arm names>", "reasoning": "<catalyst + main risk in <=160 chars>"}',
-      'Use strategyArm ONLY from: catalyst-news-lag, barrier-vol-quant, endgame-bond, overreaction-fade, macro-consensus-arb.',
+      'Use strategyArm ONLY from: catalyst-news-lag (ONLY if fresh <6h breaking news), barrier-vol-quant, endgame-bond, overreaction-fade, macro-consensus-arb. NEVER output cross-venue-price-transfer, negrisk-structural-arb, or weather-metar.',
     ].join('\n');
 
     const userPrompt = [
@@ -129,6 +159,7 @@ export class StreamerBrain extends StreamerWs {
     const verdict = await this.queryQwenJson(systemPrompt, userPrompt);
     if (!verdict) return;
 
+    const effectiveArm = sanitizeBrainStrategyArm(verdict.strategyArm, headlines, now);
     this.qwenCalibrationsCount++;
     // I-A: bestBid/bestAsk can be NaN from a malformed CLOB book. round4 does not
     // guard NaN, so finite-check both sides before averaging; fall back to a
@@ -147,7 +178,7 @@ export class StreamerBrain extends StreamerWs {
       no_token_id: tm.noTokenId,
       fair_prob_yes: verdict.probability,
       confidence: verdict.confidence,
-      strategy_arm: verdict.strategyArm,
+      strategy_arm: effectiveArm,
       theme: report.theme,
       thesis: verdict.reasoning,
       calibrated_mid: midNow,
@@ -158,7 +189,7 @@ export class StreamerBrain extends StreamerWs {
     this.fairValues.set(tm.conditionId.trim().toLowerCase(), fvRow);
 
     logger.info(
-      `[QWEN:CAL] pYes=${verdict.probability.toFixed(3)} conf=${verdict.confidence.toFixed(2)} arm=${verdict.strategyArm} mktMid=${midNow.toFixed(3)} (${task.reason}) | ${tm.question.slice(0, 58)}`,
+      `[QWEN:CAL] pYes=${verdict.probability.toFixed(3)} conf=${verdict.confidence.toFixed(2)} arm=${effectiveArm} mktMid=${midNow.toFixed(3)} (${task.reason}) | ${tm.question.slice(0, 58)}`,
     );
 
     // P0 Stop Re-Audit on bleeding open position
@@ -203,7 +234,7 @@ export class StreamerBrain extends StreamerWs {
         noTokenId: tm.noTokenId,
         pYes: verdict.probability,
         confidence: verdict.confidence,
-        strategyArm: verdict.strategyArm,
+        strategyArm: effectiveArm,
         thesis: verdict.reasoning,
         triggerSource: `qwen-${task.reason.split(' ')[0]}`,
       },
