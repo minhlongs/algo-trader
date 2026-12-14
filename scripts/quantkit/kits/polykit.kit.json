@@ -1,0 +1,19 @@
+{
+  "id": "polykit",
+  "displayName": "PolyKit Solo High Quant (Polymarket CLOB + METAR + Cross-Venue)",
+  "version": "4.2.0",
+  "minCoreVersion": "1.0.0",
+  "requiredEntitlement": "polykit",
+  "requiredTier": "solo",
+  "localPlane": {
+    "needsMetal": true,
+    "gatewayPort": 8091,
+    "priorityLane": "p0",
+    "maxMemoryGb": 28
+  },
+  "entrypoints": {
+    "cli": "scripts/polykit-metal/polykit-metal.mjs",
+    "daemon": "scripts/polykit-metal/poly-quant-daemon.mjs",
+    "hud": "scripts/polykit-metal/hud/poly-top-hud.mjs"
+  }
+}

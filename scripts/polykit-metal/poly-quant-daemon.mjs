@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { defaultLicensePath, readAndVerifyLocalLicense } from '../quantkit/ed25519-license-runtime.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -89,6 +90,7 @@ export function resolveQuantDaemonConfig(env = process.env) {
     heartbeatPath: path.join(stateDir, 'quant-daemon.json'),
     pausePath: path.join(stateDir, 'quant-daemon.pause'),
     epochPath: path.join(stateDir, 'quant-daemon-epoch.json'),
+    licensePath: defaultLicensePath(env),
     maxMarkets: Math.max(10, Math.trunc(parseFiniteNum(env.POLYKIT_DAEMON_MAX_MARKETS, 60))),
     minEdge: Math.max(0.03, parseFiniteNum(env.POLYKIT_DAEMON_MIN_EDGE, 0.05)),
     minConfidence: Math.max(0.5, parseFiniteNum(env.POLYKIT_DAEMON_MIN_CONF, 0.62)),
@@ -174,6 +176,26 @@ export async function cmdRun(cfg) {
   const { PolyRealtimeStreamer, SqlitePaperStore } = await loadRuntimeModules(cfg.repoRoot);
   const store = new SqlitePaperStore(cfg.dbPath);
   const apiKey = readApiKeySilent(cfg.apiKeyFile);
+  const applyLicenseGate = () => {
+    const lic = readAndVerifyLocalLicense({ licensePath: cfg.licensePath, requiredKit: 'polykit' });
+    if (!lic.allowEntries) {
+      // Preserve an existing manual user pause so restoring a license never clears manual pause
+      if (!fs.existsSync(cfg.pausePath)) {
+        fs.writeFileSync(cfg.pausePath, `${new Date().toISOString()} license-close-only:${lic.status}\n`, { mode: 0o600 });
+      }
+      console.warn(`[poly-quant-daemon] license ${lic.status} (${lic.reason}) — safe close-only mode active`);
+    } else {
+      try {
+        if (fs.existsSync(cfg.pausePath) && fs.readFileSync(cfg.pausePath, 'utf8').includes('license-close-only:')) {
+          fs.unlinkSync(cfg.pausePath);
+        }
+      } catch { /* non-fatal */ }
+      console.log(`[poly-quant-daemon] license status=${lic.status} tier=${lic.claims?.tier ?? 'unknown'}${lic.graceDaysLeft !== null ? ` graceDaysLeft=${lic.graceDaysLeft}` : ''}`);
+    }
+  };
+  applyLicenseGate();
+  const licenseTimer = setInterval(applyLicenseGate, 3_600_000);
+  licenseTimer.unref?.();
 
   console.log(
     `[poly-quant-daemon] starting pid=${process.pid} mode=100%-paper-maker-only llm=${cfg.llmUrl} model=${cfg.llmModel} anchors=${cfg.activeAnchorArms.join(',')}`,
@@ -203,6 +225,7 @@ export async function cmdRun(cfg) {
   try {
     await streamer.start();
   } finally {
+    clearInterval(licenseTimer);
     process.removeListener('SIGUSR1', onUsr1);
     store.close();
     cleanupPid();
