@@ -10,6 +10,7 @@
  *   qk kit validate [--json]                  Validate sub-kit manifest schemas
  *   qk poly <daemon|hud|...> [args...]        Dispatch to PolyKit (enforces `polykit` key)
  *   qk cashclaw <subcmd> [args...]            Dispatch to CashClawKit (enforces `cashclawkit` key)
+ *   qk hyperforest <subcmd> [args...]         Dispatch to HyperForestKit (enforces `hyperforestkit` key)
  *   qk doctor [--json]                        Check license gate, :8090 Metal, :8091 QoS GW
  */
 
@@ -52,6 +53,22 @@ export function validateKitManifest(manifest) {
     errs.push('missing entrypoints object');
   }
   return errs;
+}
+
+export function resolveHyperforestCli(manifest, env = process.env) {
+  const envCli = env.HYPERFOREST_CLI_PATH?.trim();
+  if (envCli) return path.resolve(envCli);
+  const candidates = [];
+  const manifestCli = manifest?.entrypoints?.cli;
+  if (typeof manifestCli === 'string' && manifestCli.trim()) {
+    candidates.push(path.isAbsolute(manifestCli) ? manifestCli : path.resolve(REPO_ROOT, manifestCli));
+  }
+  candidates.push(
+    path.resolve(REPO_ROOT, '..', 'hyperforest_ai_fund', 'scripts', 'hyperforest-metal', 'hyperforest-metal.mjs'),
+    path.resolve(REPO_ROOT, '..', '..', '..', '..', 'hyperforest_ai_fund', 'scripts', 'hyperforest-metal', 'hyperforest-metal.mjs'),
+  );
+  const unique = [...new Set(candidates)];
+  return unique.find((p) => fs.existsSync(p)) || unique[0];
 }
 
 function outResult(payload, asJson, lines) {
@@ -200,6 +217,39 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return child.status ?? 1;
   }
 
+  if (group === 'hyperforest') {
+    const lic = readAndVerifyLocalLicense({ licensePath, requiredKit: 'hyperforestkit', machineHash });
+    const isReadOnlyOrStop =
+      sub === 'status' ||
+      sub === 'doctor' ||
+      sub === 'hud' ||
+      sub === 'stop' ||
+      sub === 'kill' ||
+      sub === 'promote-check' ||
+      (sub === 'gate' && rest[0] === 'status');
+    if (!isReadOnlyOrStop && !lic.allowEntries) {
+      outResult(
+        { ok: false, status: lic.status, closeOnly: lic.closeOnly, reason: lic.reason },
+        asJson,
+        [`[qk] HyperForestKit command blocked (${lic.status}): ${lic.reason}. Run \`qk auth activate <key>\`.`],
+      );
+      return lic.exitCode;
+    }
+    const manifest = loadKitManifests().find((k) => k.data?.id === 'hyperforestkit')?.data;
+    const hfCli = resolveHyperforestCli(manifest, env);
+    if (!fs.existsSync(hfCli)) {
+      outResult(
+        { ok: false, reason: `HyperForestKit CLI not found at ${hfCli}` },
+        asJson,
+        [`[qk] HyperForestKit CLI not found at ${hfCli}.`],
+      );
+      return 1;
+    }
+    const forwardArgs = [...(sub ? [sub] : []), ...rest, ...(asJson ? ['--json'] : [])];
+    const child = spawnSync(process.execPath, [hfCli, ...forwardArgs], { stdio: 'inherit', env });
+    return child.status ?? 1;
+  }
+
   if (group === 'doctor') {
     const lic = readAndVerifyLocalLicense({ licensePath, machineHash });
     const kits = loadKitManifests();
@@ -221,7 +271,7 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return report.ok ? 0 : lic.allowEntries ? 1 : lic.exitCode;
   }
 
-  outResult({ usage: 'qk <auth activate|auth status|auth machine-id|kit list|kit validate|poly|cashclaw|doctor> [--json]' }, asJson, [
+  outResult({ usage: 'qk <auth activate|auth status|auth machine-id|kit list|kit validate|poly|cashclaw|hyperforest|doctor> [--json]' }, asJson, [
     'QuantKit CLI (qk) — Multi-Kit Solo High Quant Platform',
     '  qk auth activate <key-or-file> [--json]',
     '  qk auth status [--kit <id>] [--json]',
@@ -229,6 +279,7 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     '  qk kit list | validate [--json]',
     '  qk poly daemon <start|stop|status> | hud [--once]',
     '  qk cashclaw <subcmd> [args...]',
+    '  qk hyperforest <status|doctor|hud|start|stop|...> [args...]',
     '  qk doctor [--json]',
   ]);
   return 0;
