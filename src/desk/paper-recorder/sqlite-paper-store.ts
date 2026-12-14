@@ -48,7 +48,7 @@ import { insertTrade } from './sqlite-paper-store-record';
 import { buildScorecard } from './sqlite-paper-store-scorecard';
 import { computeStats } from './sqlite-paper-store-analytics';
 import { listTrades, getTrade, hasOpenTradeForMarket, hasOpenTradeForStrategy, countOpen, countResolvedActiveTrades, countOpenForTheme, getOpenByTheme, getDailyRealizedPnl } from './sqlite-paper-store-queries';
-import { markResolved, updateTradeMtm, closeEarly } from './sqlite-paper-store-mutations';
+import { markResolved, backfillResolvedOutcome, updateTradeMtm, closeEarly } from './sqlite-paper-store-mutations';
 import { seedStrategies, listStrategies, getStrategy, updateStrategyBandit, evolveStrategyRule } from './sqlite-paper-store-strategy-arms';
 import { upsertFairValue, listFairValues, getFairValue } from './sqlite-paper-store-fair-values';
 
@@ -160,6 +160,15 @@ export class SqlitePaperStore {
    */
   markResolved(id: string, res: PaperTradeResolution): boolean {
     return markResolved(this.db, id, res);
+  }
+
+  /**
+   * Backfill `resolved_outcome` and `resolution_source` onto an already-closed
+   * trade once its market settles to YES/NO (for Brier calibration without
+   * altering realized `pnl`, `exit_price`, `closed_at`, or `exit_reason`).
+   */
+  backfillResolvedOutcome(id: string, res: { outcome: 'YES' | 'NO'; resolutionSource: string }): boolean {
+    return backfillResolvedOutcome(this.db, id, res);
   }
 
   /** Update live CLOB mark-to-market price, unrealized P&L, and CLV bps on an open trade. */
