@@ -864,4 +864,21 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       expect(computeReferenceMid(0.5, Number.POSITIVE_INFINITY)).toBeUndefined();
     });
   });
+
+  describe('checkMakerCalibrationFloor fail-closed SKIP_NEGATIVE_EDGE', () => {
+    it('fails closed when guard.action is SKIP_NEGATIVE_EDGE even with primary-source oracle or positive raw edge', () => {
+      const wideSweepGuard = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.65,
+        rawNetEdge: 0.1,
+        executionStyle: 'MAKER',
+        hasPrimarySourceOracle: true,
+        referenceMid: 0.5,
+      });
+      expect(wideSweepGuard.action).toBe('SKIP_NEGATIVE_EDGE');
+      const oracleRes = checkMakerCalibrationFloor(wideSweepGuard, 0.05, true);
+      expect(oracleRes.allowed).toBe(false);
+      expect(oracleRes.reason).toContain('above prevailing mid');
+    });
+  });
 });

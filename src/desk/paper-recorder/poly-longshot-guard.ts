@@ -451,6 +451,13 @@ export function checkMakerCalibrationFloor(
   hasPrimarySourceOracle = false,
 ): { allowed: boolean; effectiveEdge: number; reason?: string } {
   const effectiveEdge = Math.min(guard.adjustedNetEdge, guard.calibratedNetEdge);
+  if (guard.action === 'SKIP_NEGATIVE_EDGE') {
+    return {
+      allowed: false,
+      effectiveEdge,
+      reason: guard.reason || `maker entry rejected by calibration guard (${guard.band})`,
+    };
+  }
   if (hasPrimarySourceOracle || !Number.isFinite(requiredEdge) || requiredEdge <= 0) {
     return { allowed: true, effectiveEdge };
   }
