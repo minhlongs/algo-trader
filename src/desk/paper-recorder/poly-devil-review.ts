@@ -48,7 +48,10 @@ export interface RunDevilReviewOpts {
 export interface RunDevilReviewResult { row: DevilReviewRow; evidenceChars: number; }
 
 export const DEVIL_SYSTEM_PROMPT =
-  'Adversarial Polymarket Devil Advocate (isolated context). Weigh Bull vs Bear cases using ONLY the supplied live orderbook, tape, UMA, calibration guard, and news facts. Flag resolving traps, retail YES longshot bias (<0.25), opposing OBI/tape, thin liquidity, or contradictory news. Reply with ONE JSON object ONLY: {"verdict":"PROCEED"|"CAUTION"|"KILL","adjPYes":<0.01..0.99>,"reason":"<=140 chars"}.';
+  'Adversarial Polymarket Devil Advocate (isolated context). Weigh Bull vs Bear cases using ONLY the supplied live orderbook, tape, UMA, calibration guard, and news facts. Flag resolving traps, retail YES longshot bias (<0.25), opposing OBI/tape, thin liquidity, or contradictory news. State explicitly who is on the other side of the book (`otherSide`). Reply with ONE JSON object ONLY: {"verdict":"PROCEED"|"CAUTION"|"KILL","adjPYes":<0.01..0.99>,"otherSide":"<=100 chars","reason":"<=140 chars"}.';
+
+/** Minimum word count in Devil rationale for a PROCEED verdict not to be flagged as a rubber-stamp. */
+export const DEVIL_MIN_PROCEED_WORDS = 12;
 
 export function ensureDevilTable(db: DatabaseSync): void {
   db.exec(`
@@ -121,7 +124,36 @@ export function buildDevilEvidence(
   ].join('\n').slice(0, 2000);
 }
 
-export function parseDevilVerdict(raw: string, fallbackPYes: number): { verdict: DevilVerdict; adjPYes: number; reason: string } {
+/**
+ * Anti-rubber-stamp guard for Devil's Advocate: if the model approves `PROCEED`
+ * with a shallow rationale (< DEVIL_MIN_PROCEED_WORDS) or missing adverse-selection
+ * counterparty (`otherSide`), downgrade to `CAUTION` so weak agreement never
+ * passes full size unchallenged.
+ */
+export function applyDevilAntiRubberStamp(
+  parsed: { verdict: DevilVerdict; adjPYes: number; reason: string },
+  otherSide?: string | null,
+): { verdict: DevilVerdict; adjPYes: number; reason: string } {
+  if (parsed.verdict !== 'PROCEED') return parsed;
+  const wordCount = parsed.reason.trim().split(/\s+/).filter(Boolean).length;
+  const cleanOtherSide = typeof otherSide === 'string' ? otherSide.replace(/\s+/g, ' ').trim() : '';
+  const reasons: string[] = [];
+  if (wordCount < DEVIL_MIN_PROCEED_WORDS) reasons.push(`shallow-rationale(${wordCount}w<${DEVIL_MIN_PROCEED_WORDS}w)`);
+  if (cleanOtherSide.length < 4) reasons.push('missing-otherSide');
+  if (reasons.length === 0) return parsed;
+  const tag = `[rubber-stamp-downgrade:${reasons.join(',')}] `;
+  return {
+    verdict: 'CAUTION',
+    adjPYes: parsed.adjPYes,
+    reason: `${tag}${parsed.reason}`.slice(0, 220),
+  };
+}
+
+export function parseDevilVerdict(
+  raw: string,
+  fallbackPYes: number,
+  opts?: { enforceAntiRubberStamp?: boolean },
+): { verdict: DevilVerdict; adjPYes: number; reason: string } {
   const cleanP = clampProb(fallbackPYes);
   const fenced = raw.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/i);
   const candidates = fenced ? [fenced[1]] : (raw.match(/\{[^{}]*\}/g) ?? raw.match(/\{[\s\S]*?\}/g) ?? []);
@@ -135,7 +167,12 @@ export function parseDevilVerdict(raw: string, fallbackPYes: number): { verdict:
         parsed.adjPYes !== null && parsed.adjPYes !== '' && typeof parsed.adjPYes !== 'boolean';
       const rawProb = validRaw ? (typeof parsed.adjPYes === 'number' ? parsed.adjPYes : Number(parsed.adjPYes)) : NaN;
       const reason = (typeof parsed.reason === 'string' ? parsed.reason : 'no-reason').replace(/\s+/g, ' ').trim().slice(0, 220);
-      return { verdict: v, adjPYes: Number.isFinite(rawProb) ? clampProb(rawProb) : cleanP, reason: reason || 'no-reason' };
+      const base = { verdict: v as DevilVerdict, adjPYes: Number.isFinite(rawProb) ? clampProb(rawProb) : cleanP, reason: reason || 'no-reason' };
+      if (opts?.enforceAntiRubberStamp) {
+        const otherSide = typeof parsed.otherSide === 'string' ? parsed.otherSide : null;
+        return applyDevilAntiRubberStamp(base, otherSide);
+      }
+      return base;
     } catch {
       // Try earlier JSON candidate
     }
@@ -169,7 +206,7 @@ async function callIsolatedDevilModel(
     if (!resp.ok) return { verdict: 'ERROR', adjPYes: clampProb(priorPYes), reason: `http-${resp.status}` };
     const payload = (await resp.json()) as { content?: Array<{ type?: string; text?: string }> };
     const text = (payload.content ?? []).filter((b) => b.type === 'text' && typeof b.text === 'string').map((b) => b.text ?? '').join('\n');
-    return parseDevilVerdict(text, priorPYes);
+    return parseDevilVerdict(text, priorPYes, { enforceAntiRubberStamp: true });
   } catch (err) {
     return { verdict: 'ERROR', adjPYes: clampProb(priorPYes), reason: `fetch-err:${(err instanceof Error ? err.message : String(err)).slice(0, 120)}` };
   }

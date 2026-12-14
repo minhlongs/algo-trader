@@ -20,6 +20,48 @@ export interface WalkForwardConfig {
   schedule?: PolymarketFeeSchedule;
   category?: PolymarketCategory;
   competitiveDilutionFactor?: number;
+  /** Optional LLM knowledge-cutoff ISO date for OOS memorization-risk gating. */
+  modelCutoffIso?: string;
+  /** Optional end ISO date of the OOS evaluation dataset. */
+  oosWindowEndIso?: string;
+}
+
+export interface MemorizationRiskAssessment {
+  memorizationRisk: boolean;
+  sizeMultiplier: number;
+  reason: string;
+}
+
+/**
+ * Guard against LLM knowledge-cutoff memorization on historical OOS windows:
+ * if the OOS dataset does not extend strictly past the model's knowledge cutoff
+ * (or either date is invalid), flag `memorizationRisk: true` and halve sizing.
+ */
+export function evaluateOosMemorizationRisk(
+  modelCutoffIso: string,
+  oosWindowEndIso: string,
+): MemorizationRiskAssessment {
+  const cutoffMs = Date.parse(modelCutoffIso);
+  const oosEndMs = Date.parse(oosWindowEndIso);
+  if (!Number.isFinite(cutoffMs) || !Number.isFinite(oosEndMs)) {
+    return {
+      memorizationRisk: true,
+      sizeMultiplier: 0.5,
+      reason: 'invalid-cutoff-or-oos-date (fail-closed)',
+    };
+  }
+  if (oosEndMs <= cutoffMs) {
+    return {
+      memorizationRisk: true,
+      sizeMultiplier: 0.5,
+      reason: `OOS end (${oosWindowEndIso}) <= model cutoff (${modelCutoffIso})`,
+    };
+  }
+  return {
+    memorizationRisk: false,
+    sizeMultiplier: 1.0,
+    reason: `OOS end (${oosWindowEndIso}) > model cutoff (${modelCutoffIso})`,
+  };
 }
 
 export type CandidateId =
@@ -51,6 +93,7 @@ export interface WalkForwardEvaluationReport {
   schedule?: PolymarketFeeSchedule;
   category: PolymarketCategory;
   candidates: Record<CandidateId, CandidateEvaluationMetrics>;
+  memorization?: MemorizationRiskAssessment;
 }
 
 const CANDIDATE_IDS: CandidateId[] = [
@@ -193,5 +236,8 @@ export function runPolymarketWalkForwardEvaluation(cfg: WalkForwardConfig): Walk
     ...(cfg.schedule ? { schedule: cfg.schedule } : {}),
     category,
     candidates,
+    ...(cfg.modelCutoffIso !== undefined || cfg.oosWindowEndIso !== undefined
+      ? { memorization: evaluateOosMemorizationRisk(cfg.modelCutoffIso ?? '', cfg.oosWindowEndIso ?? '') }
+      : {}),
   };
 }
