@@ -343,6 +343,15 @@ export async function attemptLiveOrderbookEntry(
     finalVwap.bestAsk < 1
       ? (finalVwap.bestBid + finalVwap.bestAsk) / 2
       : undefined;
+  // PM-LIVE-CALIBRATION (wave 222): pass the SAME `requiredEdge` bar the raw netEdge check
+  // above enforced as the guard's `minEdgeFloor`, so the Jon-Becker confidence-shrunk edge
+  // must ALSO clear it — a high-extremity claim whose shrink discount pulls it below the arm
+  // floor is routed PASSIVE_MAKER_ONLY (allowTaker=false) instead of being taken at face
+  // value. The devil gate / devil review do not pass the field, so their behavior is unchanged.
+  // Tolerance note (reviewer LOW-1): the raw check above allows netEdge >= requiredEdge - 1e-6
+  // while the guard's floor gate is strict `<` with no epsilon — an entry in that 1e-6-wide
+  // window passes the raw check but can still be floor-blocked. Tightening direction only, and
+  // calibratedNetEdge lives on a round4 (1e-4) grid, so the window is absorbed by rounding.
   const longshotGuard = evaluateLongshotCalibrationGuard({
     side,
     entryPrice: finalVwap.effectiveCostWithFee,
@@ -350,6 +359,7 @@ export async function attemptLiveOrderbookEntry(
     executionStyle: 'TAKER',
     hasPrimarySourceOracle: candidate.hasPrimarySourceOracle === true,
     referenceMid: preTradeMid,
+    minEdgeFloor: requiredEdge,
   });
   if (!longshotGuard.allowTaker) {
     return {

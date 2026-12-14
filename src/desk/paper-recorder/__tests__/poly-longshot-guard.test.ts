@@ -629,4 +629,195 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       expect(formatLongshotCalibrationLine(takerRes)).not.toContain('Infinity');
     });
   });
+
+  describe('PM-LIVE-CALIBRATION wave 222: calibration-shrunk edge floor gate (minEdgeFloor)', () => {
+    // Root cause (N=58 modern closed, PnL -93.41, meanCLV -83.4bps): 27 of the 39
+    // guard-allowed trades closed with negative CLV (-62.43 USD) at slippage 0 on two-sided
+    // books — model overconfidence (inflated pWin claims at extremity 0.5-0.9 whose RAW edges
+    // clear the arm floors), not entry-time mispricing the entry-vs-mid cap could see. Fix:
+    // the entry gate passes its `requiredEdge` as `minEdgeFloor`, and a TAKER entry whose
+    // confidence-SHRUNK edge (calibratedNetEdge) falls below that floor is routed
+    // PASSIVE_MAKER_ONLY. No new threshold: the floor is the caller's existing bar, the shrink
+    // is the invariant-locked ramp. READ-ONLY ledger replay: blocks exactly 5 trades
+    // (net -8.83 USD; 4 losers -10.52, 1 winner +1.69 sacrificed).
+
+    it('REGRESSION wksf6 + floor: NO@0.789 edge=6% floor=6.5% routes PASSIVE_MAKER_ONLY (calEdge 451bps < 650bps)', () => {
+      // The exact toxic pattern from the advisory-era lock above, now with the barrier arm's
+      // 6.5% floor: implied 0.849 (extremity 0.698) shrinks the 6% claim to 4.51%, below the
+      // floor -> taker routed passive. Same input WITHOUT the floor stays ALLOW (discriminator).
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.789,
+        rawNetEdge: 0.06,
+        executionStyle: 'TAKER',
+        minEdgeFloor: 0.065,
+      });
+      expect(res.band).toBe('FAVORITE_NO_CALIBRATED');
+      expect(res.action).toBe('PASSIVE_MAKER_ONLY');
+      expect(res.allowTaker).toBe(false);
+      // I3 lock: the invariant-locked edge arithmetic is untouched by the floor gate.
+      expect(res.adjustedNetEdge).toBe(0.06);
+      expect(res.calibratedNetEdge).toBe(0.0451);
+      expect(res.reason).toContain('confidence-shrunk edge');
+      expect(res.reason).toContain('arm floor');
+      expect(res.reason).not.toContain('Infinity');
+      expect(res.reason).not.toContain('NaN');
+
+      // Discriminator: without the floor the same input stays ALLOW (advisory-only lock).
+      const noFloor = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.789,
+        rawNetEdge: 0.06,
+        executionStyle: 'TAKER',
+      });
+      expect(noFloor.action).toBe('ALLOW');
+      expect(noFloor.allowTaker).toBe(true);
+    });
+
+    it('strict < boundary: calEdge == floor passes, calEdge 1bp below floor fires', () => {
+      // calEdge = round4(0.06 * 0.751667) = 0.0451 (wksf6 fixture math).
+      const atFloor = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.789,
+        rawNetEdge: 0.06,
+        executionStyle: 'TAKER',
+        minEdgeFloor: 0.0451,
+      });
+      expect(atFloor.action).toBe('ALLOW');
+      expect(atFloor.allowTaker).toBe(true);
+
+      const belowFloor = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.789,
+        rawNetEdge: 0.06,
+        executionStyle: 'TAKER',
+        minEdgeFloor: 0.0452,
+      });
+      expect(belowFloor.action).toBe('PASSIVE_MAKER_ONLY');
+      expect(belowFloor.allowTaker).toBe(false);
+    });
+
+    it('MAKER and oracle entries are exempt (gate is TAKER-only, oracle-exempt — mirrors the extremity block)', () => {
+      const maker = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.789,
+        rawNetEdge: 0.06,
+        executionStyle: 'MAKER',
+        minEdgeFloor: 0.065,
+      });
+      expect(maker.action).toBe('ALLOW');
+      expect(maker.allowTaker).toBe(true);
+
+      const oracle = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.789,
+        rawNetEdge: 0.06,
+        executionStyle: 'TAKER',
+        hasPrimarySourceOracle: true,
+        minEdgeFloor: 0.065,
+      });
+      expect(oracle.action).toBe('ALLOW');
+      expect(oracle.allowTaker).toBe(true);
+    });
+
+    it('corrupt floors (NaN/0/-1/Infinity/undefined) are treated as absent — the gate never fires on them', () => {
+      // Fail-open for THIS gate only: the caller's raw-edge check remains the fail-closed
+      // primary, so a corrupted floor cannot buy passage past a bar it already enforces.
+      const corrupt: Array<number | undefined> = [
+        Number.NaN,
+        0,
+        -1,
+        Number.POSITIVE_INFINITY,
+        undefined,
+      ];
+      for (const bad of corrupt) {
+        const res = evaluateLongshotCalibrationGuard({
+          side: 'NO',
+          entryPrice: 0.789,
+          rawNetEdge: 0.06,
+          executionStyle: 'TAKER',
+          minEdgeFloor: bad,
+        });
+        expect(res.action).toBe('ALLOW');
+        expect(res.allowTaker).toBe(true);
+      }
+    });
+
+    it('routing order I4: the edge gate (SKIP_NEGATIVE_EDGE) fires before the floor gate', () => {
+      // RETAIL_LONGSHOT_NO @ 0.20, raw edge 2% - 300bps haircut = -1% -> SKIP first, so the
+      // floor gate never sees a non-positive adjusted edge.
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.2,
+        rawNetEdge: 0.02,
+        executionStyle: 'TAKER',
+        minEdgeFloor: 0.065,
+      });
+      expect(res.action).toBe('SKIP_NEGATIVE_EDGE');
+      expect(res.reason).not.toContain('arm floor');
+    });
+
+    it('routing order: the extremity block (>=0.8) fires before the floor gate and owns the reason', () => {
+      // implied 0.92 -> extremity 0.84: the decile-tail confidence block returns first even
+      // though the floor would also be violated (shrink 0.6333 -> calEdge 317bps < 400bps).
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.87,
+        rawNetEdge: 0.05,
+        executionStyle: 'TAKER',
+        minEdgeFloor: 0.04,
+      });
+      expect(res.action).toBe('PASSIVE_MAKER_ONLY');
+      expect(res.allowTaker).toBe(false);
+      expect(res.reason).toContain('extreme confidence');
+      expect(res.reason).not.toContain('arm floor');
+    });
+
+    it('routing order I6: the floor gate fires BEFORE the entry-vs-mid cap (calibration beats execution cost)', () => {
+      // wksf6 fixture 890bps above mid (way past the 175bps TAKER cap) AND calEdge < floor:
+      // the floor gate's PASSIVE_MAKER_ONLY reason wins over the cap's SKIP_NEGATIVE_EDGE.
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.789,
+        rawNetEdge: 0.06,
+        executionStyle: 'TAKER',
+        referenceMid: 0.7,
+        minEdgeFloor: 0.065,
+      });
+      expect(res.action).toBe('PASSIVE_MAKER_ONLY');
+      expect(res.allowTaker).toBe(false);
+      expect(res.reason).toContain('arm floor');
+      expect(res.reason).not.toContain('cap');
+    });
+
+    it('calEdge >= floor stays ALLOW with the floor provided (the gate only tightens)', () => {
+      // extremity 0.2 (implied 0.6) -> shrink 1.0 -> calEdge = raw 8% >= 6.5% floor -> ALLOW.
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.52,
+        rawNetEdge: 0.08,
+        executionStyle: 'TAKER',
+        minEdgeFloor: 0.065,
+      });
+      expect(res.action).toBe('ALLOW');
+      expect(res.allowTaker).toBe(true);
+      expect(res.calibratedNetEdge).toBe(0.08);
+    });
+
+    it('formatter renders the floor-gate verdict without Infinity/NaN (I7 contract)', () => {
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.789,
+        rawNetEdge: 0.06,
+        executionStyle: 'TAKER',
+        minEdgeFloor: 0.065,
+      });
+      const line = formatLongshotCalibrationLine(res);
+      expect(line.startsWith('Calibration: ')).toBe(true);
+      expect(line).toContain('PASSIVE_MAKER_ONLY');
+      expect(line).toContain('calEdge=451bps');
+      expect(line).not.toContain('Infinity');
+      expect(line).not.toContain('NaN');
+    });
+  });
 });

@@ -2291,6 +2291,96 @@ describe('Modularization Regression (EVERGREEN-MOD-POLY-REALTIME-STREAMER)', () 
     expect(armMinEdgeFloor('smart-money-flow', 0.05)).toBeCloseTo(0.055, 10);
   });
 
+  // PM-LIVE-CALIBRATION (wave 222, reviewer MEDIUM-1): the longshot guard's new
+  // `minEdgeFloor` calibration gate must receive the SAME `requiredEdge` bar the raw
+  // netEdge check enforces — NOT the bare arm floor. This fixture locks that wiring
+  // end-to-end through attemptLiveOrderbookEntry: a catalyst-news-lag candidate at the
+  // bare confidence bar (confidence == minConfidence -> +300bps premium -> requiredEdge
+  // 9.0% != armFloor 6.0%) whose raw edge clears 9% but whose Jon-Becker confidence-shrunk
+  // edge (866bps) falls below 900bps must be rejected with the calibration line.
+  //
+  // DISCRIMINATOR: the confidence premium (0.6 -> 0.03) makes requiredEdge (0.09) strictly
+  // larger than armEdgeFloor (0.06), and the fixture's calEdge (0.0866) sits strictly
+  // BETWEEN them. A wiring mutant that passes `armEdgeFloor` instead of `requiredEdge`
+  // (or drops the field) would ALLOW this trade — the direct guard counter-checks below
+  // prove the entry-level block is attributable to the requiredEdge wiring, not any other
+  // gate (raw netEdge check passes at 0.1129 >= 0.09; horizon guard inactive via null
+  // endDate; no oracle; extremity 0.68 < 0.8 so the I5 extreme block cannot fire).
+  //
+  // Fixture math (probe-verified against the real helpers):
+  //   pYes=0.16 -> pNo=0.84; NO book ask 0.72 (crypto fee ratio 0.44 -> fee 0.0099)
+  //   -> effectiveCostWithFee 0.7271; netEdge = 0.84 - 0.7271 = 0.1129;
+  //   implied=0.84 -> extremity 0.68 -> shrink x0.76667 -> calEdge = round4(0.1129*0.76667)
+  //   = 0.0866 < 0.09 -> PASSIVE_MAKER_ONLY.
+  it('PM-LIVE-CALIBRATION wave 222: entry gate passes requiredEdge (not arm floor) as guard minEdgeFloor', async () => {
+    const tradeTime = 1797222222222;
+    const calFloorBooks: BatchBooksFetcher = async (ids) => {
+      const m = new Map<
+        string,
+        { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }
+      >();
+      for (const id of ids) {
+        m.set(
+          id,
+          id === 'tok-calfloor-y'
+            ? { bids: [{ price: '0.16', size: '20000' }], asks: [{ price: '0.17', size: '20000' }] }
+            : { bids: [{ price: '0.71', size: '20000' }], asks: [{ price: '0.72', size: '20000' }] },
+        );
+      }
+      return m;
+    };
+    const outcome = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xcalfloor-wave222',
+        question: 'Will Bitcoin hit $120,000 before Q1 close?',
+        description:
+          'Resolves YES if BTC spot trades at or above $120,000 on any major exchange before March 31',
+        endDateIso: null, // null -> horizon guard inactive; isolates the calibration floor gate
+        yesTokenId: 'tok-calfloor-y',
+        noTokenId: 'tok-calfloor-n',
+        pYes: 0.16,
+        // confidence == minConfidence -> premium = armFloor * 0.5 = 0.03 -> requiredEdge 0.09
+        confidence: 0.6,
+        strategyArm: 'catalyst-news-lag',
+        thesis:
+          'BTC spot $116,240 ripping on ETF inflow cascade; CLOB Q1 contract still 0.16; risk: momentum stall',
+        triggerSource: 'ws-catalyst-news',
+      },
+      { now: tradeTime, batchBooksFetcher: calFloorBooks, minConfidence: 0.6 },
+    );
+    expect(outcome.entered).toBe(false);
+    if (!outcome.entered) {
+      expect(outcome.reason).toMatch(
+        /^Calibration: FAVORITE_NO_CALIBRATED \| action=PASSIVE_MAKER_ONLY/,
+      );
+      expect(outcome.reason).toMatch(/calEdge=866bps/);
+      expect(outcome.reason).toMatch(/arm floor 900bps/);
+      expect(outcome.reason).toMatch(/Taker NO@0\.727/);
+    }
+    // Nothing recorded in either mode.
+    expect(store.list({ status: 'open' })).toHaveLength(0);
+    expect(store.list({ status: 'open', mode: 'shadow' })).toHaveLength(0);
+
+    // Direct guard counter-checks pin the discriminator: identical inputs with floor 0.06
+    // (armEdgeFloor) or no floor at all -> ALLOW; floor 0.09 (requiredEdge) -> block.
+    const { evaluateLongshotCalibrationGuard } = await import('../poly-longshot-guard');
+    const guardInput = {
+      side: 'NO' as const,
+      entryPrice: 0.7271,
+      rawNetEdge: 0.1129,
+      executionStyle: 'TAKER' as const,
+      hasPrimarySourceOracle: false,
+    };
+    expect(evaluateLongshotCalibrationGuard({ ...guardInput, minEdgeFloor: 0.06 }).allowTaker).toBe(
+      true,
+    );
+    expect(evaluateLongshotCalibrationGuard(guardInput).allowTaker).toBe(true);
+    const floored = evaluateLongshotCalibrationGuard({ ...guardInput, minEdgeFloor: 0.09 });
+    expect(floored.allowTaker).toBe(false);
+    expect(floored.calibratedNetEdge).toBeCloseTo(0.0866, 10);
+  });
+
   // PM-LIVE-XU61C replay: mid-horizon (39.5h) barrier-vol-quant trade entered at 7.7% edge
   // before the R9N34 guard was deployed. Trade paper-1797082306304-xu61c (NO @ 0.5221,
   // ETH spot $1470.7, sigma1m 0.041%, barrier $1500 ABOVE, 39.5h left) passed the tick gate
