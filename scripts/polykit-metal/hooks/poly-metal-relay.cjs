@@ -73,7 +73,7 @@ function resolvePaths(overrides = {}) {
 }
 
 const MAX_RELAYS_PER_SESSION = Number(process.env.POLYKIT_MAX_RELAYS_PER_SESSION) || 3;
-const MAX_TRANSCRIPT_BYTES = Number(process.env.POLYKIT_MAX_TRANSCRIPT_BYTES) || 360_000;
+const MAX_TRANSCRIPT_BYTES = Number(process.env.POLYKIT_MAX_TRANSCRIPT_BYTES) || 220_000;
 const MAX_GATE_RETRIES = 2;
 
 function ensureSecureStateDir(dirPath) {

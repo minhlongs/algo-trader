@@ -572,7 +572,7 @@ Execute one closed-loop PolyKit v4 Sun Tzu cycle on this single hot Metal KV slo
 2. On \`ALERT!\` or uncapped mispricing >= \`Chiến Thế\` \`minEdge\`: run \`poly-ledger scout-packet --deep --out ${cyclePacketPath} && head -n 120 ${cyclePacketPath}\` and execute Step 4 above.
 3. After 2 quiet waves: run \`poly-ledger handoff --write --mode-ran watch --entered 0 --skip-markets "<ids>" --watch-pos "<pos>" --summary "2 quiet WS waves" --first-step "Run deep-tournament Binh Pháp scan" && poly-ledger scorecard\`.
 
-End with a 4-line Vietnamese summary (\`Chiến Thế & Trận Địa\`, \`Quân Lệnh Thi Hành\`, \`Scorecard & Phục Kích\`, \`WatchPos & NextMode\`).
+End with a strict 4-line Vietnamese summary (<= 110 words total, zero markdown tables or prose preambles: \`Chiến Thế & Trận Địa\`, \`Quân Lệnh Thi Hành\`, \`Scorecard & Phục Kích\`, \`WatchPos & NextMode\`).
 `;
 }
 
@@ -693,8 +693,9 @@ export function materializeRuntimeFiles(cfg, apiToken) {
 
   const planForCtx = computeMetalServerPlan(detectAppleHardware(), { modelPath: cfg.modelPath });
   const maxContextTokens = Number(planForCtx.perSlotCtxSize || 65536);
-  const autoCompactPct = String(Math.min(85, Math.max(25, Number(process.env.POLYKIT_AUTOCOMPACT_PCT || 85))));
-  const maxTranscriptBytes = maxContextTokens <= 32768 ? 160_000 : 360_000;
+  // Keep Metal n_ctx <= ~29k (45% of 65536) and rotate transcripts before 220KB so p90 prefill/decode stays < 8s
+  const autoCompactPct = String(Math.min(85, Math.max(25, Number(process.env.POLYKIT_AUTOCOMPACT_PCT || 45))));
+  const maxTranscriptBytes = maxContextTokens <= 32768 ? 140_000 : 220_000;
   const statusLineScript = path.join(cfg.repoRoot, 'scripts', 'polykit-metal', 'hud', 'poly-statusline.sh');
   const settings = {
     $schema: 'https://json.schemastore.org/claude-code-settings.json',
@@ -1840,7 +1841,7 @@ async function cmdUi(cfg, openTerminal = false, headless = false, dock = false) 
     if (flags.hasExcludeDynamic) claudeArgs.push('--exclude-dynamic-system-prompt-sections');
     const uiPlan = computeMetalServerPlan(detectAppleHardware(), { modelPath: cfg.modelPath });
     const uiMaxCtx = Number(uiPlan.perSlotCtxSize || 65536);
-    const uiAutoCompactPct = String(Math.min(85, Math.max(25, Number(process.env.POLYKIT_AUTOCOMPACT_PCT || 85))));
+    const uiAutoCompactPct = String(Math.min(85, Math.max(25, Number(process.env.POLYKIT_AUTOCOMPACT_PCT || 45))));
     if (flags.hasAutocompact) claudeArgs.push('--autocompact', 'auto');
     if (flags.hasSystemPromptSnapshot) claudeArgs.push('--system-prompt-snapshot', 'on');
     if (flags.hasSystemPrompt) {
@@ -1866,7 +1867,7 @@ async function cmdUi(cfg, openTerminal = false, headless = false, dock = false) 
       POLYKIT_CYCLE_PACKET: cfg.cyclePacketPath,
       POLYKIT_SESSION_STARTED_AT_MS: String(startTs),
       POLYKIT_MAX_TRANSCRIPT_BYTES: String(
-        process.env.POLYKIT_MAX_TRANSCRIPT_BYTES || (uiMaxCtx <= 32768 ? 160_000 : 360_000),
+        process.env.POLYKIT_MAX_TRANSCRIPT_BYTES || (uiMaxCtx <= 32768 ? 140_000 : 220_000),
       ),
       PAPER_TRADES_DB: path.join(cfg.repoRoot, 'data', 'paper-trades.db'),
       POLY_HANDOFF_PATH: path.join(cfg.repoRoot, 'data', 'poly-next-input.json'),
