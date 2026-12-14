@@ -1166,22 +1166,12 @@ async function cmdUi(cfg, openTerminal = false) {
     const baseBin = caffeinate || claudeBin;
     const baseArgs = caffeinate ? ['-i', claudeBin, ...claudeArgs] : claudeArgs;
 
-    // Wrap qwen-code child sessions in macOS utility QoS + nice +12 (zero-sudo, inherited by tsc/vitest)
-    // so qwen-poly Metal (:8090, NI=0 foreground) always wins Apple Silicon P-cores & I/O scheduling.
-    const taskpolicy = process.platform === 'darwin' ? whichSync('taskpolicy', ['/usr/sbin']) : null;
+    // Use nice +5 ONLY (NO macOS taskpolicy -b/-c utility E-core clamp!) so 5 parallel qwen-code
+    // tabs can use idle M1 Max P-cores without starving on 2 E-cores alongside Spotlight mdworker,
+    // while qwen-poly Metal (:8090, NI=0, PRI=37) still wins foreground scheduling priority.
     const niceBin = whichSync('nice', ['/usr/bin']);
-    let runBin = baseBin;
-    let runArgs = baseArgs;
-    if (taskpolicy && niceBin) {
-      runBin = taskpolicy;
-      runArgs = ['-c', 'utility', niceBin, '-n', '12', baseBin, ...baseArgs];
-    } else if (taskpolicy) {
-      runBin = taskpolicy;
-      runArgs = ['-c', 'utility', baseBin, ...baseArgs];
-    } else if (niceBin) {
-      runBin = niceBin;
-      runArgs = ['-n', '12', baseBin, ...baseArgs];
-    }
+    const runBin = niceBin || baseBin;
+    const runArgs = niceBin ? ['-n', '5', baseBin, ...baseArgs] : baseArgs;
 
     const res = spawnSync(runBin, runArgs, {
       cwd: cfg.worktreePath,
