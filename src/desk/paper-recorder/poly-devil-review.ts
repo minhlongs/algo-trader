@@ -5,7 +5,7 @@ import {
   evaluateDeterministicDevilGate,
   resolveDevilModelEndpoint,
 } from './poly-devil-deterministic-gate';
-import { evaluateLongshotCalibrationGuard, formatLongshotCalibrationLine } from './poly-longshot-guard';
+import { computeReferenceMid, evaluateLongshotCalibrationGuard, formatLongshotCalibrationLine } from './poly-longshot-guard';
 import { SqlitePaperStore } from './sqlite-paper-store';
 
 export type DevilArm = 'subagent' | 'inline';
@@ -101,6 +101,7 @@ export function buildDevilEvidence(
   ) ?? null;
   const cleanPrior = clampProb(priorProbYes);
   const winProb = side === 'YES' ? cleanPrior : 1 - cleanPrior;
+  const referenceMid = computeReferenceMid(sideBook.bestBid, sideBook.bestAsk);
   const calibLine =
     entryPx !== null && entryPx !== undefined && entryPx > 0 && entryPx < 1
       ? formatLongshotCalibrationLine(
@@ -109,6 +110,7 @@ export function buildDevilEvidence(
             entryPrice: entryPx,
             rawNetEdge: winProb - entryPx,
             executionStyle: 'TAKER',
+            referenceMid,
           }),
         )
       : 'Calibration: entry-price-unavailable';

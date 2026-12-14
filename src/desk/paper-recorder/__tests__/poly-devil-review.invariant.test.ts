@@ -440,7 +440,7 @@ describe('I21–I23 — runDevilReview deterministic-first orchestration', () =>
     let fetchCalls = 0;
     // A clean mid-range book with no veto and no opposing OBI/tape -> gate returns null.
     const cleanReport = makeReport({
-      yes: makeVwapSide({ effectiveCostWithFee: 0.5, vwapPrice: 0.5, bestAsk: 0.5, obi4c: 0.1 }),
+      yes: makeVwapSide({ bestBid: 0.48, effectiveCostWithFee: 0.5, vwapPrice: 0.5, bestAsk: 0.5, obi4c: 0.1 }),
       tape: makeTape({ dominantSide: 'YES', tapeImbalance: 0.2 }),
     });
     const res = await runDevilReview({
@@ -468,7 +468,7 @@ describe('I21–I23 — runDevilReview deterministic-first orchestration', () =>
     const dbPath = path.join(tmpDir, 'sub-err.db');
     let fetchCalls = 0;
     const cleanReport = makeReport({
-      yes: makeVwapSide({ effectiveCostWithFee: 0.5, vwapPrice: 0.5, bestAsk: 0.5, obi4c: 0.1 }),
+      yes: makeVwapSide({ bestBid: 0.48, effectiveCostWithFee: 0.5, vwapPrice: 0.5, bestAsk: 0.5, obi4c: 0.1 }),
       tape: makeTape({ dominantSide: 'YES', tapeImbalance: 0.2 }),
     });
     const res = await runDevilReview({

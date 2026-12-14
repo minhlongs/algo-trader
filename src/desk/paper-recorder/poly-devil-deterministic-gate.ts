@@ -1,5 +1,5 @@
 import type { MarketInspectionReport } from './poly-desk-inspector';
-import { evaluateLongshotCalibrationGuard } from './poly-longshot-guard';
+import { computeReferenceMid, evaluateLongshotCalibrationGuard } from './poly-longshot-guard';
 
 export interface DeterministicDevilDecision {
   readonly verdict: 'KILL' | 'CAUTION';
@@ -53,11 +53,13 @@ export function evaluateDeterministicDevilGate(
   let makerOnlyDecision: DeterministicDevilDecision | null = null;
   if (entryPx !== null && entryPx !== undefined && entryPx > 0 && entryPx < 1) {
     const winProb = side === 'YES' ? cleanPrior : 1 - cleanPrior;
+    const referenceMid = computeReferenceMid(sideBook.bestBid, sideBook.bestAsk);
     const guard = evaluateLongshotCalibrationGuard({
       side,
       entryPrice: entryPx,
       rawNetEdge: winProb - entryPx,
       executionStyle: 'TAKER',
+      referenceMid,
     });
     if (!guard.allowTaker || guard.action === 'BLOCK_TAKER_LONGSHOT' || guard.action === 'SKIP_NEGATIVE_EDGE') {
       const haircut = guard.haircutBps / 10_000;
