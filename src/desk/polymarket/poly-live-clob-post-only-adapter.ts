@@ -362,6 +362,10 @@ export class LiveClobPostOnlyAdapter {
       return { accepted: false, reason: `TRANSPORT_SERIALIZE_ERROR: ${err instanceof Error ? err.message : String(err)}` };
     }
 
+    if (this.halted) {
+      return { accepted: false, reason: `ADAPTER_HALTED: ${this.haltReason ?? 'unknown'}` };
+    }
+
     try {
       const resp = await this.submitTransport(payload);
       if (!resp.ok) {
