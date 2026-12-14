@@ -40,6 +40,18 @@ export interface LongshotGuardInput {
    * because their quoted mid already embeds the favorite-longshot bias.
    */
   readonly referenceMid?: number;
+  /**
+   * PM-LIVE-CALIBRATION (wave 222): the caller's minimum raw-edge bar (probability units,
+   * e.g. 0.065 = 650bps) — the entry gate passes its computed `requiredEdge`. When provided,
+   * the guard additionally requires the confidence-SHRUNK edge (`calibratedNetEdge`) to clear
+   * the SAME floor for TAKER entries without a primary-source oracle: a claim whose Jon-Becker
+   * overconfidence discount pulls it below the arm's own conviction bar is routed
+   * PASSIVE_MAKER_ONLY instead of being taken at face value. No new threshold is introduced —
+   * the floor is the caller's existing bar and the shrink is the invariant-locked ramp.
+   * Non-finite or <= 0 values are treated as absent (this gate alone stays fail-open for a
+   * corrupt floor; the caller's raw-edge check remains the fail-closed primary).
+   */
+  readonly minEdgeFloor?: number;
 }
 
 export interface LongshotGuardResult {
@@ -48,10 +60,12 @@ export interface LongshotGuardResult {
   readonly haircutBps: number;
   readonly adjustedNetEdge: number;
   /**
-   * PM-LIVE-CALIBRATION: advisory confidence-shrunk view of the claimed edge
+   * PM-LIVE-CALIBRATION: confidence-shrunk view of the claimed edge
    * (`rawNetEdge * shrinkFactor` for positive edges; rawNetEdge unchanged otherwise).
-   * NEVER feeds routing decisions — `adjustedNetEdge` stays the invariant-locked
-   * (I3) arithmetic result consumed by the devil gate's MAKER_ONLY eligibility.
+   * `adjustedNetEdge` stays the invariant-locked (I3) arithmetic result consumed by the
+   * devil gate's MAKER_ONLY eligibility. Since wave 222 the shrunk edge ALSO feeds exactly
+   * one routing decision — the `minEdgeFloor` calibration gate (TAKER, no oracle) — so the
+   * ramp is no longer advisory-only; it never alters `adjustedNetEdge` or the haircut math.
    */
   readonly calibratedNetEdge: number;
   readonly allowTaker: boolean;
@@ -262,8 +276,9 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
   // `calibratedNetEdge` (0.0451 vs raw 0.06) is the only discount it receives. The ledger's
   // worst-CLV bucket (claimed pWin 0.70-0.80) likewise passes: extending the block below the
   // 0.90 decile boundary would be tuning on the 52-trade ledger, which the anti-overfit
-  // discipline forbids. The decile tail is the structural anchor; the ramp is the advisory
-  // middle ground until a calibrated-probability input (not a threshold) lands.
+  // discipline forbids. The decile tail is the structural anchor; the ramp is the middle
+  // ground — since wave 222 it is load-bearing via the `minEdgeFloor` gate below (the
+  // shrunk edge must still clear the caller's conviction floor), NOT a new threshold.
   //
   // Routing order (locked by invariants I4/I5): the edge gate (SKIP_NEGATIVE_EDGE) and the
   // sub-0.25 TAKER routing above fire FIRST, so this block only ever sees entries >= 0.25
@@ -286,6 +301,51 @@ export function evaluateLongshotCalibrationGuard(input: LongshotGuardInput): Lon
       calibratedNetEdge,
       allowTaker: false,
       reason: `Taker ${input.side}@${input.entryPrice.toFixed(3)} blocked: model claims extreme confidence (extremity=${Math.round(extremity * 100)}%, implied pWin tail) with no primary-source oracle; route to passive Maker or require oracle`,
+    };
+  }
+
+  // PM-LIVE-CALIBRATION (wave 222 — calibration-shrunk edge floor gate): the model's claimed
+  // edge must survive the Jon-Becker confidence shrink and STILL clear the arm's own
+  // conviction floor. The live entry gate already requires `netEdge >= requiredEdge` on the
+  // RAW edge; this layer receives that same bar as `minEdgeFloor` and re-checks the SHRUNK
+  // edge, so a high-extremity claim whose overconfidence discount pulls it below the bar is
+  // routed PASSIVE_MAKER_ONLY instead of being taken at face value.
+  //
+  // Ledger evidence (N=58 modern closed, wave 222 READ-ONLY replay): 27 of the 39
+  // guard-allowed trades closed with negative CLV (-62.43 USD) at slippage 0 on two-sided
+  // books — the failure mode is model overconfidence (inflated pWin claims at extremity
+  // 0.5-0.9 with raw edges that clear the arm floors), NOT entry-time mispricing the
+  // entry-vs-mid cap could see. Applying the EXISTING shrink ramp to the EXISTING arm floor
+  // blocks exactly the 5 replayed trades whose calEdge fell below their floor (net -8.83 USD:
+  // 4 losers -10.52, 1 winner +1.69 sacrificed). No new threshold: the floor is the caller's
+  // `requiredEdge`, the shrink is the invariant-locked ramp above.
+  //
+  // TAKER-only + oracle-exempt, mirroring the extremity block: passive limit fills do not
+  // cross the spread at the claimed price, and a hard external oracle is exactly the evidence
+  // that justifies extreme confidence. Corrupt floors (non-finite / <= 0) are treated as
+  // absent — the caller's raw-edge check remains the fail-closed primary, so a corrupted
+  // floor can never buy passage past a bar the raw check already enforces.
+  //
+  // Routing order: fires AFTER the edge gate (I4), the sub-0.25 TAKER routing (I5) and the
+  // extremity block, and BEFORE the entry-vs-mid cap (I6) — calibration quality is more
+  // fundamental than execution cost, and the cap stays the last check before ALLOW.
+  const minEdgeFloor = input.minEdgeFloor;
+  if (
+    minEdgeFloor !== undefined &&
+    Number.isFinite(minEdgeFloor) &&
+    minEdgeFloor > 0 &&
+    executionStyle === 'TAKER' &&
+    !hasOracle &&
+    calibratedNetEdge < minEdgeFloor
+  ) {
+    return {
+      band,
+      action: 'PASSIVE_MAKER_ONLY',
+      haircutBps,
+      adjustedNetEdge,
+      calibratedNetEdge,
+      allowTaker: false,
+      reason: `Taker ${input.side}@${input.entryPrice.toFixed(3)} routed passive: confidence-shrunk edge ${bpsOf(calibratedNetEdge)}bps < arm floor ${bpsOf(minEdgeFloor)}bps (extremity=${Math.round(extremity * 100)}%, Jon-Becker shrink x${shrinkFactor.toFixed(3)}) — raw edge alone overstates conviction; require passive Maker flow or a higher raw edge`,
     };
   }
 
