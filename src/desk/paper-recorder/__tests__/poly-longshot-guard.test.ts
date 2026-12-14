@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  checkMakerCalibrationFloor,
   computeReferenceMid,
   evaluateLongshotCalibrationGuard,
   formatLongshotCalibrationLine,
@@ -186,6 +187,30 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
         expect(res.action).toBe('ALLOW');
         expect(res.allowTaker).toBe(true);
       }
+    });
+
+    it('checkMakerCalibrationFloor rejects un-oracle-backed MAKER tail/longshot claims below requiredEdge', () => {
+      const tailGuard = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.87,
+        rawNetEdge: 0.05,
+        executionStyle: 'MAKER',
+      });
+      const tailCheck = checkMakerCalibrationFloor(tailGuard, 0.04, false);
+      expect(tailCheck.allowed).toBe(false);
+      expect(tailCheck.reason).toContain('arm floor');
+
+      const longshotGuard = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.2,
+        rawNetEdge: 0.05,
+        executionStyle: 'MAKER',
+      });
+      const longshotCheck = checkMakerCalibrationFloor(longshotGuard, 0.03, false);
+      expect(longshotCheck.allowed).toBe(false);
+
+      const oracleCheck = checkMakerCalibrationFloor(tailGuard, 0.04, true);
+      expect(oracleCheck.allowed).toBe(true);
     });
   });
 

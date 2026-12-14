@@ -28,7 +28,7 @@ import {
 } from './poly-desk-inspector';
 import { runDevilReview, type RunDevilReviewOpts, type RunDevilReviewResult } from './poly-devil-review';
 import { evaluateClusterExposure, type ExposureNode } from './poly-exposure-graph';
-import { computeReferenceMid, evaluateLongshotCalibrationGuard } from './poly-longshot-guard';
+import { checkMakerCalibrationFloor, computeReferenceMid, evaluateLongshotCalibrationGuard } from './poly-longshot-guard';
 import { shrinkProbabilityToMid } from './poly-quant-daemon-calibration';
 import { round4 } from './poly-realtime-streamer-quant';
 import {
@@ -218,6 +218,10 @@ export async function attemptMakerOnlyDaemonEntry(
   });
   if (guard.action === 'SKIP_NEGATIVE_EDGE') {
     return { entered: false, reason: guard.reason };
+  }
+  const makerFloor = checkMakerCalibrationFloor(guard, requiredEdge, candidate.hasPrimarySourceOracle === true);
+  if (!makerFloor.allowed) {
+    return { entered: false, reason: makerFloor.reason ?? 'maker calibration floor veto' };
   }
 
   const yesProxy = side === 'YES' ? limitPrice : 1 - limitPrice;

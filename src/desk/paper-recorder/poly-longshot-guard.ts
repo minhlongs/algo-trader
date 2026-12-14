@@ -439,3 +439,27 @@ export function formatLongshotCalibrationLine(res: LongshotGuardResult): string 
   // adjusted edge. bpsOf clamps, so huge/corrupt edges still render finite strings (I7).
   return `Calibration: ${res.band} | action=${res.action} | haircut=${res.haircutBps}bps | adjEdge=${bpsOf(res.adjustedNetEdge)}bps | calEdge=${bpsOf(res.calibratedNetEdge)}bps (${res.reason})`;
 }
+
+/**
+ * Enforces the arm's `requiredEdge` floor against both the favorite-longshot-adjusted edge and
+ * the Jon-Becker confidence-shrunk edge for MAKER-only routers when no primary-source oracle backs
+ * the claim. Keeps `evaluateLongshotCalibrationGuard` wave-222 TAKER-only contracts untouched.
+ */
+export function checkMakerCalibrationFloor(
+  guard: LongshotGuardResult,
+  requiredEdge: number,
+  hasPrimarySourceOracle = false,
+): { allowed: boolean; effectiveEdge: number; reason?: string } {
+  const effectiveEdge = Math.min(guard.adjustedNetEdge, guard.calibratedNetEdge);
+  if (hasPrimarySourceOracle || !Number.isFinite(requiredEdge) || requiredEdge <= 0) {
+    return { allowed: true, effectiveEdge };
+  }
+  if (!Number.isFinite(effectiveEdge) || effectiveEdge < requiredEdge - 1e-6) {
+    return {
+      allowed: false,
+      effectiveEdge,
+      reason: `maker calibrated/haircut edge ${bpsOf(effectiveEdge)}bps < arm floor ${bpsOf(requiredEdge)}bps (${guard.band}) without primary-source oracle`,
+    };
+  }
+  return { allowed: true, effectiveEdge };
+}
