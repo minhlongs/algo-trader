@@ -172,7 +172,6 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       'multi-asset-scorecard',
       'strategies',
       'fair-values',
-      'ambushes',
       'posture',
     ]);
     const isReadOnlyOrStop =
