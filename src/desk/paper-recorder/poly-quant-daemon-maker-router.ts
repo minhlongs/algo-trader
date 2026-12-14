@@ -232,7 +232,8 @@ export async function attemptMakerOnlyDaemonEntry(
   const strat = store.getStrategy(armName);
   const banditMult = strat && strat.kelly_multiplier > 0 ? strat.kelly_multiplier : 1.0;
   const bankrollUsd = resolveEffectiveBankrollUsd(opts.bankrollUsd ?? 1000, scorecard.totalRealizedPnl);
-  const kellyRaw = Math.round(bankrollUsd * 0.25 * banditMult * (netEdge / (1 - limitPrice)) * 100) / 100;
+  const sizingEdge = candidate.hasPrimarySourceOracle === true ? netEdge : makerFloor.effectiveEdge;
+  const kellyRaw = Math.round(bankrollUsd * 0.25 * banditMult * (sizingEdge / (1 - limitPrice)) * 100) / 100;
   let sizeUsd = Math.max(10, Math.min(posture.maxStakeUsd, kellyRaw));
   const hoursToExpiry = candidate.endDateIso
     ? Math.max(0.5, (Date.parse(candidate.endDateIso) - now) / 3_600_000)
