@@ -176,13 +176,15 @@ export async function backfillClosedTradeResolutions(
   const maxMarkets = Math.max(1, Math.min(200, Math.floor(rawMaxMarkets)));
   const maxRows = Math.max(1, Math.min(5000, Math.floor(rawMaxRows)));
 
+  // Prioritize ACTIVE closed trades ahead of SHADOW so active Brier calibration
+  // is never starved by shadow rows under `maxMarkets`.
   const rows = store
     .getDb()
     .prepare(
       `SELECT id, market_id
        FROM paper_trades_v3
        WHERE status = 'closed' AND (resolved_outcome IS NULL OR resolved_outcome = '')
-       ORDER BY created_at DESC
+       ORDER BY CASE WHEN COALESCE(mode, 'active') = 'active' THEN 0 ELSE 1 END, created_at DESC
        LIMIT ?`,
     )
     .all(maxRows) as unknown as Array<{ id: string; market_id: string }>;

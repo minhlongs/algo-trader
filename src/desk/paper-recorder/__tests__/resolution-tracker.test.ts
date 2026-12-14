@@ -272,6 +272,31 @@ describe('backfillClosedTradeResolutions', () => {
     expect(store.get('rot-1')!.resolved_outcome).toBe('YES');
     expect(store.get('rot-1')!.pnl).toBeCloseTo(10, 6);
   });
+
+  it('prioritizes active closed trades ahead of newer shadow closed trades under maxMarkets cap', async () => {
+    // Older active closed trade
+    store.record(makeTrade({ id: 'act-old', marketId: '0xmarket-alpha', mode: 'active', createdAt: 1700100000000 }));
+    store.closeEarly('act-old', { exitPrice: 0.4, pnl: -5, reason: 'stop-loss', closedAt: 1700105000000 });
+
+    // Newer shadow closed trade
+    store.record(makeTrade({ id: 'shd-new', marketId: '0xmarket-beta', mode: 'shadow', createdAt: 1700190000000 }));
+    store.closeEarly('shd-new', { exitPrice: 0.4, pnl: -5, reason: 'stop-loss', closedAt: 1700195000000 });
+
+    const queried: string[] = [];
+    const bf = await backfillClosedTradeResolutions(store, {
+      fetcher: async (id) => {
+        queried.push(id);
+        return bfFixtureFetcher(id);
+      },
+      maxMarkets: 1,
+    });
+
+    expect(bf.marketsQueried).toBe(1);
+    expect(bf.backfilled).toBe(1);
+    expect(queried).toEqual(['0xmarket-alpha']);
+    expect(store.get('act-old')!.resolved_outcome).toBe('YES');
+    expect(store.get('shd-new')!.resolved_outcome).toBeNull();
+  });
 });
 
 describe('clobResolutionFetcher (live CLOB API shape)', () => {
