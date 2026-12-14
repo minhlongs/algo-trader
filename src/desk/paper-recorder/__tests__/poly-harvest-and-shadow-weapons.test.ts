@@ -83,7 +83,13 @@ describe('poly-harvest-and-shadow-weapons', () => {
       const guard = spawnSync(process.execPath, [RISK_GUARD_PATH], {
         input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: cmd } }),
         encoding: 'utf8',
-        env: { ...process.env, POLY_DB_PATH: path.join(tmpDir, 'empty.db') },
+        // Point PAPER_TRADES_DB (the var poly-risk-guard.cjs resolveDefaultDbPath()
+        // actually reads) at a NEVER-CREATED file: the guard's fs.existsSync(dbPath)
+        // gate then intentionally skips ALL DB-dependent checks (P3_MAX_SHADOW_OPEN,
+        // duplicate-shadow, strategy-prune), so this verifies only the command-shape
+        // guards (price format, size, theme sanitization, thesis escaping) without
+        // touching the live ledger. DB state is nondeterministic by design.
+        env: { ...process.env, PAPER_TRADES_DB: path.join(tmpDir, 'nonexistent.db') },
       });
       expect(guard.status, `poly-risk-guard rejected emitted BEST_SHADOW_CMD: ${guard.stderr}`).toBe(0);
     } finally {
