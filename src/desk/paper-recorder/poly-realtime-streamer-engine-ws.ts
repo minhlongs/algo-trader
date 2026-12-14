@@ -133,8 +133,17 @@ export class StreamerWs extends StreamerTick {
       const symRaw = msg.data?.s;
       const b = Number(msg.data?.b);
       const a = Number(msg.data?.a);
-      if (!symRaw || !(b > 0) || !(a > 0)) return;
+      // D1 fix (EVERGREEN-INVARIANT-...-ENGINE-WS): fail-closed finiteness guard.
+      // `!(b > 0)` alone lets ±Infinity through (Number("Infinity") > 0 === true),
+      // and a non-finite spot leaks into computeCryptoBarrierProbYes, which
+      // returns the clamped 0.95 (fabricated certainty) for non-touch barriers —
+      // a fake edge that could green-light a bogus entry. Consistent with
+      // toFinitePrice / flushMtmSnapshot D2 / sanitizeTargetUsd codebase-wide.
+      if (!symRaw || !Number.isFinite(b) || !(b > 0) || !Number.isFinite(a) || !(a > 0)) return;
       const mid = round2((b + a) / 2);
+      // D1 companion: finite-but-overflowing b+a can still overflow the
+      // midpoint to Infinity (e.g. b = a = Number.MAX_VALUE) — reject it too.
+      if (!Number.isFinite(mid)) return;
       const key = symRaw === 'BTCUSDT' ? 'BTC' : symRaw === 'ETHUSDT' ? 'ETH' : symRaw === 'SOLUSDT' ? 'SOL' : null;
       if (!key) return;
 

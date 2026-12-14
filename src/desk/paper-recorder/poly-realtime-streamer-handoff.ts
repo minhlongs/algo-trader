@@ -90,7 +90,11 @@ export function readPolySessionHandoff(
     const rawSkips = parsed.skipMarkets ?? {};
     const activeSkips: Record<string, PolySkipEntry> = {};
     for (const [cid, entry] of Object.entries(rawSkips)) {
-      if (!entry || typeof entry.expiresAt !== 'number') continue;
+      // EVERGREEN-INVARIANT (wave 201): fail-CLOSED on non-finite expiresAt,
+      // matching readRawSkipMarkets below. JSON `1e999` parses to Infinity, so a
+      // corrupt handoff entry would otherwise fail OPEN (Infinity > nowMs keeps a
+      // risk-reason skip active forever until the next writer pass drops it).
+      if (!entry || typeof entry.expiresAt !== 'number' || !Number.isFinite(entry.expiresAt)) continue;
       // PM-LIVE-LINTER (wave 93): anchor the starvation cap to the entry's OWN
       // first-write clock when present; legacy entries (no `writtenAtMs`) fail
       // open to the file anchor (pre-wave-93 behavior). The file anchor alone

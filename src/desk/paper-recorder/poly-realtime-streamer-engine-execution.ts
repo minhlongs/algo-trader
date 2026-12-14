@@ -88,9 +88,17 @@ export class StreamerExecution extends StreamerUniverse {
       // adverse (bid <= mid), which errs toward flagging on the `clv <= -350`
       // finding gate rather than hiding a loss. Same fallback as
       // strategy-tournament-exit.ts.
+      // D1 fix (EVERGREEN-INVARIANT): the `p < 1` upper bound mirrors the
+      // sibling filters in computeBestBid (bids) and computeOrderbookVwap
+      // (asks) — real CLOB ticks live in (0, 1). Without it a corrupt ask
+      // (e.g. 1.5 from a malformed book) inflates `mid` above bestBid and,
+      // when still < 1, stamps a FAVORABLE realized CLV that hides the loss —
+      // the exact opposite of the documented PM-LIVE-V5TIE adverse-bias
+      // intent. Corrupt asks are now dropped fail-closed: if none remain,
+      // mid falls back to bestBid and the adverse bias is preserved.
       const validAsks = (book?.asks ?? [])
         .map((a) => Number(a.price))
-        .filter((p) => Number.isFinite(p) && p > 0);
+        .filter((p) => Number.isFinite(p) && p > 0 && p < 1);
       const bestAsk = validAsks.length > 0 ? Math.min(...validAsks) : null;
       const mid = bestAsk !== null && bestAsk > 0 ? (bestBid + bestAsk) / 2 : bestBid;
       if (

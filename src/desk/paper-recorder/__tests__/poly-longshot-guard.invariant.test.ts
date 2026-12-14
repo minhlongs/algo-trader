@@ -464,6 +464,9 @@ describe('poly-longshot-guard.ts invariants (EVERGREEN-INVARIANT-POLY-LONGSHOT-G
       { side: 'YES', entryPrice: 0.5, referenceMid: 0.5, rawNetEdge: 0.08, executionStyle: 'TAKER' },
       { side: 'NO', entryPrice: 0.9, referenceMid: 0.85, rawNetEdge: 0.05, executionStyle: 'MAKER', hasPrimarySourceOracle: true },
       { side: 'YES', entryPrice: 0.25, rawNetEdge: Number.MAX_VALUE, executionStyle: 'MAKER' },
+      // Review MEDIUM-3b: TAKER + corrupt huge edge exercises the confidence-block return
+      // path (extremity clamps to 1.0) inside the shape-purity/determinism/formatter loops.
+      { side: 'YES', entryPrice: 0.5, rawNetEdge: Number.MAX_VALUE, executionStyle: 'TAKER' },
     ];
 
     it('same input → deep-equal result across repeated calls (no clock/RNG/state)', () => {
@@ -482,6 +485,9 @@ describe('poly-longshot-guard.ts invariants (EVERGREEN-INVARIANT-POLY-LONGSHOT-G
         expect(Number.isInteger(res.haircutBps)).toBe(true);
         expect(res.haircutBps).toBeGreaterThanOrEqual(0);
         expect(Number.isFinite(res.adjustedNetEdge)).toBe(true);
+        // Review MEDIUM-3b: the advisory field must be finite on every path too (the
+        // MAX_VALUE TAKER input routes through the confidence block, not the MAKER exempt).
+        expect(Number.isFinite(res.calibratedNetEdge)).toBe(true);
         expect(typeof res.allowTaker).toBe('boolean');
         expect(typeof res.reason).toBe('string');
         expect(res.reason.length).toBeGreaterThan(0);

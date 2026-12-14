@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   evaluateLongshotCalibrationGuard,
+  formatLongshotCalibrationLine,
   MAX_ENTRY_VS_MID_BPS,
   TAKER_ENTRY_VS_MID_DISCOUNT,
 } from '../poly-longshot-guard';
@@ -35,7 +36,10 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       expect(res.allowTaker).toBe(false);
     });
 
-    it('keeps NO favorites (>= 0.70) uncalibrated with 0bps haircut and allowTaker=true', () => {
+    it('keeps NO favorites (>= 0.70) uncalibrated with 0bps haircut; extreme-confidence claims (implied >= 0.90) route TAKER to PASSIVE_MAKER_ONLY', () => {
+      // PM-LIVE-CALIBRATION contract update: the PRICE band stays uncalibrated (0bps haircut),
+      // but a TAKER claiming implied pWin >= 0.90 (extremity >= 0.8) without an oracle is now
+      // routed maker-only — the ledger's pWin>=0.90 bucket won 2/11.
       const res = evaluateLongshotCalibrationGuard({
         side: 'NO',
         entryPrice: 0.85,
@@ -44,8 +48,21 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       });
       expect(res.band).toBe('FAVORITE_NO_CALIBRATED');
       expect(res.haircutBps).toBe(0);
-      expect(res.action).toBe('ALLOW');
-      expect(res.allowTaker).toBe(true);
+      expect(res.action).toBe('PASSIVE_MAKER_ONLY');
+      expect(res.allowTaker).toBe(false);
+      // I3 lock: the confidence block never touches the invariant-locked edge arithmetic.
+      expect(res.adjustedNetEdge).toBe(0.05);
+
+      // A neutral-claim favorite (implied 0.78 < 0.90) keeps the old ALLOW contract.
+      const neutralFav = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.75,
+        rawNetEdge: 0.03,
+        executionStyle: 'TAKER',
+      });
+      expect(neutralFav.band).toBe('FAVORITE_NO_CALIBRATED');
+      expect(neutralFav.action).toBe('ALLOW');
+      expect(neutralFav.allowTaker).toBe(true);
     });
   });
 
@@ -409,6 +426,207 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       expect(res.allowTaker).toBe(false);
       expect(res.reason).toContain('200bps');
       expect(res.reason).toContain('175bps');
+    });
+  });
+
+  describe('PM-LIVE-CALIBRATION: model-overconfidence layer (extreme-confidence TAKER block + advisory shrink)', () => {
+    // Root cause (N=52 modern closed, PnL -$93.93, meanCLV -120.6bps): the guard calibrated
+    // the PRICE band but never the EXTREMITY of the model's claimed win probability. Ledger:
+    // pWin>=0.90 won 2/11; 0.70-0.80 won 1/8 (meanCLV -387bps); claimed edge magnitude had
+    // no predictive power (5-10%: 6/19, 10-20%: 3/22, >=20%: 2/11 wins). Fix: implied pWin
+    // (= entryPrice + rawNetEdge, exact for all callers) drives (a) a decile-tail TAKER block
+    // at extremity >= 0.8 (implied >= 0.90 or <= 0.10) and (b) an advisory calibratedNetEdge
+    // shrink ramp over the neutral->tail region. Thresholds are structural (Jon-Becker tails),
+    // NOT ledger-tuned.
+
+    it('REGRESSION wksf6: NO@0.789 pWin=0.849 edge=6% stays ALLOW but the claimed edge shrinks (advisory)', () => {
+      // The exact toxic pattern: FAVORITE_NO haircut=0 -> ALLOW -> stopped at -790bps CLV.
+      // Implied 0.849 sits in the shrink ramp (extremity 0.698 < 0.8), so the live lever does
+      // not fire; calibratedNetEdge exposes the overconfidence discount to downstream consumers.
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.789,
+        rawNetEdge: 0.06,
+        executionStyle: 'TAKER',
+      });
+      expect(res.band).toBe('FAVORITE_NO_CALIBRATED');
+      expect(res.action).toBe('ALLOW');
+      expect(res.allowTaker).toBe(true);
+      // I3 lock: invariant-locked edge arithmetic is untouched by the confidence layer.
+      expect(res.adjustedNetEdge).toBe(0.06);
+      // extremity = |0.849-0.5|*2 = 0.698; shrink = 1 - 0.5*(0.298/0.6) = 0.751667
+      // calibrated = round4(0.06 * 0.751667) = 0.0451
+      expect(res.calibratedNetEdge).toBe(0.0451);
+      expect(res.calibratedNetEdge).toBeLessThan(0.06);
+    });
+
+    it('blocks extreme-confidence TAKER on the YES mirror (implied 0.92) with maker-only routing', () => {
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.87,
+        rawNetEdge: 0.05,
+        executionStyle: 'TAKER',
+      });
+      expect(res.band).toBe('FAVORITE_YES');
+      expect(res.haircutBps).toBe(0);
+      expect(res.action).toBe('PASSIVE_MAKER_ONLY');
+      expect(res.allowTaker).toBe(false);
+      expect(res.adjustedNetEdge).toBe(0.05); // I3: untouched
+      expect(res.reason).toContain('extreme confidence');
+      expect(res.reason).not.toContain('Infinity');
+      expect(res.reason).not.toContain('NaN');
+    });
+
+    it('exempts oracle-backed and MAKER extreme-confidence entries (block is TAKER-only, oracle-only)', () => {
+      const oracle = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.87,
+        rawNetEdge: 0.05,
+        executionStyle: 'TAKER',
+        hasPrimarySourceOracle: true,
+      });
+      expect(oracle.action).toBe('ALLOW');
+      expect(oracle.allowTaker).toBe(true);
+
+      const maker = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.87,
+        rawNetEdge: 0.05,
+        executionStyle: 'MAKER',
+      });
+      expect(maker.action).toBe('ALLOW');
+      expect(maker.allowTaker).toBe(true); // >= 0.25 MID/FAVORITE -> taker permitted for MAKER style
+    });
+
+    it('respects the decile-tail boundary: implied 0.895 stays ALLOW, implied 0.90 blocks', () => {
+      const below = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.845,
+        rawNetEdge: 0.05, // implied 0.895 -> extremity 0.79
+        executionStyle: 'TAKER',
+      });
+      expect(below.action).toBe('ALLOW');
+      expect(below.allowTaker).toBe(true);
+
+      const at = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.85,
+        rawNetEdge: 0.05, // implied 0.90 -> extremity 0.80 (>= threshold)
+        executionStyle: 'TAKER',
+      });
+      expect(at.action).toBe('PASSIVE_MAKER_ONLY');
+      expect(at.allowTaker).toBe(false);
+    });
+
+    it('locks routing order: edge gate (I4) SKIPs before the block, and the block precedes the entry-vs-mid cap (I6)', () => {
+      // Zero adjusted edge -> SKIP_NEGATIVE_EDGE wins even though implied 0.90 would block.
+      const zeroEdge = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.9,
+        rawNetEdge: 0,
+        executionStyle: 'TAKER',
+      });
+      expect(zeroEdge.action).toBe('SKIP_NEGATIVE_EDGE');
+
+      // Extreme-confidence TAKER 370bps above mid: the block's specific reason wins over the
+      // cap's generic SKIP (cap would compute 370 > 175bps TAKER tolerance).
+      const aboveMid = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.87,
+        referenceMid: 0.5,
+        rawNetEdge: 0.05,
+        executionStyle: 'TAKER',
+      });
+      expect(aboveMid.action).toBe('PASSIVE_MAKER_ONLY');
+      expect(aboveMid.reason).toContain('extreme confidence');
+    });
+
+    it('shrink ramp is monotone, endpoint-locked, and never shrinks non-positive edges', () => {
+      // Neutral claim (implied 0.50): shrink factor 1.0 -> calibrated == raw.
+      const neutral = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.48,
+        rawNetEdge: 0.02,
+        executionStyle: 'TAKER',
+      });
+      expect(neutral.calibratedNetEdge).toBe(0.02);
+
+      // implied 0.80 (extremity 0.6): shrink = 1 - 0.5*(0.2/0.6) = 0.833333 -> round4(0.1*0.8333)=0.0833
+      const mid = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.7,
+        rawNetEdge: 0.1,
+        executionStyle: 'MAKER',
+      });
+      expect(mid.calibratedNetEdge).toBe(0.0833);
+
+      // implied 0.95 (extremity 0.9): shrink = 1 - 0.5*(0.5/0.6) = 0.583333 -> round4(0.15*0.5833)=0.0875
+      const high = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.8,
+        rawNetEdge: 0.15,
+        executionStyle: 'MAKER',
+      });
+      expect(high.calibratedNetEdge).toBe(0.0875);
+
+      // implied 1.0 (extremity 1.0): shrink floor 0.5 -> round4(0.1*0.5)=0.05
+      const tail = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.9,
+        rawNetEdge: 0.1,
+        executionStyle: 'MAKER',
+      });
+      expect(tail.calibratedNetEdge).toBe(0.05);
+
+      // Monotone tightening: the calibrated/raw ratio strictly decreases along the ramp
+      // (1.0 at neutral -> 0.833 -> 0.583 -> 0.5 at the extremity-1.0 floor).
+      const ratio = (calibrated: number, raw: number) => calibrated / raw;
+      expect(ratio(neutral.calibratedNetEdge, 0.02)).toBeGreaterThan(ratio(mid.calibratedNetEdge, 0.1));
+      expect(ratio(mid.calibratedNetEdge, 0.1)).toBeGreaterThan(ratio(high.calibratedNetEdge, 0.15));
+      expect(ratio(high.calibratedNetEdge, 0.15)).toBeGreaterThan(ratio(tail.calibratedNetEdge, 0.1));
+
+      // Non-positive edges pass through unshrunk (SKIP result carries the raw edge).
+      const neg = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.4,
+        rawNetEdge: -0.05,
+        executionStyle: 'TAKER',
+      });
+      expect(neg.action).toBe('SKIP_NEGATIVE_EDGE');
+      expect(neg.calibratedNetEdge).toBe(-0.05);
+    });
+
+    it('fails closed on corrupt huge edges: finite calibratedNetEdge, no Infinity/NaN in reason or formatter', () => {
+      const res = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.5,
+        rawNetEdge: Number.MAX_VALUE,
+        executionStyle: 'MAKER',
+      });
+      expect(Number.isFinite(res.adjustedNetEdge)).toBe(true);
+      expect(Number.isFinite(res.calibratedNetEdge)).toBe(true);
+      expect(res.reason).not.toContain('Infinity');
+      const line = formatLongshotCalibrationLine(res);
+      expect(line).not.toContain('Infinity');
+      expect(line).not.toContain('NaN');
+      expect(line).toContain('calEdge=');
+
+      // Review MEDIUM-3a: the BLOCK path with a corrupt huge edge (extremity clamps to 1.0,
+      // so the confidence block fires) must also fail closed — finite edges, no Infinity/NaN
+      // in the block's reason or the formatter line.
+      const takerRes = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.5,
+        rawNetEdge: Number.MAX_VALUE,
+        executionStyle: 'TAKER',
+      });
+      expect(takerRes.action).toBe('PASSIVE_MAKER_ONLY');
+      expect(takerRes.allowTaker).toBe(false);
+      expect(Number.isFinite(takerRes.calibratedNetEdge)).toBe(true);
+      expect(takerRes.reason).toContain('extreme confidence');
+      expect(takerRes.reason).not.toContain('Infinity');
+      expect(takerRes.reason).not.toContain('NaN');
+      expect(formatLongshotCalibrationLine(takerRes)).not.toContain('Infinity');
     });
   });
 });

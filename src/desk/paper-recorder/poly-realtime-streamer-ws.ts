@@ -141,12 +141,33 @@ export async function fetchBinance1mSigma(symbol: 'BTCUSDT' | 'ETHUSDT' | 'SOLUS
   for (let i = 1; i < rows.length; i++) {
     const prev = Number(rows[i - 1][4]);
     const cur = Number(rows[i][4]);
-    if (prev > 0 && cur > 0) logReturns.push(Math.log(cur / prev));
+    // Finite-only gate: `prev > 0 && cur > 0` alone admits Infinity (e.g. a
+    // '1e999' close string), which would leak NaN sigma out of the function.
+    if (Number.isFinite(prev) && Number.isFinite(cur) && prev > 0 && cur > 0) {
+      logReturns.push(Math.log(cur / prev));
+    }
+  }
+  // Fail-closed (wave-206 NaN/degenerate-sigma guard, reviewer M-1/M-2):
+  //   - <2 valid adjacent pairs: with zero pairs the mean is NaN and
+  //     0/Math.max(1, -1) silently yields sigma=0; with exactly one pair the
+  //     sample variance is 0/max(1, 0) = 0 — also a degenerate sigma=0. Either
+  //     way the universe engine would store it over the prior sigma fallback
+  //     and degenerate barrier pricing (sigma=0 => pYes collapses to 0/1).
+  //     Throw so the caller's catch keeps the prior sigma, mirroring the
+  //     insufficient-klines guard. (A genuine constant-price feed with >=2
+  //     pairs legitimately yields sigma=0 — SG7 locks that.)
+  //   - Non-finite sigma (corrupted feed artifact): throw, never return NaN.
+  if (logReturns.length < 2) {
+    throw new Error(`No valid adjacent Binance kline close pairs for ${symbol}`);
   }
   const mean = logReturns.reduce((a, b) => a + b, 0) / logReturns.length;
   const variance =
     logReturns.reduce((acc, r) => acc + (r - mean) ** 2, 0) / Math.max(1, logReturns.length - 1);
-  return Math.sqrt(variance);
+  const sigma = Math.sqrt(variance);
+  if (!Number.isFinite(sigma)) {
+    throw new Error(`Non-finite Binance sigma for ${symbol}`);
+  }
+  return sigma;
 }
 
 export async function fetchClobMarketMeta(conditionId: string): Promise<ClobMarketMeta | null> {

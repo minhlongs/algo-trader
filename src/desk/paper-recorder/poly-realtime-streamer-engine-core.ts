@@ -131,9 +131,14 @@ export class StreamerCore {
   /** Track background tick-triggered async work so tests can await deterministically. */
   protected trackAsync<T>(p: Promise<T>): void {
     this.pendingAsyncOps.add(p);
-    void p.finally(() => {
+    // D3 fix: then(cleanup, cleanup) instead of finally() — `void p.finally(...)`
+    // leaks a REJECTED derived promise for every rejected tracked op (unhandled
+    // rejection -> process crash under Node's default). The derived promise here
+    // always fulfills and `p` gets handlers attached immediately.
+    const cleanup = (): void => {
       this.pendingAsyncOps.delete(p);
-    });
+    };
+    void p.then(cleanup, cleanup);
   }
 
   async flushPendingOps(): Promise<void> {
@@ -149,7 +154,14 @@ export class StreamerCore {
     this.timers = [];
     if (this.reconnectPolyTimer) clearTimeout(this.reconnectPolyTimer);
     if (this.reconnectBinanceTimer) clearTimeout(this.reconnectBinanceTimer);
-    this.flushMtmSnapshot();
+    // D2 follow-up (review MEDIUM): the flush must never abort shutdown — a
+    // SQLITE_BUSY / I/O error during the snapshot still has to leave the
+    // sockets closed and the stop idempotent.
+    try {
+      this.flushMtmSnapshot();
+    } catch (err) {
+      this.logWarn('[STREAM:STOP] MTM flush failed during shutdown', { err: (err as Error).message });
+    }
     try {
       this.polyWs?.close();
     } catch {
@@ -183,6 +195,11 @@ export class StreamerCore {
     if (existingIdx >= 0) {
       if (task.priority < this.brainQueue[existingIdx].priority) {
         this.brainQueue[existingIdx] = task;
+        // D1 fix: re-sort after the in-place replace — the brain loop consumes
+        // head-first via shift(), so a more-urgent task that replaced a
+        // lower-priority entry deeper in the queue must bubble back to the head
+        // instead of sitting behind less urgent work (priority inversion).
+        this.brainQueue.sort((a, b) => a.priority - b.priority || a.queuedAt - b.queuedAt);
       }
       return;
     }
@@ -194,12 +211,23 @@ export class StreamerCore {
   protected flushMtmSnapshot(): void {
     const now = Date.now();
     for (const t of this.openTrades.values()) {
-      if (t.mtm_price !== null && t.mtm_pnl !== null && t.clv_bps !== null) {
+      // D2 fix: fail-closed finiteness guard — SQLite REAL binds accept
+      // Infinity and persist garbage silently, so a non-finite MTM row is
+      // skipped entirely (all-or-nothing: never a partial write). This also
+      // keeps stop() throw-free: the flush runs before the sockets close.
+      if (
+        t.mtm_price !== null &&
+        t.mtm_pnl !== null &&
+        t.clv_bps !== null &&
+        Number.isFinite(t.mtm_price) &&
+        Number.isFinite(t.mtm_pnl) &&
+        Number.isFinite(t.clv_bps)
+      ) {
         this.store.updateTradeMtm(t.id, {
           mtmPrice: t.mtm_price,
           mtmPnl: t.mtm_pnl,
           clvBps: t.clv_bps,
-          updatedAt: t.mtm_updated_at ?? now,
+          updatedAt: t.mtm_updated_at !== null && Number.isFinite(t.mtm_updated_at) ? t.mtm_updated_at : now,
         });
       }
     }

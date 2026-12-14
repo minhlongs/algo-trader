@@ -11,20 +11,70 @@ import { resolveOpenPaperTrades } from './resolution-tracker';
 import { evaluateStrategyTournament, evolveStrategyArm, type StrategyLeaderboardEntry } from './strategy-tournament';
 import { StreamerBrain } from './poly-realtime-streamer-engine-brain';
 
+/**
+ * M2 (review of wave 189): preserve the stack and survive non-Error throws
+ * (a rejected promise carrying a string is plausible from an injected
+ * marketFetcher). `(err as Error).message` alone yields `undefined` for those
+ * and drops the stack needed to diagnose a persistent DB failure.
+ */
+const errCtx = (err: unknown): { err: string; stack?: string } =>
+  err instanceof Error ? { err: err.message, stack: err.stack } : { err: String(err) };
+
 export class StreamerMaintenance extends StreamerBrain {
+  /**
+   * D-M1 fix (EVERGREEN-INVARIANT-POLY-REALTIME-STREAMER-ENGIN): every phase
+   * of the maintenance cycle runs inside its OWN fail-soft boundary.
+   *
+   * periodicMaintenance is invoked as `void this.periodicMaintenance()` from
+   * the 60s interval (poly-realtime-streamer-engine-lifecycle.ts), so ANY
+   * rejection becomes an unhandled promise rejection — and Node >=15 default
+   * mode (--unhandled-rejections=throw) CRASHES the whole streamer process.
+   * The unguarded throw paths are real: resolveOpenPaperTrades calls raw
+   * store.list/markResolved (SQLite lock/corruption), evaluateStrategyTournament
+   * calls raw store.list/ensureTournamentStrategies, and refreshMarketUniverse
+   * awaits an injectable marketFetcher that may reject. Pre-fix, ONE transient
+   * error both killed the engine AND silently skipped every downstream phase
+   * (stale open-trade cache, unevaluated tournament, un-mutated bleeding arms)
+   * — a fail-open cycle. Each phase now logs and the cycle continues, mirroring
+   * the Promise.allSettled fail-soft precedent in start() (lifecycle I4-I5).
+   */
   protected async periodicMaintenance(): Promise<void> {
     if (this.stopped) return;
     const now = Date.now();
-    this.flushMtmSnapshot();
-    const res = await resolveOpenPaperTrades(this.store, { now });
-    if (res.resolved > 0) {
-      logger.info(`[SETTLE] Resolved ${res.resolved} open position(s) via CLOB API`);
+    try {
+      this.flushMtmSnapshot();
+    } catch (err) {
+      logger.warn('[MAINT:ERR] MTM flush failed (cycle continues)', errCtx(err));
     }
-    this.syncOpenTradesCache();
-    const board = evaluateStrategyTournament(this.store, { now });
-    await this.autoMutatePrunedArms(board, now);
-    await this.refreshSigmaAndSpots();
-    await this.refreshMarketUniverse(now);
+    try {
+      const res = await resolveOpenPaperTrades(this.store, { now });
+      if (res.resolved > 0) {
+        logger.info(`[SETTLE] Resolved ${res.resolved} open position(s) via CLOB API`);
+      }
+    } catch (err) {
+      logger.warn('[MAINT:ERR] CLOB resolve pass failed (cycle continues)', errCtx(err));
+    }
+    try {
+      this.syncOpenTradesCache();
+    } catch (err) {
+      logger.warn('[MAINT:ERR] open-trade cache sync failed (cycle continues)', errCtx(err));
+    }
+    try {
+      const board = evaluateStrategyTournament(this.store, { now });
+      await this.autoMutatePrunedArms(board, now);
+    } catch (err) {
+      logger.warn('[MAINT:ERR] tournament/auto-mutate failed (cycle continues)', errCtx(err));
+    }
+    try {
+      await this.refreshSigmaAndSpots();
+    } catch (err) {
+      logger.warn('[MAINT:ERR] sigma/spot refresh failed (cycle continues)', errCtx(err));
+    }
+    try {
+      await this.refreshMarketUniverse(now);
+    } catch (err) {
+      logger.warn('[MAINT:ERR] market universe refresh failed (cycle continues)', errCtx(err));
+    }
   }
 
   private async autoMutatePrunedArms(board: StrategyLeaderboardEntry[], now: number): Promise<void> {

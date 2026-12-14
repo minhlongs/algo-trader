@@ -121,8 +121,16 @@ export function cappedSkipExpiryMs(
  *
  * Discovery-side ONLY: the entry-gate edge floors, UMA traps, longshot guards
  * and `poly-risk-guard.cjs` invariants are NOT touched. When `starvation` is
- * false the comparator is byte-identical to the prior raw-volume sort (no
- * behavior drift).
+ * false the comparator is byte-identical to the prior raw-volume sort for
+ * finite inputs (no behavior drift).
+ *
+ * EVERGREEN-INVARIANT (wave 205): clamp non-finite `volume24hr` to 0 so a NaN
+ * volume can never make the comparator return NaN (V8 sort would then treat it
+ * as 0 and order arbitrarily). Mirrors the house-style sanitization already
+ * applied in `compareWatchStarvationPriority`. The default fetcher path guards
+ * `Number.isFinite(volume24hr)` (qwen-batch-runner-gamma.ts), so this is
+ * defensive for a custom `marketFetcher` / future caller; finite inputs are
+ * unaffected (no behavior drift).
  */
 export function compareUniverseStarvationPriority(
   a: { volume24hr: number; endDateIso: string | null },
@@ -130,11 +138,16 @@ export function compareUniverseStarvationPriority(
   now: number,
   starvation: boolean,
 ): number {
-  if (!starvation) return b.volume24hr - a.volume24hr;
+  // EVERGREEN-INVARIANT house style: clamp non-finite volumes to 0 so a NaN
+  // volume can never make the comparator return NaN (V8 sort would then treat
+  // it as 0 and order arbitrarily).
+  const aVol = Number.isFinite(a.volume24hr) ? a.volume24hr : 0;
+  const bVol = Number.isFinite(b.volume24hr) ? b.volume24hr : 0;
+  if (!starvation) return bVol - aVol;
   const aDaily = isDailyResolvingMarket(a.endDateIso, now);
   const bDaily = isDailyResolvingMarket(b.endDateIso, now);
   if (aDaily !== bDaily) return aDaily ? -1 : 1;
-  return b.volume24hr - a.volume24hr;
+  return bVol - aVol;
 }
 
 /**

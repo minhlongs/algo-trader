@@ -90,6 +90,13 @@ import {
   closeTradeEarlyLive,
   MIN_STOP_LOSS_HOLD_MS,
 } from '../strategy-tournament';
+// PM-LIVE-0ENQ7: the Đổi Quân [QUÂN_TRANH] preemptive-swap planner whose held-side
+// velocity fell back to a flat ~14-day horizon whenever the thesis lacked an
+// explicit "Xh/Xd" marker, inflating the velocity ratio ~7x vs the candidate's
+// real (hoursToExpiry/24) horizon and rotating out a healthy endgame-bond carry.
+import { planPreemptiveThemeSwaps } from '../poly-binh-phap-tactics';
+import type { PaperTradeRow } from '../sqlite-paper-store-types';
+import type { WesternAlphaSignal } from '../poly-western-alpha-types';
 // PM-LIVE-RF7H4: the endgame-bond scanner that emits the NO-favored "bond" band
 // (yesMid 0.06..0.20 -> buy NO at 1-bestBid) which produced the -690bps stop-loss.
 import { scanHighVelocityEndgame } from '../poly-western-alpha-endgame';
@@ -3502,5 +3509,183 @@ describe('PM-LIVE-X2UWS Opposing-OBI4c Entry Block', () => {
       expect(balanced.netEdge).toBeCloseTo(0.0978, 3);
       expect(balanced.sizeUsd).toBe(40);
     }
+  });
+});
+
+/**
+ * PM-LIVE-0ENQ7 — Fresh Post-Mitigation Trade Loss regression.
+ *
+ * Ledger evidence: `paper-1797197773177-0enq7` (endgame-bond, side=NO, entry=0.794,
+ * exit=0.7455, reason=capital-rotation, pnl=$-2.44, clv=-390bps, held 34.1 min,
+ * est_prob=0.035 → calibrated pWin_NO=0.965, theme='other',
+ * thesis="[PHỤC_KÍCH_MAKER 0%-fee] ENDGAME_VEL 16% edge 883bps/d carry; Musk
+ * 280-299 tweets Dec8-15; NO@0.794 maker 0-fee").
+ *
+ * ROOT CAUSE: `planPreemptiveThemeSwaps` compared velocities across ASYMMETRIC
+ * horizons. The candidate ENDGAME_VEL signal's `velocityBpsPerDay` (883) is
+ * computed over the signal's REAL horizon (hoursToExpiry/24 ≈ 2d for
+ * daily-resolving markets), but the held side divides remaining edge by
+ * `estDaysLeft`, which falls back to a flat `max(3, 14 − heldDays)` ≈ 14 days
+ * whenever the thesis regex `/(\d+(?:\.\d+)?)\s*(?:h|d)\b/i` misses — and
+ * "Musk 280-299 tweets Dec8-15" misses (verified: match=null). The ~7x horizon
+ * asymmetry produced ratio 883/132 = 6.69 ≥ 2.5 and fired a Đổi Quân
+ * capital-rotation directive against a HEALTHY 34-minute-old position whose
+ * true remaining carry over its real ~2d horizon was 1850bps/2d = 925 bps/d —
+ * ABOVE the candidate's 883 bps/d (true ratio 0.95 < 2.5). The rotation
+ * destroyed value: -$2.44 at -390bps CLV.
+ *
+ * FIX: horizon-symmetric comparison — when the weakest held trade's horizon is
+ * a fallback guess (no explicit "Xh/Xd" marker), recompute its velocity over
+ * the candidate's actual horizon (`max(0.25, hoursToExpiry/24)`) so the 2.5x
+ * gate only fires on a like-for-like comparison. Explicit-horizon theses keep
+ * the legacy path untouched.
+ */
+describe('PM-LIVE-0ENQ7 Horizon-Symmetric Đổi Quân Swap Regression', () => {
+  // The exact close tick of paper-1797197773177-0enq7 (created_at → closed_at
+  // = 34.1 minutes of hold).
+  const NOW = 1_797_199_818_092;
+  const CREATED_0ENQ7 = 1_797_197_773_177;
+
+  /** Minimal open active trade row with the fields the swap planner reads. */
+  function openTrade(overrides: Partial<PaperTradeRow>): PaperTradeRow {
+    return {
+      id: 'trade-x',
+      market_id: 'market-x',
+      side: 'NO',
+      size_usd: 40,
+      entry_price: 0.79,
+      exit_price: null,
+      pnl: null,
+      strategy: 'endgame-bond',
+      source: 'binh-phap-maker',
+      confidence: 0.68,
+      status: 'open',
+      created_at: NOW - 34 * 60_000,
+      closed_at: null,
+      resolution_source: null,
+      resolved_outcome: null,
+      est_prob: 0.035,
+      thesis: 'test',
+      theme: 'other',
+      taker_fee: 0,
+      slippage_bps: null,
+      venue: 'polymarket',
+      mode: 'active',
+      mtm_price: null,
+      mtm_pnl: 0,
+      clv_bps: 0,
+      mtm_updated_at: NOW,
+      exit_reason: null,
+      ...overrides,
+    };
+  }
+
+  /** ENDGAME_VEL candidate signal mirroring the 883bps/d daily-resolving setup. */
+  function candidateSignal(overrides: Partial<WesternAlphaSignal> = {}): WesternAlphaSignal {
+    return {
+      kind: 'ENDGAME_VEL',
+      strategyArm: 'endgame-bond',
+      conditionId: '0xcand-other',
+      question: 'Will the daily-resolving candidate market settle YES by tomorrow?',
+      eventTitle: 'Daily candidate market',
+      theme: 'other',
+      themeCapped: true,
+      alreadyOpen: false,
+      onCooldown: false,
+      recommendedSide: 'NO',
+      marketMidPrice: 0.11,
+      estimatedEdge: 0.16,
+      hoursToExpiry: 48,
+      velocityBpsPerDay: 883,
+      liquidityUsd: 12_000,
+      volume24hr: 8_000,
+      alphaSummary: 'ENDGAME_VEL 16% edge 883bps/d carry',
+      rankScore: 0.9,
+      ...overrides,
+    };
+  }
+
+  // The two 'other'-theme open positions at the 0enq7 close tick: the victim
+  // (regex-missing thesis → ~14d fallback horizon) and the faster sibling that
+  // satisfies the >=2-held precondition while never becoming the weakest.
+  const victim0enq7 = openTrade({
+    id: 'paper-1797197773177-0enq7',
+    market_id: '0xmusk-tweets',
+    created_at: CREATED_0ENQ7,
+    est_prob: 0.035, // YES-side → pWin_NO = 0.965
+    entry_price: 0.794,
+    mtm_price: 0.78,
+    thesis:
+      '[PHỤC_KÍCH_MAKER 0%-fee] ENDGAME_VEL 16% edge 883bps/d carry; Musk 280-299 tweets Dec8-15; NO@0.794 maker 0-fee',
+  });
+  const siblingEyv5k = openTrade({
+    id: 'paper-1797197700000-eyv5k',
+    market_id: '0xmusk-tweets-b',
+    strategy: 'calibration-hold',
+    est_prob: 0.1451, // pWin_NO = 0.8549
+    entry_price: 0.6326,
+    mtm_price: null, // curPrice falls back to entry → remEdge 2223bps
+    thesis: '48h to settle', // explicit horizon → legacy path, vel = round(2223/2) = 1111
+  });
+
+  it('REPLAY paper-1797197773177-0enq7: fallback-horizon victim is NOT rotated out by a slower-on-real-horizon candidate', () => {
+    // Pre-fix behavior (proven by deterministic repro): weakest = 0enq7 with
+    // legacy vel = round(1850 / 13.98) = 132 bps/d → ratio = 883/132 = 6.69 ≥ 2.5
+    // → capital-rotation directive fired against a healthy 34-min position.
+    // Post-fix: horizon-symmetric vel = round(1850 / max(0.25, 48/24)) = 925
+    // → ratio = 883/925 = 0.95 < 2.5 → NO swap.
+    const plans = planPreemptiveThemeSwaps([victim0enq7, siblingEyv5k], [candidateSignal()], NOW);
+    expect(plans).toHaveLength(0);
+  });
+
+  it('REPLAY control: the same victim IS rotated out when the candidate truly dominates on the symmetric horizon (>=2.5x)', () => {
+    // Non-vacuity control — the fix must not blanket-block the Đổi Quân
+    // maneuver. 2400 bps/d over the same 2d horizon vs the victim's symmetric
+    // 925 bps/d → ratio = r2(2400/925) = 2.59 ≥ 2.5 → swap fires, and the
+    // reported weakVelocityBpsPerDay is the SYMMETRIC 925 (not the legacy 132).
+    const plans = planPreemptiveThemeSwaps(
+      [victim0enq7, siblingEyv5k],
+      [candidateSignal({ velocityBpsPerDay: 2400 })],
+      NOW,
+    );
+    expect(plans).toHaveLength(1);
+    expect(plans[0].weakTradeId).toBe('paper-1797197773177-0enq7');
+    expect(plans[0].weakVelocityBpsPerDay).toBe(925);
+    expect(plans[0].velocityRatio).toBeGreaterThanOrEqual(2.5);
+  });
+
+  it('explicit-horizon theses keep the legacy velocity path untouched (no horizon rewrite)', () => {
+    // A held trade whose thesis DOES carry an explicit "168h" marker must keep
+    // the legacy estDaysLeft-based velocity even when a faster candidate waits:
+    // remEdge = (0.55 − 0.52) × 10000 = 300bps over 7d → vel = 43 (legacy),
+    // ratio = 883/43 = 20.53 ≥ 2.5 → swap fires with the LEGACY velocity.
+    const slowExplicit = openTrade({
+      id: 'paper-slow-explicit',
+      side: 'YES',
+      est_prob: 0.55,
+      entry_price: 0.5,
+      mtm_price: 0.52,
+      thesis: '168h carry to resolution',
+      theme: 'legacy',
+    });
+    const fastSibling = openTrade({
+      id: 'paper-fast-sibling',
+      side: 'YES',
+      est_prob: 0.95,
+      entry_price: 0.5,
+      mtm_price: 0.9,
+      thesis: '24h to settle',
+      theme: 'legacy',
+    });
+    const plans = planPreemptiveThemeSwaps(
+      [slowExplicit, fastSibling],
+      [candidateSignal({ theme: 'legacy', velocityBpsPerDay: 883 })],
+      NOW,
+    );
+    expect(plans).toHaveLength(1);
+    expect(plans[0].weakTradeId).toBe('paper-slow-explicit');
+    // Legacy path: round(300 / 7) = 43 — NOT the symmetric rewrite (300/2 = 150).
+    expect(plans[0].weakVelocityBpsPerDay).toBe(43);
+    expect(plans[0].velocityRatio).toBe(20.53);
   });
 });
