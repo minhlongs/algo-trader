@@ -264,7 +264,7 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
       POLYKIT_DAEMON_MAX_MARKETS: 'abc',
       POLYKIT_DAEMON_MIN_EDGE: 'NaN',
     });
-    expect(fallbackCfg.llmUrl).toBe('http://127.0.0.1:8090/v1');
+    expect(fallbackCfg.llmUrl).toBe('http://127.0.0.1:8091/v1');
     expect(fallbackCfg.maxMarkets).toBe(60);
     expect(fallbackCfg.minEdge).toBe(0.05);
   });

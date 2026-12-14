@@ -19,6 +19,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createQosScheduler, parseKitQosHeaders } from './metal-gateway-qos.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const MAX_BODY_BYTES = 32 * 1024 * 1024; // 32 MB safety cap
@@ -126,6 +127,9 @@ export function createMetalGatewayServer(opts = {}) {
   const upstreamTtfbTimeoutMs = Number(opts.upstreamTtfbTimeoutMs) || 180_000;
   const sseIdleTimeoutMs = Number(opts.sseIdleTimeoutMs) || 45_000;
   const maxConcurrentMessages = Math.max(1, Number(opts.maxConcurrentMessages) || 3);
+  const maxConcurrentBackground = Math.max(1, Number(opts.maxConcurrentBackground) || 1);
+  const queueTimeoutMs = opts.queueTimeoutMs !== undefined ? Math.max(0, Number(opts.queueTimeoutMs) || 0) : 30_000;
+  const maxQueueDepth = opts.maxQueueDepth !== undefined ? Math.max(0, Number(opts.maxQueueDepth) || 0) : 32;
   const apiKeyFile = opts.apiKeyFile || '';
   const explicitToken = opts.expectedToken || '';
   const authRequired = Boolean(apiKeyFile || explicitToken);
@@ -166,6 +170,12 @@ export function createMetalGatewayServer(opts = {}) {
   });
 
   let activeMessageRequests = 0;
+  const qosScheduler = createQosScheduler({
+    maxConcurrentTotal: maxConcurrentMessages,
+    maxConcurrentBackground,
+    queueTimeoutMs,
+    maxQueueDepth,
+  });
   const startedAtMs = Date.now();
   const gwMetrics = {
     requestsTotal: 0,
@@ -241,6 +251,7 @@ export function createMetalGatewayServer(opts = {}) {
         activeMessageRequests,
         maxConcurrentMessages,
         kvCacheHitPct,
+        qos: qosScheduler.getMetrics(),
         ...gwMetrics,
       });
       clientRes.writeHead(200, {
@@ -338,31 +349,56 @@ export function createMetalGatewayServer(opts = {}) {
     }
 
     gwMetrics.requestsTotal += 1;
-    const isMessagesRoute = reqUrl.startsWith('/v1/messages');
-    if (isMessagesRoute && activeMessageRequests >= maxConcurrentMessages) {
-      gwMetrics.status429 += 1;
-      flushGwHudThrottled(true);
-      console.error(
-        `[metal-gateway] 429 concurrency cap (${activeMessageRequests}/${maxConcurrentMessages}) on ${reqUrl}`,
-      );
-      clientRes.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '2' });
-      clientRes.end(JSON.stringify({ error: { type: 'rate_limit_error', message: 'metal-gateway concurrency limit reached' } }));
-      return;
-    }
-    if (isMessagesRoute) {
+    let normalizedPath = reqUrl;
+    try {
+      normalizedPath = new URL(reqUrl, 'http://127.0.0.1').pathname.replace(/\/{2,}/g, '/');
+    } catch { /* fallback to raw reqUrl */ }
+    const isMessagesRoute = normalizedPath === '/v1/messages' || normalizedPath.startsWith('/v1/messages/');
+    const isInferenceRoute =
+      isMessagesRoute ||
+      normalizedPath === '/v1/chat/completions' ||
+      normalizedPath === '/v1/completions' ||
+      normalizedPath === '/completion';
+    let releaseQos = null;
+    if (isInferenceRoute) {
+      if (clientRes.destroyed || clientRes.writableEnded) return;
+      const qosMeta = parseKitQosHeaders(clientReq.headers);
+      const abortCtrl = new AbortController();
+      const onPreAbort = () => abortCtrl.abort();
+      clientRes.once('close', onPreAbort);
+      const slot = await qosScheduler.acquire({ ...qosMeta, signal: abortCtrl.signal });
+      clientRes.removeListener('close', onPreAbort);
+      if (!slot.ok) {
+        if (slot.reason === 'client_aborted' || clientRes.destroyed || clientRes.writableEnded) return;
+        gwMetrics.status429 += 1;
+        flushGwHudThrottled(true);
+        console.error(
+          `[metal-gateway] 429 QoS ${slot.reason} (kit=${qosMeta.kitId} prio=${qosMeta.priority}) on ${reqUrl}`,
+        );
+        clientRes.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '2' });
+        clientRes.end(JSON.stringify({ error: { type: 'rate_limit_error', message: `metal-gateway QoS ${slot.reason}` } }));
+        return;
+      }
+      if (clientRes.destroyed || clientRes.writableEnded) {
+        slot.release();
+        return;
+      }
+      releaseQos = slot.release;
       gwMetrics.messagesTotal += 1;
       activeMessageRequests += 1;
     }
     let releasedConcurrency = false;
     const releaseConcurrency = () => {
-      if (isMessagesRoute && !releasedConcurrency) {
+      if (isInferenceRoute && !releasedConcurrency) {
         releasedConcurrency = true;
         activeMessageRequests = Math.max(0, activeMessageRequests - 1);
+        releaseQos?.();
       }
     };
     clientRes.once('close', releaseConcurrency);
     clientRes.once('finish', releaseConcurrency);
 
+    try {
     let attempt = 0;
     while (!clientRes.destroyed && !clientRes.writableEnded) {
       attempt += 1;
@@ -507,6 +543,9 @@ export function createMetalGatewayServer(opts = {}) {
       if (!outcome.retry || clientRes.destroyed) return;
       if (outcome.shouldWake) triggerBackendWake();
       await sleep(Math.min(retryIntervalMs * Math.min(attempt, 3), Math.max(50, deadline - Date.now())));
+    }
+    } finally {
+      releaseConcurrency();
     }
   });
 
