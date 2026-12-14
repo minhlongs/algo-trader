@@ -2347,8 +2347,8 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             });
 
             const hrs = inspect.hoursToExpiry !== null ? `${inspect.hoursToExpiry}h` : '?';
-            const rules = inspect.description.replace(/\s+/g, ' ').trim().slice(0, 420);
-            packetLines.push(`${idx + 1}. ${inspect.conditionId} "${inspect.question}" (${inspect.theme}, ${hrs}, ${item.sourceTag})`);
+            const rules = inspect.description.replace(/\s+/g, ' ').trim().slice(0, 180);
+            packetLines.push(`${idx + 1}. ${inspect.conditionId} "${inspect.question.slice(0, 96)}" (${inspect.theme}, ${hrs}, ${item.sourceTag})`);
             packetLines.push(
               `   BinhPhap: [${terrain.terrain} | NgũGián=${spies.score}/5 (${spies.spiesAligned.join(',') || 'none'})] -> ${order.summary}`,
             );
@@ -2379,24 +2379,26 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
               }
             }
             if (item.alphaSummary) packetLines.push(`   Alpha: ${item.alphaSummary}`);
+            const sideParts: string[] = [];
             if (inspect.yes.effectiveCostWithFee !== null) {
-              packetLines.push(`   YES effPrice=${inspect.yes.effectiveCostWithFee.toFixed(4)} (VWAP=${inspect.yes.vwapPrice?.toFixed(4)}, ${inspect.yes.slippageBps}bps, fee=${(inspect.yes.takerFeeRate * 100).toFixed(2)}%, need>=${inspect.yes.minRequiredWinProb?.toFixed(4)}) OBI4c=${inspect.yes.obi4c.toFixed(2)} micro=${inspect.yes.microPrice?.toFixed(4) ?? '-'}(${inspect.yes.microLeadBps}bps) [${inspect.yes.executionRegime}]`);
+              sideParts.push(`YES ${inspect.yes.effectiveCostWithFee.toFixed(4)} (slp=${inspect.yes.slippageBps}bps need>=${inspect.yes.minRequiredWinProb?.toFixed(3)} obi=${inspect.yes.obi4c.toFixed(2)} [${inspect.yes.executionRegime}])`);
             }
             if (inspect.no.effectiveCostWithFee !== null) {
-              packetLines.push(`   NO effPrice=${inspect.no.effectiveCostWithFee.toFixed(4)} (VWAP=${inspect.no.vwapPrice?.toFixed(4)}, ${inspect.no.slippageBps}bps, fee=${(inspect.no.takerFeeRate * 100).toFixed(2)}%, need>=${inspect.no.minRequiredWinProb?.toFixed(4)}) OBI4c=${inspect.no.obi4c.toFixed(2)} micro=${inspect.no.microPrice?.toFixed(4) ?? '-'}(${inspect.no.microLeadBps}bps) [${inspect.no.executionRegime}]`);
+              sideParts.push(`NO ${inspect.no.effectiveCostWithFee.toFixed(4)} (slp=${inspect.no.slippageBps}bps need>=${inspect.no.minRequiredWinProb?.toFixed(3)} obi=${inspect.no.obi4c.toFixed(2)} [${inspect.no.executionRegime}])`);
             }
+            if (sideParts.length > 0) packetLines.push(`   ${sideParts.join(' | ')}`);
             const tapeStr = inspect.tape ? `Tape n=${inspect.tape.tradeCount} imb=${inspect.tape.tapeImbalance.toFixed(2)}(${inspect.tape.dominantSide})` : 'Tape=off';
             packetLines.push(`   UMA=${inspect.uma.riskLevel} flags=[${umaCodes.join(',') || 'CLEAN'}] | ${tapeStr}`);
             if (intel) packetLines.push(`   ${formatIntelLine(intel, polyYesMid, prefSide)}`);
             if (rules) packetLines.push(`   Rules: ${rules}`);
             if (news.length > 0) {
-              packetLines.push(`   News: ${news.slice(0, 4).map((n) => `[${n.source}] ${n.title}`).join(' ; ')}`);
+              packetLines.push(`   News: ${news.slice(0, 2).map((n) => `[${n.source.slice(0, 20)}] ${n.title.slice(0, 90)}`).join(' ; ')}`);
             }
           });
         }
 
         if (skippedList.length > 0) {
-          packetLines.push('', '## Skipped (initial filter)', ...skippedList.slice(0, 8).map((s) => `- ${s}`));
+          packetLines.push('', '## Skipped (initial filter)', ...skippedList.slice(0, 4).map((s) => `- ${s}`));
         }
         const kyChinhProposals = generateKyChinhProposals({
           candidates: subgraphCandidates,
