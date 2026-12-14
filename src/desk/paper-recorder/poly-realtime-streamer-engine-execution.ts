@@ -126,6 +126,7 @@ export class StreamerExecution extends StreamerUniverse {
           reason,
           closedAt: now,
           mid,
+          exitTakerFee: Math.round(Math.max(0, feeRate) * 10_000) / 10_000,
         })
       ) {
         this.openTrades.delete(trade.id);

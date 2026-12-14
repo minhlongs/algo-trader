@@ -16,6 +16,8 @@ import { computeBrierCalibration, type BrierObservation } from './poly-brier-cal
 import { DEFAULT_ANCHOR_ACTIVE_ARMS } from './poly-quant-daemon-maker-router';
 
 export interface GraduationTradeInput {
+  readonly market_id?: string | null;
+  readonly size_usd?: number | null;
   readonly mode?: string | null;
   readonly status?: string | null;
   readonly strategy?: string | null;
@@ -122,19 +124,61 @@ export function evaluateGraduationGates(
   const brierObs: BrierObservation[] = [];
   const clvVals: number[] = [];
 
-  for (const t of resolved) {
+  // Deduplicate resolved trades by distinct market_id (stake-weighted Brier per market)
+  // so stacking N copies on 1 market cannot inflate G1_SAMPLE_SIZE or distort Brier/BSS.
+  const resolvedByMarket = new Map<
+    string,
+    {
+      outcome: 0 | 1;
+      probWeightedSum: number;
+      probWeight: number;
+      mktWeightedSum: number;
+      mktWeight: number;
+    }
+  >();
+
+  for (let idx = 0; idx < resolved.length; idx++) {
+    const t = resolved[idx]!;
     const arm = String(t.strategy ?? '').trim().toLowerCase();
     if (ANCHOR_SET.has(arm)) anchorArmsSeen.add(arm);
 
+    const outcome = parseOutcomeBinary(t.resolved_outcome);
+    if (outcome === null) continue;
+    const marketKey =
+      typeof t.market_id === 'string' && t.market_id.trim().length > 0
+        ? t.market_id.trim().toLowerCase()
+        : `__row_${idx}`;
+    const stake = Number(t.size_usd);
+    const w = Number.isFinite(stake) && stake > 0 ? stake : 1;
+
+    let bucket = resolvedByMarket.get(marketKey);
+    if (!bucket) {
+      bucket = { outcome, probWeightedSum: 0, probWeight: 0, mktWeightedSum: 0, mktWeight: 0 };
+      resolvedByMarket.set(marketKey, bucket);
+    }
+
     const est = Number(t.est_prob);
+    if (Number.isFinite(est) && est > 0 && est < 1) {
+      bucket.probWeightedSum += est * w;
+      bucket.probWeight += w;
+    }
     const ep = Number(t.entry_price);
     const side = String(t.side ?? 'YES').toUpperCase();
     const marketYes = Number.isFinite(ep) && ep > 0 && ep < 1 ? (side === 'YES' ? ep : 1 - ep) : null;
-    const outcome = parseOutcomeBinary(t.resolved_outcome);
-    if (Number.isFinite(est) && est > 0 && est < 1 && outcome !== null) {
-      brierObs.push({ prob: est, outcome, marketProb: marketYes });
+    if (marketYes !== null) {
+      bucket.mktWeightedSum += marketYes * w;
+      bucket.mktWeight += w;
     }
   }
+
+  for (const bucket of resolvedByMarket.values()) {
+    if (bucket.probWeight > 0) {
+      const prob = bucket.probWeightedSum / bucket.probWeight;
+      const marketProb = bucket.mktWeight > 0 ? bucket.mktWeightedSum / bucket.mktWeight : null;
+      brierObs.push({ prob, outcome: bucket.outcome, marketProb });
+    }
+  }
+  const distinctResolvedN = resolvedByMarket.size;
 
   for (const t of closed) {
     const clv = Number(t.clv_bps);
@@ -155,8 +199,8 @@ export function evaluateGraduationGates(
     {
       id: 'G1_SAMPLE_SIZE',
       label: 'Resolved N',
-      passed: resolved.length >= minResolvedN,
-      observed: `${resolved.length}`,
+      passed: distinctResolvedN >= minResolvedN,
+      observed: `${distinctResolvedN}`,
       target: `>= ${minResolvedN}`,
     },
     {
@@ -209,7 +253,7 @@ export function evaluateGraduationGates(
     passedCount,
     totalGates: gates.length,
     cleanEpochSinceMs,
-    resolvedN: resolved.length,
+    resolvedN: distinctResolvedN,
     distinctAnchorArms: anchorArmsSeen.size,
     brier,
     brierSkillScore,

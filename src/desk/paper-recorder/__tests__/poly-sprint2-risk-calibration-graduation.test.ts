@@ -209,5 +209,16 @@ describe('Sprint 2 (90% -> 95%): Bayesian Shrinkage, Cluster Cap, Devil Veto & 7
     const failEval = evaluateGraduationGates(passingEpochTrades.slice(0, 10), { cleanEpochSinceMs: epochStart });
     expect(failEval.passed).toBe(false);
     expect(failEval.gates.find((g) => g.id === 'G1_SAMPLE_SIZE')?.passed).toBe(false);
+
+    // 50 stacked trades across only 5 distinct market_ids must count as resolvedN = 5 (fail G1_SAMPLE_SIZE)
+    const stackedTrades: GraduationTradeInput[] = passingEpochTrades.map((t, i) => ({
+      ...t,
+      market_id: `0xstacked-${i % 5}`,
+      size_usd: 25,
+    }));
+    const stackedEval = evaluateGraduationGates(stackedTrades, { cleanEpochSinceMs: epochStart });
+    expect(stackedEval.resolvedN).toBe(5);
+    expect(stackedEval.gates.find((g) => g.id === 'G1_SAMPLE_SIZE')?.passed).toBe(false);
+    expect(stackedEval.passed).toBe(false);
   });
 });

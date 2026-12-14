@@ -109,8 +109,12 @@ function ensureAmbushTable(db: DatabaseSync): void {
     side TEXT NOT NULL CHECK (side IN ('YES', 'NO')), limit_price REAL NOT NULL, size_usd REAL NOT NULL,
     est_prob_yes REAL NOT NULL, confidence REAL NOT NULL, strategy_arm TEXT NOT NULL, theme TEXT NOT NULL,
     thesis TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'resting', created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL, filled_trade_id TEXT
+    expires_at INTEGER NOT NULL, filled_trade_id TEXT, mode TEXT NOT NULL DEFAULT 'active'
   ); CREATE INDEX IF NOT EXISTS idx_ambush_status ON poly_maker_ambushes(status, expires_at);`);
+  const cols = db.prepare('PRAGMA table_info(poly_maker_ambushes)').all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'mode')) {
+    db.exec("ALTER TABLE poly_maker_ambushes ADD COLUMN mode TEXT NOT NULL DEFAULT 'active'");
+  }
 }
 
 export function currentPostureForStore(store: SqlitePaperStore, nowMs = Date.now()): WarPostureState {
@@ -128,12 +132,13 @@ export function placeMakerAmbush(
     limitPrice: number; currentBestBid?: number | null; currentBestAsk?: number | null;
     sizeUsd: number; estProbYes: number; confidence: number; strategyArm: string;
     theme: string; thesis: string; ttlMinutes?: number; hoursToExpiry?: number;
-    nowMs?: number; bankrollUsd?: number;
+    nowMs?: number; bankrollUsd?: number; mode?: 'active' | 'shadow';
   },
 ): MakerAmbushRow {
   const now = input.nowMs ?? Date.now();
+  const mode: 'active' | 'shadow' = input.mode === 'shadow' ? 'shadow' : 'active';
   const posture = currentPostureForStore(store, now);
-  if (posture.mode === 'AN_BINH') {
+  if (mode === 'active' && posture.mode === 'AN_BINH') {
     throw new Error(`WarPosture AN_BINH active (${posture.rationale}) — new active ambushes frozen`);
   }
   if (input.thesis.trim().length < 15 || input.confidence < 0.6 || input.confidence > 1) {
@@ -145,12 +150,14 @@ export function placeMakerAmbush(
     throw new Error(`Invalid ambush theme "${input.theme}"`);
   }
   const strat = store.getStrategy(input.strategyArm);
-  if (strat && strat.status === 'pruned') {
+  if (mode === 'active' && strat && strat.status === 'pruned') {
     throw new Error(`Strategy "${input.strategyArm}" is PRUNED — cannot place active maker ambush`);
   }
   const banditMult = strat && strat.kelly_multiplier > 0 ? strat.kelly_multiplier : 1.0;
-  if (input.sizeUsd < 10 || input.sizeUsd > posture.maxStakeUsd) {
-    throw new Error(`Ambush size $${input.sizeUsd} outside ${posture.mode} bounds [$10, $${posture.maxStakeUsd}]`);
+  const maxAllowedStake = mode === 'shadow' ? 25 : posture.maxStakeUsd;
+  const minEdge = mode === 'shadow' ? Math.min(posture.minNetEdge, 0.03) : posture.minNetEdge;
+  if (input.sizeUsd < 10 || input.sizeUsd > maxAllowedStake) {
+    throw new Error(`Ambush size $${input.sizeUsd} outside ${mode === 'shadow' ? 'SHADOW' : posture.mode} bounds [$10, $${maxAllowedStake}]`);
   }
   const pWin = input.side === 'YES' ? input.estProbYes : 1 - input.estProbYes;
   const effectiveLimitPrice =
@@ -159,7 +166,7 @@ export function placeMakerAmbush(
           bestBid: input.currentBestBid,
           bestAsk: input.currentBestAsk,
           fairProb: pWin,
-          minEdge: posture.minNetEdge,
+          minEdge,
           fallbackLimitPrice: input.limitPrice,
         })
       : input.limitPrice;
@@ -172,24 +179,31 @@ export function placeMakerAmbush(
   if (invErr) throw new Error(invErr);
 
   const edge = pWin - effectiveLimitPrice;
-  if (edge < posture.minNetEdge - 1e-6 || edge > 0.35 + 1e-6) {
-    throw new Error(`Maker net edge ${(edge * 100).toFixed(2)}% outside [${(posture.minNetEdge * 100).toFixed(1)}%, 35.0%]`);
+  if (edge < minEdge - 1e-6 || edge > 0.35 + 1e-6) {
+    throw new Error(`Maker net edge ${(edge * 100).toFixed(2)}% outside [${(minEdge * 100).toFixed(1)}%, 35.0%]`);
   }
   const scorecard = store.scorecard(now);
   const bankrollUsd = resolveEffectiveBankrollUsd(input.bankrollUsd, scorecard.totalRealizedPnl);
-  const kellyCap = Math.min(posture.maxStakeUsd, Math.max(10, Math.round(bankrollUsd * 0.25 * banditMult * (edge / (1 - effectiveLimitPrice)) * 100) / 100));
+  const kellyCap = Math.min(maxAllowedStake, Math.max(10, Math.round(bankrollUsd * 0.25 * banditMult * (edge / (1 - effectiveLimitPrice)) * 100) / 100));
   if (input.sizeUsd > kellyCap + 0.5) {
     throw new Error(`Ambush size $${input.sizeUsd} exceeds Bandit Quarter-Kelly ceiling $${kellyCap.toFixed(2)}`);
   }
 
-  const open = store.list({ status: 'open', mode: 'active', limit: 100 });
+  const open = store.list({ status: 'open', mode, limit: mode === 'shadow' ? 200 : 100 });
   if (open.some((t) => t.market_id === input.conditionId)) {
-    throw new Error(`Market ${input.conditionId} already has an open active position`);
+    throw new Error(`Market ${input.conditionId} already has an open ${mode} position`);
   }
-  const otherResting = listMakerAmbushes(store, { restingOnly: true, nowMs: now }).filter((r) => r.condition_id !== input.conditionId);
-  const themeOpen = (scorecard.openByTheme[normTheme]?.count ?? 0) + otherResting.filter((r) => r.theme === normTheme).length;
-  if (open.length + otherResting.length >= 20 || themeOpen >= 2) {
-    throw new Error(`Portfolio or theme="${normTheme}" cap reached (open+resting=${open.length + otherResting.length}/20, theme=${themeOpen}/2)`);
+  const otherResting = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode }).filter((r) => r.condition_id !== input.conditionId);
+  if (mode === 'active') {
+    const themeOpen = (scorecard.openByTheme[normTheme]?.count ?? 0) + otherResting.filter((r) => r.theme === normTheme).length;
+    if (open.length + otherResting.length >= 20 || themeOpen >= 2) {
+      throw new Error(`Portfolio or theme="${normTheme}" cap reached (open+resting=${open.length + otherResting.length}/20, theme=${themeOpen}/2)`);
+    }
+  } else {
+    const themeOpen = open.filter((t) => (t.theme ?? '').toLowerCase() === normTheme).length + otherResting.filter((r) => r.theme === normTheme).length;
+    if (open.length + otherResting.length >= 40 || themeOpen >= 4) {
+      throw new Error(`Shadow portfolio or theme="${normTheme}" cap reached (open+resting=${open.length + otherResting.length}/40, theme=${themeOpen}/4)`);
+    }
   }
 
   const db = new DatabaseSync(store.dbPath);
@@ -198,19 +212,19 @@ export function placeMakerAmbush(
     ensureAmbushTable(db);
     db.prepare("UPDATE poly_maker_ambushes SET status = 'expired' WHERE status = 'resting' AND expires_at <= ?").run(now);
 
-    // Avoid self-cancellation churn: keep existing non-stale resting order on same market+side within 1 tick
+    // Avoid self-cancellation churn: keep existing non-stale resting order on same market+side+mode within 1 tick
     const existing = db
       .prepare(
-        "SELECT * FROM poly_maker_ambushes WHERE condition_id = ? AND side = ? AND status = 'resting' AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
+        "SELECT * FROM poly_maker_ambushes WHERE condition_id = ? AND side = ? AND mode = ? AND status = 'resting' AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
       )
-      .get(input.conditionId, input.side, now) as unknown as MakerAmbushRow | undefined;
+      .get(input.conditionId, input.side, mode, now) as unknown as MakerAmbushRow | undefined;
     if (existing && Math.abs(existing.limit_price - effectiveLimitPrice) <= AMBUSH_TICK_SIZE + 1e-9) {
       return existing;
     }
 
     db.prepare(
-      "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE condition_id = ? AND status = 'resting'",
-    ).run(input.conditionId);
+      "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE condition_id = ? AND mode = ? AND status = 'resting'",
+    ).run(input.conditionId, mode);
 
     const id = `ambush-${now}-${Math.random().toString(36).slice(2, 6)}`;
     const ttlMs =
@@ -221,12 +235,12 @@ export function placeMakerAmbush(
     db.prepare(
       `INSERT INTO poly_maker_ambushes
        (id, condition_id, question, token_id, side, limit_price, size_usd, est_prob_yes, confidence,
-        strategy_arm, theme, thesis, status, created_at, expires_at, filled_trade_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'resting', ?, ?, NULL)`,
+        strategy_arm, theme, thesis, status, created_at, expires_at, filled_trade_id, mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'resting', ?, ?, NULL, ?)`,
     ).run(
       id, input.conditionId, input.question, input.tokenId, input.side, effectiveLimitPrice,
       input.sizeUsd, input.estProbYes, input.confidence, input.strategyArm.toLowerCase(),
-      input.theme.toLowerCase(), input.thesis.trim(), now, expiresAt,
+      input.theme.toLowerCase(), input.thesis.trim(), now, expiresAt, mode,
     );
     return db.prepare('SELECT * FROM poly_maker_ambushes WHERE id = ?').get(id) as unknown as MakerAmbushRow;
   } finally {
@@ -236,18 +250,26 @@ export function placeMakerAmbush(
 
 export function listMakerAmbushes(
   store: SqlitePaperStore,
-  opts: { restingOnly?: boolean; nowMs?: number } = {},
+  opts: { restingOnly?: boolean; nowMs?: number; mode?: 'active' | 'shadow' | 'all' } = {},
 ): MakerAmbushRow[] {
   const now = opts.nowMs ?? Date.now();
+  const modeFilter = opts.mode ?? 'active';
   const db = new DatabaseSync(store.dbPath);
   try {
     db.exec('PRAGMA busy_timeout = 3000;');
     ensureAmbushTable(db);
     db.prepare("UPDATE poly_maker_ambushes SET status = 'expired' WHERE status = 'resting' AND expires_at <= ?").run(now);
-    const sql = opts.restingOnly
-      ? "SELECT * FROM poly_maker_ambushes WHERE status = 'resting' ORDER BY created_at DESC"
-      : 'SELECT * FROM poly_maker_ambushes ORDER BY created_at DESC LIMIT 30';
-    return db.prepare(sql).all() as unknown as MakerAmbushRow[];
+    const where: string[] = [];
+    const params: Array<string> = [];
+    if (opts.restingOnly) where.push("status = 'resting'");
+    if (modeFilter !== 'all') {
+      where.push('mode = ?');
+      params.push(modeFilter);
+    }
+    const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const limitClause = opts.restingOnly ? '' : ' LIMIT 30';
+    const sql = `SELECT * FROM poly_maker_ambushes ${whereClause} ORDER BY created_at DESC${limitClause}`;
+    return db.prepare(sql).all(...params) as unknown as MakerAmbushRow[];
   } finally {
     db.close();
   }
@@ -359,7 +381,7 @@ export async function sweepAndFillMakerAmbushes(
   } = {},
 ): Promise<PaperTradeRow[]> {
   const now = opts.nowMs ?? Date.now();
-  const resting = listMakerAmbushes(store, { restingOnly: true, nowMs: now });
+  const resting = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'all' });
   if (resting.length === 0 || (!opts.quoteProbe && !opts.maintenanceProbe)) return [];
 
   const filled: PaperTradeRow[] = [];
@@ -414,11 +436,12 @@ export async function sweepAndFillMakerAmbushes(
       quote.lowestPrintSincePlacement <= current.limit_price + 1e-6;
     if (!crossedByAsk && !crossedByPrint) continue;
 
+    const ambMode: 'active' | 'shadow' = amb.mode === 'shadow' ? 'shadow' : 'active';
     const posture = currentPostureForStore(store, now);
     const sc = store.scorecard(now);
-    const open = store.list({ status: 'open', mode: 'active', limit: 100 });
+    const open = store.list({ status: 'open', mode: ambMode, limit: ambMode === 'shadow' ? 200 : 100 });
     const strat = store.getStrategy(amb.strategy_arm);
-    if (strat?.status === 'pruned' || open.some((t) => t.market_id === amb.condition_id)) {
+    if ((ambMode === 'active' && strat?.status === 'pruned') || open.some((t) => t.market_id === amb.condition_id)) {
       const db = new DatabaseSync(store.dbPath);
       try {
         db.exec('PRAGMA busy_timeout = 3000;');
@@ -426,8 +449,13 @@ export async function sweepAndFillMakerAmbushes(
       } finally { db.close(); }
       continue;
     }
-    const themeCount = sc.openByTheme[amb.theme]?.count ?? 0;
-    if (posture.mode === 'AN_BINH' || open.length >= 20 || themeCount >= 2) continue;
+    if (ambMode === 'active') {
+      const themeCount = sc.openByTheme[amb.theme]?.count ?? 0;
+      if (posture.mode === 'AN_BINH' || open.length >= 20 || themeCount >= 2) continue;
+    } else {
+      const themeCount = open.filter((t) => (t.theme ?? '').toLowerCase() === amb.theme.toLowerCase()).length;
+      if (open.length >= 40 || themeCount >= 4) continue;
+    }
 
     const tradeId = `paper-${now}-${Math.random().toString(36).slice(2, 7)}`;
     const db = new DatabaseSync(store.dbPath);
@@ -442,10 +470,19 @@ export async function sweepAndFillMakerAmbushes(
     try {
       store.record({
         id: tradeId, marketId: amb.condition_id, side: amb.side,
-        sizeUsd: Math.min(amb.size_usd, posture.maxStakeUsd), entryPrice: current.limit_price,
-        strategy: amb.strategy_arm, source: 'binh-phap-maker', confidence: amb.confidence,
-        estProb: amb.est_prob_yes, thesis: `[PHỤC_KÍCH_MAKER 0%-fee] ${amb.thesis}`,
-        theme: amb.theme, takerFee: 0, slippageBps: 0, mode: 'active', createdAt: now,
+        sizeUsd: ambMode === 'shadow' ? Math.min(amb.size_usd, 25) : Math.min(amb.size_usd, posture.maxStakeUsd),
+        entryPrice: current.limit_price,
+        strategy: amb.strategy_arm,
+        source: ambMode === 'shadow' ? 'quant-daemon-maker' : 'binh-phap-maker',
+        confidence: amb.confidence,
+        estProb: amb.est_prob_yes,
+        thesis:
+          ambMode === 'shadow'
+            ? amb.thesis.startsWith('[SHADOW]')
+              ? amb.thesis
+              : `[SHADOW][MAKER_DAEMON] ${amb.thesis}`
+            : `[PHỤC_KÍCH_MAKER 0%-fee] ${amb.thesis}`,
+        theme: amb.theme, takerFee: 0, slippageBps: 0, mode: ambMode, createdAt: now,
       });
     } catch (err) {
       const rb = new DatabaseSync(store.dbPath);

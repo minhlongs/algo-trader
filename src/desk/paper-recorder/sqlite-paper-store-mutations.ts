@@ -90,7 +90,7 @@ export function updateTradeMtm(
 export function closeEarly(
   db: DatabaseSync,
   id: string,
-  payload: { exitPrice: number; pnl: number; reason: string; closedAt: number; mid?: number | null },
+  payload: { exitPrice: number; pnl: number; reason: string; closedAt: number; mid?: number | null; exitTakerFee?: number | null },
 ): boolean {
   validateEarlyExit(id, payload);
   // entry_price is read from the row itself, never from the caller: the caller
@@ -99,12 +99,17 @@ export function closeEarly(
     .prepare(`SELECT entry_price FROM paper_trades_v3 WHERE id = ? AND status = 'open'`)
     .get(id) as { entry_price: number } | undefined;
   const realizedClvBps = deriveRealizedClvBps(row?.entry_price ?? Number.NaN, payload.mid);
+  const exitFee =
+    typeof payload.exitTakerFee === 'number' && Number.isFinite(payload.exitTakerFee) && payload.exitTakerFee >= 0
+      ? Math.round(payload.exitTakerFee * 10_000) / 10_000
+      : null;
   const result = db
     .prepare(
       `UPDATE paper_trades_v3
        SET status = 'closed', exit_price = ?, pnl = ?, closed_at = ?,
            resolution_source = 'clob-early-exit', exit_reason = ?, mtm_price = ?, mtm_pnl = ?
            ${realizedClvBps !== null ? ', clv_bps = ?' : ''}
+           ${exitFee !== null ? ', taker_fee = ROUND(COALESCE(taker_fee, 0) + ?, 4)' : ''}
        WHERE id = ? AND status = 'open'`,
     )
     .run(
@@ -115,6 +120,7 @@ export function closeEarly(
       payload.exitPrice,
       payload.pnl,
       ...(realizedClvBps !== null ? [realizedClvBps] : []),
+      ...(exitFee !== null ? [exitFee] : []),
       id,
     );
   return Number(result.changes) > 0;

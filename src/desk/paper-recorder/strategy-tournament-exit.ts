@@ -21,6 +21,8 @@ import { ensureTournamentStrategies } from './strategy-tournament-seeding';
 import { CALIBRATION_HOLD_STRATEGY, isCalibrationHoldPosition } from './strategy-tournament-tick';
 
 export const MIN_STOP_LOSS_HOLD_MS = 2 * 60 * 60_000;
+const MIN_CAPITAL_ROTATION_HOLD_MS = 12 * 60 * 60_000;
+const MIN_THESIS_BROKEN_HOLD_MS = 2 * 60 * 60_000;
 export const EXTREME_SL_CLV_BPS = -1500;
 export const EXTREME_SL_LOSS_RATIO = -0.35;
 export const EVOLVE_COOLDOWN_MS = 24 * 60 * 60_000;
@@ -41,6 +43,7 @@ export async function closeTradeEarlyLive(
     reason: string;
     now?: number;
     caller?: string;
+    oracleEvidence?: string;
     allowCalibrationHoldOverride?: boolean;
     clobMarketFetcher?: (conditionId: string) => Promise<ClobMarketMeta | null>;
     clobBookFetcher?: (tokenId: string) => Promise<{ bids?: RawBookLevel[]; asks?: RawBookLevel[] } | null>;
@@ -128,15 +131,31 @@ export async function closeTradeEarlyLive(
     );
   }
 
-  // Guard 4: Binary anti-whipsaw stop-loss guard — require >= 2h hold AND extreme adverse move
-  // (clv <= -1500 bps AND lossRatio <= -35%) so short-horizon binary trades aren't whipsawed on -5c noise.
-  // `thesis-broken` remains immediately allowed when primary news/oracle invalidates the thesis.
+  // Guard 4: Binary anti-whipsaw exit-churn guards:
+  // - `stop-loss` requires >= 2h hold AND extreme adverse move (clv <= -1500 bps AND lossRatio <= -35%)
+  // - `capital-rotation` requires >= 12h hold (prevents shifting whipsaw churn from stop-loss to capital-rotation)
+  // - `thesis-broken` under 2h requires explicit primary-source/oracle invalidation evidence (>= 15 chars)
   if (isStopLoss && (holdMs < MIN_STOP_LOSS_HOLD_MS || !isExtremeAdverse)) {
     throw new Error(
       `Stop-loss blocked for "${tradeId}": binary anti-whipsaw requires hold >= 2h AND extreme adverse (hold=${Math.round(holdMs / 60_000)}m, clv=${clvBps}bps, lossRatio=${(lossRatio * 100).toFixed(1)}%)`,
     );
   }
+  if (normalizedReason === 'capital-rotation' && holdMs < MIN_CAPITAL_ROTATION_HOLD_MS) {
+    throw new Error(
+      `Capital-rotation blocked for "${tradeId}": anti-churn requires hold >= 12h (hold=${Math.round(holdMs / 60_000)}m)`,
+    );
+  }
+  if (
+    normalizedReason === 'thesis-broken' &&
+    holdMs < MIN_THESIS_BROKEN_HOLD_MS &&
+    (opts.oracleEvidence?.trim().length ?? 0) < 15
+  ) {
+    throw new Error(
+      `Thesis-broken < 2h blocked for "${tradeId}": requires explicit primary-source oracleEvidence (>= 15 chars, hold=${Math.round(holdMs / 60_000)}m)`,
+    );
+  }
 
+  const exitTakerFee = round4(Math.max(0, feeRate));
   const ok = store.closeEarly(tradeId, {
     exitPrice,
     pnl,
@@ -146,6 +165,7 @@ export async function closeTradeEarlyLive(
     // mid the guards above just used, so the ledger stops carrying the stale
     // last-MTM-tick value after an early exit.
     mid,
+    exitTakerFee,
   });
   if (!ok) throw new Error(`Failed to close trade "${tradeId}"`);
 
