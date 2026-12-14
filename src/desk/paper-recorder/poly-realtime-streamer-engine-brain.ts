@@ -169,7 +169,7 @@ export class StreamerBrain extends StreamerWs {
       const openTrade = this.openTrades.get(task.tradeId);
       if (openTrade) {
         const isCalHold = String(openTrade.strategy || '').trim().toLowerCase() === 'calibration-hold';
-        if (isCalHold) {
+        if (isCalHold || this.disableMtmStopLoss) {
           // PM-LIVE-MUOCI: explicit return to prevent fall-through to entry evaluation.
           // While the tick guards now prevent calibration-hold re-audit tasks from being
           // enqueued, this defensive return ensures that if such a task ever existed,
@@ -216,7 +216,7 @@ export class StreamerBrain extends StreamerWs {
     const runCall = async (extra: Record<string, unknown>) => {
       const resp = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this.llmHeaders(),
         body: JSON.stringify({
           model: this.llmModel,
           messages: [

@@ -1,0 +1,277 @@
+#!/usr/bin/env node
+/**
+ * poly-quant-daemon.mjs — Direct Qwen4 :8090 Quant Daemon (0 CLI shell, 100% Paper Mode).
+ *
+ * Replaces the Claude Code CLI TUI trading loop (`polykit-metal ui`) with a single-process
+ * deterministic TypeScript quant engine (`PolyRealtimeStreamer`) talking directly to local
+ * Qwen4-35B-A3B (`http://127.0.0.1:8090/v1`) over HTTP JSON:
+ *   - 100% Paper Mode (`LIVE_TRADING_ENABLED=false`)
+ *   - 100% Maker-Only default (`makerOnly: true`, 0%-fee resting Maker Ambushes)
+ *   - Hold-to-resolution / TP-only (`disableMtmStopLoss: true`, zero MTM whipsaw stop-losses)
+ *   - Anchor-arm active gating (`cross-venue-price-transfer`, `catalyst-news-lag`,
+ *     `negrisk-structural-arb`, `weather-metar`; all other arms stay shadow-only)
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export const DEFAULT_ANCHOR_ARMS = Object.freeze([
+  'cross-venue-price-transfer',
+  'catalyst-news-lag',
+  'negrisk-structural-arb',
+  'weather-metar',
+]);
+
+function parseFiniteNum(raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+export function resolveQuantDaemonConfig(env = process.env) {
+  const repoRoot = path.resolve(env.POLYKIT_REPO_ROOT || path.resolve(__dirname, '..', '..'));
+  const dataHome = path.resolve(
+    env.POLYKIT_DATA_HOME || path.join(os.homedir(), '.local', 'share', 'polykit-metal'),
+  );
+  const stateDir = path.resolve(env.POLYKIT_STATE_DIR || path.join(dataHome, 'state'));
+  const port = Math.trunc(parseFiniteNum(env.POLYKIT_PORT, 8090));
+  if (port < 1 || port > 65535) {
+    throw new Error(`Quant daemon port out of range: ${port}`);
+  }
+  const host = String(env.POLYKIT_HOST || '127.0.0.1').trim();
+  if (!LOOPBACK_HOSTS.has(host)) {
+    throw new Error(`Quant daemon llm host must stay loopback, received ${host}`);
+  }
+  const llmUrl = String(env.POLYKIT_DAEMON_LLM_URL || `http://${host}:${port}/v1`).replace(/\/+$/, '');
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(llmUrl);
+  } catch {
+    throw new Error(`Invalid quant daemon llmUrl: ${llmUrl}`);
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error(`Quant daemon llmUrl protocol must be http/https, received ${parsedUrl.protocol}`);
+  }
+  if (!LOOPBACK_HOSTS.has(parsedUrl.hostname)) {
+    throw new Error(`Quant daemon llmUrl host must stay loopback, received ${parsedUrl.hostname}`);
+  }
+  const llmModel = String(env.POLYKIT_DAEMON_MODEL || 'Qwen4-35B-A3B').trim();
+  const apiKeyFile = path.resolve(env.POLYKIT_API_KEY_FILE || path.join(dataHome, 'api-key.secret'));
+  const dbPath = path.resolve(env.PAPER_TRADES_DB || path.join(repoRoot, 'data', 'paper-trades.db'));
+  const handoffPath = path.resolve(env.POLY_HANDOFF_PATH || path.join(repoRoot, 'data', 'poly-next-input.json'));
+  const anchorArmsRaw = String(env.POLYKIT_DAEMON_ANCHOR_ARMS || '').trim();
+  const activeAnchorArms = anchorArmsRaw
+    ? anchorArmsRaw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+    : [...DEFAULT_ANCHOR_ARMS];
+
+  return {
+    repoRoot,
+    dataHome,
+    stateDir,
+    llmUrl,
+    llmModel,
+    apiKeyFile,
+    dbPath,
+    handoffPath,
+    pidPath: path.join(stateDir, 'quant-daemon.pid'),
+    logPath: path.join(stateDir, 'quant-daemon.log'),
+    heartbeatPath: path.join(stateDir, 'quant-daemon.json'),
+    maxMarkets: Math.max(10, Math.trunc(parseFiniteNum(env.POLYKIT_DAEMON_MAX_MARKETS, 60))),
+    minEdge: Math.max(0.03, parseFiniteNum(env.POLYKIT_DAEMON_MIN_EDGE, 0.05)),
+    minConfidence: Math.max(0.5, parseFiniteNum(env.POLYKIT_DAEMON_MIN_CONF, 0.62)),
+    bankrollUsd: Math.max(100, parseFiniteNum(env.POLYKIT_DAEMON_BANKROLL_USD, 1000)),
+    activeAnchorArms,
+  };
+}
+
+export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readDaemonPid(pidPath) {
+  try {
+    if (!fs.existsSync(pidPath)) return null;
+    const pid = Number(fs.readFileSync(pidPath, 'utf8').trim());
+    return isPidAlive(pid) ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+function readApiKeySilent(apiKeyFile) {
+  try {
+    if (!apiKeyFile || !fs.existsSync(apiKeyFile)) return '';
+    return fs.readFileSync(apiKeyFile, 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+async function loadRuntimeModules(repoRoot) {
+  const distStreamer = path.join(repoRoot, 'dist', 'desk', 'paper-recorder', 'poly-realtime-streamer.js');
+  const distStore = path.join(repoRoot, 'dist', 'desk', 'paper-recorder', 'sqlite-paper-store.js');
+  if (fs.existsSync(distStreamer) && fs.existsSync(distStore)) {
+    const [streamerMod, storeMod] = await Promise.all([
+      import(pathToFileURL(distStreamer).href),
+      import(pathToFileURL(distStore).href),
+    ]);
+    return { PolyRealtimeStreamer: streamerMod.PolyRealtimeStreamer, SqlitePaperStore: storeMod.SqlitePaperStore };
+  }
+  const srcStreamer = path.join(repoRoot, 'src', 'desk', 'paper-recorder', 'poly-realtime-streamer.ts');
+  const srcStore = path.join(repoRoot, 'src', 'desk', 'paper-recorder', 'sqlite-paper-store.ts');
+  const [streamerMod, storeMod] = await Promise.all([
+    import(pathToFileURL(srcStreamer).href),
+    import(pathToFileURL(srcStore).href),
+  ]);
+  return { PolyRealtimeStreamer: streamerMod.PolyRealtimeStreamer, SqlitePaperStore: storeMod.SqlitePaperStore };
+}
+
+export async function cmdRun(cfg) {
+  process.env.LIVE_TRADING_ENABLED = 'false';
+  fs.mkdirSync(cfg.stateDir, { recursive: true, mode: 0o700 });
+  const existing = readDaemonPid(cfg.pidPath);
+  if (existing && existing !== process.pid) {
+    console.log(`[poly-quant-daemon] already running (pid=${existing})`);
+    return;
+  }
+  fs.writeFileSync(cfg.pidPath, `${process.pid}\n`, { mode: 0o600 });
+  const cleanupPid = () => {
+    try {
+      if (fs.existsSync(cfg.pidPath) && Number(fs.readFileSync(cfg.pidPath, 'utf8').trim()) === process.pid) {
+        fs.unlinkSync(cfg.pidPath);
+      }
+    } catch { /* ignore */ }
+  };
+  process.on('exit', cleanupPid);
+
+  const { PolyRealtimeStreamer, SqlitePaperStore } = await loadRuntimeModules(cfg.repoRoot);
+  const store = new SqlitePaperStore(cfg.dbPath);
+  const apiKey = readApiKeySilent(cfg.apiKeyFile);
+
+  console.log(
+    `[poly-quant-daemon] starting pid=${process.pid} mode=100%-paper-maker-only llm=${cfg.llmUrl} model=${cfg.llmModel} anchors=${cfg.activeAnchorArms.join(',')}`,
+  );
+  const streamer = new PolyRealtimeStreamer(store, {
+    llmUrl: cfg.llmUrl,
+    llmModel: cfg.llmModel,
+    llmApiKey: apiKey,
+    makerOnly: true,
+    disableMtmStopLoss: true,
+    activeAnchorArms: cfg.activeAnchorArms,
+    heartbeatFile: cfg.heartbeatPath,
+    handoffPath: cfg.handoffPath,
+    maxMarkets: cfg.maxMarkets,
+    minEdge: cfg.minEdge,
+    minConfidence: cfg.minConfidence,
+    bankrollUsd: cfg.bankrollUsd,
+  });
+
+  try {
+    await streamer.start();
+  } finally {
+    store.close();
+    cleanupPid();
+  }
+}
+
+export function cmdStart(cfg) {
+  fs.mkdirSync(cfg.stateDir, { recursive: true, mode: 0o700 });
+  const existing = readDaemonPid(cfg.pidPath);
+  if (existing) {
+    console.log(`[poly-quant-daemon] already running (pid=${existing})`);
+    return { started: false, pid: existing };
+  }
+  const outFd = fs.openSync(cfg.logPath, 'a', 0o600);
+  const child = spawn(process.execPath, ['--no-warnings', __filename, 'run'], {
+    cwd: cfg.repoRoot,
+    detached: true,
+    stdio: ['ignore', outFd, outFd],
+    env: {
+      ...process.env,
+      LIVE_TRADING_ENABLED: 'false',
+      POLYKIT_REPO_ROOT: cfg.repoRoot,
+      POLYKIT_STATE_DIR: cfg.stateDir,
+    },
+  });
+  child.unref();
+  fs.closeSync(outFd);
+  console.log(`[poly-quant-daemon] started pid=${child.pid} log=${cfg.logPath}`);
+  return { started: true, pid: child.pid };
+}
+
+export function cmdStop(cfg) {
+  const pid = readDaemonPid(cfg.pidPath);
+  if (!pid) {
+    try { if (fs.existsSync(cfg.pidPath)) fs.unlinkSync(cfg.pidPath); } catch { /* ignore */ }
+    console.log('[poly-quant-daemon] not running');
+    return { stopped: false, pid: null };
+  }
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch { /* already gone */ }
+  console.log(`[poly-quant-daemon] sent SIGTERM to pid=${pid}`);
+  return { stopped: true, pid };
+}
+
+export function cmdStatus(cfg) {
+  const pid = readDaemonPid(cfg.pidPath);
+  let heartbeat = null;
+  try {
+    if (fs.existsSync(cfg.heartbeatPath)) {
+      heartbeat = JSON.parse(fs.readFileSync(cfg.heartbeatPath, 'utf8'));
+    }
+  } catch { /* ignore */ }
+  const status = {
+    running: Boolean(pid),
+    pid,
+    mode: '100%-paper-maker-only',
+    llmUrl: cfg.llmUrl,
+    heartbeatPath: cfg.heartbeatPath,
+    heartbeat,
+  };
+  console.log(JSON.stringify(status, null, 2));
+  return status;
+}
+
+async function main() {
+  const sub = process.argv[2] || 'status';
+  const cfg = resolveQuantDaemonConfig(process.env);
+  switch (sub) {
+    case 'run':
+      await cmdRun(cfg);
+      break;
+    case 'start':
+      cmdStart(cfg);
+      break;
+    case 'stop':
+      cmdStop(cfg);
+      break;
+    case 'status':
+      cmdStatus(cfg);
+      break;
+    default:
+      console.log('Usage: poly-quant-daemon <start|stop|status|run>');
+      process.exit(2);
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main().catch((err) => {
+    console.error(`[poly-quant-daemon] ERROR: ${err?.message || err}`);
+    process.exit(1);
+  });
+}

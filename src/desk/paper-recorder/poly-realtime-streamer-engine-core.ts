@@ -8,6 +8,8 @@
  * -> Watch -> Lifecycle, which the final `PolyRealtimeStreamer` class extends
  * verbatim.
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import WebSocket from 'ws';
 import { logger } from '../../shared/utils/logger';
 import type { FairValueRow, PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
@@ -41,6 +43,11 @@ export class StreamerCore {
   protected readonly batchBooksFetcher?: BatchBooksFetcher;
   /** PM-LIVE-LINTER (wave 90): handoff file backing starvation detection in the live loop. */
   protected handoffPath: string;
+  protected readonly llmApiKey: string;
+  protected readonly makerOnly: boolean;
+  protected readonly disableMtmStopLoss: boolean;
+  protected readonly activeAnchorArms?: readonly string[];
+  protected readonly heartbeatFile?: string;
   protected readonly pendingAsyncOps = new Set<Promise<unknown>>();
   protected onWatchEvent?: (ev: {
     trigger: WatchTriggerEvent;
@@ -104,6 +111,44 @@ export class StreamerCore {
     this.marketFetcher = opts.marketFetcher;
     this.batchBooksFetcher = opts.batchBooksFetcher;
     this.handoffPath = opts.handoffPath ?? DEFAULT_POLY_HANDOFF_PATH;
+    this.llmApiKey = String(opts.llmApiKey ?? '').trim();
+    this.makerOnly = opts.makerOnly === true;
+    this.disableMtmStopLoss = opts.disableMtmStopLoss === true;
+    this.activeAnchorArms = opts.activeAnchorArms;
+    this.heartbeatFile = opts.heartbeatFile;
+  }
+
+  protected llmHeaders(): Record<string, string> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.llmApiKey) headers.Authorization = `Bearer ${this.llmApiKey}`;
+    return headers;
+  }
+
+  protected writeHeartbeat(now = Date.now()): void {
+    if (!this.heartbeatFile) return;
+    try {
+      fs.mkdirSync(path.dirname(this.heartbeatFile), { recursive: true, mode: 0o700 });
+      const payload = {
+        pid: process.pid,
+        updatedAt: new Date(now).toISOString(),
+        updatedAtMs: now,
+        mode: this.makerOnly ? 'maker-only-daemon' : 'streamer',
+        disableMtmStopLoss: this.disableMtmStopLoss,
+        llmUrl: this.llmUrl,
+        llmModel: this.llmModel,
+        trackedMarkets: this.marketsByCondition.size,
+        openTrades: this.openTrades.size,
+        wsMessages: this.wsMessagesCount,
+        binanceTicks: this.binanceTicksCount,
+        qwenCalibrations: this.qwenCalibrationsCount,
+        sniperEntries: this.sniperEntriesCount,
+      };
+      const tmp = `${this.heartbeatFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+      fs.renameSync(tmp, this.heartbeatFile);
+    } catch {
+      // Non-fatal heartbeat write
+    }
   }
 
   /** PM-LIVE-LINTER (wave 90): read the cross-session handoff defensively. */

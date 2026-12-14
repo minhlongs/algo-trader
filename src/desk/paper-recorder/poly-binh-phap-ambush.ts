@@ -10,7 +10,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
 import { computeWarPosture, resolveEffectiveBankrollUsd } from './poly-binh-phap-engine';
-import { validateThesisSideConsistency } from './poly-realtime-streamer';
+import { validateThesisSideConsistency } from './poly-realtime-streamer-risk-guards';
 import { inspectMarketLive, type MarketInspectionReport } from './poly-desk-inspector';
 import { evaluateMakerQuoteMaintenance } from './poly-cross-venue-transfer-engine';
 import { computeMicrostructureToxicity } from './poly-cross-venue-microprice';

@@ -32,6 +32,16 @@ export interface PolyStreamerOptions {
   batchBooksFetcher?: BatchBooksFetcher;
   /** PM-LIVE-LINTER (wave 90): handoff file used for starvation-streak detection. */
   handoffPath?: string;
+  /** Optional Bearer API key for local Metal `:8090` `/v1/chat/completions` auth (never logged). */
+  llmApiKey?: string;
+  /** When true, route all daemon entries through 0%-fee resting Maker Ambushes (never cross spread as Taker). */
+  makerOnly?: boolean;
+  /** When true, disable MTM stop-loss / thesis-broken early exits so binary positions hold to resolution or TP. */
+  disableMtmStopLoss?: boolean;
+  /** Strategy arms permitted to place active paper Maker Ambushes; all other arms stay shadow-only. */
+  activeAnchorArms?: readonly string[];
+  /** Optional atomic JSON heartbeat path updated every maintenance cycle for daemon liveness checks. */
+  heartbeatFile?: string;
 }
 
 export type WatchTriggerEvent =
