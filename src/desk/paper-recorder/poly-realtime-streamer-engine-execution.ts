@@ -6,6 +6,7 @@
  * source. Bodies verbatim from poly-realtime-streamer-engine.ts.
  */
 import { attemptLiveOrderbookEntry } from './poly-realtime-streamer-entry-gate';
+import { attemptMakerOnlyDaemonEntry } from './poly-quant-daemon-maker-router';
 import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
 import { computeBestBid } from './poly-desk-inspector';
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
@@ -22,15 +23,25 @@ export class StreamerExecution extends StreamerUniverse {
     }
     this.inFlightEntries.add(candidate.conditionId);
     try {
-      const outcome = await attemptLiveOrderbookEntry(this.store, candidate, {
-        now,
-        minEdge: this.minEdge,
-        minConfidence: this.minConfidence,
-        bankrollUsd: this.bankrollUsd,
-        maxOpenPositions: this.maxOpenPositions,
-        cooldownMap: this.cooldownMap,
-        batchBooksFetcher: this.batchBooksFetcher,
-      });
+      const outcome = this.makerOnly
+        ? await attemptMakerOnlyDaemonEntry(this.store, candidate, {
+            now,
+            minEdge: this.minEdge,
+            minConfidence: this.minConfidence,
+            bankrollUsd: this.bankrollUsd,
+            activeAnchorArms: this.activeAnchorArms,
+            cooldownMap: this.cooldownMap,
+            batchBooksFetcher: this.batchBooksFetcher,
+          })
+        : await attemptLiveOrderbookEntry(this.store, candidate, {
+            now,
+            minEdge: this.minEdge,
+            minConfidence: this.minConfidence,
+            bankrollUsd: this.bankrollUsd,
+            maxOpenPositions: this.maxOpenPositions,
+            cooldownMap: this.cooldownMap,
+            batchBooksFetcher: this.batchBooksFetcher,
+          });
       if (outcome.entered) {
         if (candidate.triggerSource === 'ws-fair-sniper') this.sniperEntriesCount++;
         if (candidate.triggerSource === 'ws-barrier-quant') this.barrierEntriesCount++;

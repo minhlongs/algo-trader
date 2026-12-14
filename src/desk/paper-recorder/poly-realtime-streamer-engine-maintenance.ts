@@ -7,7 +7,8 @@
  * poly-realtime-streamer-engine.ts.
  */
 import { logger } from '../../shared/utils/logger';
-import { resolveOpenPaperTrades } from './resolution-tracker';
+import { sweepAndFillMakerAmbushes } from './poly-binh-phap-ambush';
+import { backfillClosedTradeResolutions, resolveOpenPaperTrades } from './resolution-tracker';
 import { evaluateStrategyTournament, evolveStrategyArm, type StrategyLeaderboardEntry } from './strategy-tournament';
 import { StreamerBrain } from './poly-realtime-streamer-engine-brain';
 
@@ -54,6 +55,21 @@ export class StreamerMaintenance extends StreamerBrain {
     } catch (err) {
       logger.warn('[MAINT:ERR] CLOB resolve pass failed (cycle continues)', errCtx(err));
     }
+    if (this.makerOnly) {
+      try {
+        const filled = await sweepAndFillMakerAmbushes(this.store, { nowMs: now });
+        if (filled.length > 0) {
+          logger.info(`[MAKER:FILL] Filled ${filled.length} resting 0%-fee Maker Ambush(es)`);
+        }
+      } catch (err) {
+        logger.warn('[MAINT:ERR] Maker ambush sweep failed (cycle continues)', errCtx(err));
+      }
+      try {
+        await backfillClosedTradeResolutions(this.store);
+      } catch (err) {
+        logger.warn('[MAINT:ERR] Resolution backfill failed (cycle continues)', errCtx(err));
+      }
+    }
     try {
       this.syncOpenTradesCache();
     } catch (err) {
@@ -75,6 +91,7 @@ export class StreamerMaintenance extends StreamerBrain {
     } catch (err) {
       logger.warn('[MAINT:ERR] market universe refresh failed (cycle continues)', errCtx(err));
     }
+    this.writeHeartbeat(now);
   }
 
   private async autoMutatePrunedArms(board: StrategyLeaderboardEntry[], now: number): Promise<void> {
@@ -90,7 +107,7 @@ export class StreamerMaintenance extends StreamerBrain {
       try {
         const resp = await fetch(`${this.llmUrl}/chat/completions`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.llmHeaders(),
           body: JSON.stringify({
             model: this.llmModel,
             messages: [

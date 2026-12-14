@@ -2047,6 +2047,12 @@ async function main() {
       const r = spawnSync(process.execPath, hudArgs, { stdio: 'inherit' });
       process.exit(r.status ?? 0);
     }
+    case 'daemon': {
+      const daemonScript = path.join(cfg.repoRoot, 'scripts', 'polykit-metal', 'poly-quant-daemon.mjs');
+      const daemonArgs = ['--no-warnings', daemonScript, ...(argv.slice(1).length ? argv.slice(1) : ['status'])];
+      const r = spawnSync(process.execPath, daemonArgs, { stdio: 'inherit' });
+      process.exit(r.status ?? 0);
+    }
     case 'harness-manifest': {
       const hooksDir = path.dirname(cfg.riskGuardHookPath);
       const manifest = computeHarnessManifest(cfg.harnessDir, hooksDir);

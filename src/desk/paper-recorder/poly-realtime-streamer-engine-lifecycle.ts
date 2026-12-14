@@ -29,6 +29,7 @@ export class StreamerLifecycle extends StreamerWatch {
     if (!this.disableBinanceWs) {
       this.connectBinanceWs();
     }
+    this.writeHeartbeat(now);
 
     this.timers.push(setInterval(() => this.flushMtmSnapshot(), 15_000));
     this.timers.push(setInterval(() => this.logHeartbeat(), 30_000));

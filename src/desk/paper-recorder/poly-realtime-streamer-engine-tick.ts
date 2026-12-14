@@ -69,7 +69,7 @@ export class StreamerTick extends StreamerExecution {
             question: tm.question,
           },
         });
-        if (!isCalibrationHold) {
+        if (!isCalibrationHold && !this.disableMtmStopLoss) {
           const lastAudit = this.reauditCooldown.get(trade.id) ?? 0;
           if (now - lastAudit > 10 * 60_000) {
             this.reauditCooldown.set(trade.id, now);
@@ -108,7 +108,7 @@ export class StreamerTick extends StreamerExecution {
             question: tm.question,
           },
         });
-        if (!isCalibrationHold) {
+        if (!isCalibrationHold && !this.disableMtmStopLoss) {
           const earlyKey = `${trade.id}:early`;
           const lastEarlyAudit = this.reauditCooldown.get(earlyKey) ?? 0;
           if (now - lastEarlyAudit > 10 * 60_000) {
