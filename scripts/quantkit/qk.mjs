@@ -133,12 +133,17 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
 
   if (group === 'poly') {
     const lic = readAndVerifyLocalLicense({ licensePath, requiredKit: 'polykit', machineHash });
-    const isStartCmd = sub === 'daemon' && (rest[0] === 'start' || rest[0] === 'run');
-    if (isStartCmd && !lic.allowEntries) {
+    const isReadOnlyOrStop =
+      sub === 'hud' ||
+      sub === 'status' ||
+      sub === 'doctor' ||
+      sub === 'stop' ||
+      (sub === 'daemon' && (rest[0] === 'status' || rest[0] === 'stop'));
+    if (!isReadOnlyOrStop && !lic.allowEntries) {
       outResult(
         { ok: false, status: lic.status, closeOnly: lic.closeOnly, reason: lic.reason },
         asJson,
-        [`[qk] PolyKit start blocked (${lic.status}): ${lic.reason}. Run \`qk auth activate <key>\`.`],
+        [`[qk] PolyKit command blocked (${lic.status}): ${lic.reason}. Run \`qk auth activate <key>\`.`],
       );
       return lic.exitCode;
     }

@@ -371,17 +371,14 @@ export async function pollMetalTelemetryAsync({ stateDir, dataHome, gatewayPort 
   return out;
 }
 
-export function toggleDaemonPause(stateDir) {
+export function toggleDaemonPause(stateDir, { licenseStatus } = {}) {
   if (!stateDir) return { paused: false };
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const pausePath = path.join(stateDir, 'quant-daemon.pause');
   if (fs.existsSync(pausePath)) {
-    const content = readFirstLineQuiet(pausePath);
-    if (content.includes('license-close-only:')) {
-      const lic = readLicenseHudStatus();
-      if (!lic.allowEntries) {
-        return { paused: true, lockedByLicense: true };
-      }
+    const lic = licenseStatus ?? readLicenseHudStatus();
+    if (!lic.allowEntries) {
+      return { paused: true, lockedByLicense: true };
     }
     fs.unlinkSync(pausePath);
     return { paused: false };
