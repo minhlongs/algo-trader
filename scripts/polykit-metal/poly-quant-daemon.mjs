@@ -37,11 +37,42 @@ function parseFiniteNum(raw, fallback) {
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const ALLOWED_BYOK_HOSTS = new Set([
+  'openrouter.ai',
+  'api.openai.com',
+  'api.anthropic.com',
+  'api.deepseek.com',
+  'dashscope.aliyuncs.com',
+  'dashscope-intl.aliyuncs.com',
+  'generativelanguage.googleapis.com',
+]);
+
+const BYOK_PROVIDER_DEFAULTS = {
+  openrouter: { url: 'https://openrouter.ai/api/v1', model: 'qwen/qwen3-30b-a3b' },
+  openai: { url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  anthropic: { url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5' },
+  deepseek: { url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  dashscope: { url: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+};
+
+function readByokProviderConfig(env = process.env) {
+  const home = env.HOME || os.homedir();
+  const cfgPath = env.QUANTKIT_PROVIDER_CONFIG || path.join(home, '.config', 'quantkit', 'provider.json');
+  try {
+    if (!fs.existsSync(cfgPath)) return null;
+    const st = fs.lstatSync(cfgPath);
+    if (!st.isFile() || st.isSymbolicLink() || ((st.mode & 0o077) !== 0)) return null;
+    const data = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    return data && typeof data === 'object' ? data : null;
+  } catch {
+    return null;
+  }
+}
 
 export function resolveQuantDaemonConfig(env = process.env) {
   const repoRoot = path.resolve(env.POLYKIT_REPO_ROOT || path.resolve(__dirname, '..', '..'));
   const dataHome = path.resolve(
-    env.POLYKIT_DATA_HOME || path.join(os.homedir(), '.local', 'share', 'polykit-metal'),
+    env.POLYKIT_DATA_HOME || path.join(env.HOME || os.homedir(), '.local', 'share', 'polykit-metal'),
   );
   const stateDir = path.resolve(env.POLYKIT_STATE_DIR || path.join(dataHome, 'state'));
   const gatewayPort = Math.trunc(parseFiniteNum(env.POLYKIT_GATEWAY_PORT, 8091));
@@ -55,7 +86,14 @@ export function resolveQuantDaemonConfig(env = process.env) {
   if (!LOOPBACK_HOSTS.has(host)) {
     throw new Error(`Quant daemon llm host must stay loopback, received ${host}`);
   }
-  const llmUrl = String(env.POLYKIT_DAEMON_LLM_URL || `http://${host}:${explicitPort}/v1`).replace(/\/+$/, '');
+
+  const byokCfg = readByokProviderConfig(env);
+  const useByok = !env.POLYKIT_DAEMON_LLM_URL && byokCfg && byokCfg.mode === 'cloud-byok';
+  const byokDefaults = useByok ? (BYOK_PROVIDER_DEFAULTS[String(byokCfg.provider || 'openrouter').toLowerCase()] || BYOK_PROVIDER_DEFAULTS.openrouter) : null;
+  const llmUrl = String(
+    env.POLYKIT_DAEMON_LLM_URL || (useByok ? (byokCfg.baseUrl || byokDefaults.url) : `http://${host}:${explicitPort}/v1`),
+  ).replace(/\/+$/, '');
+
   let parsedUrl;
   try {
     parsedUrl = new URL(llmUrl);
@@ -65,12 +103,18 @@ export function resolveQuantDaemonConfig(env = process.env) {
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
     throw new Error(`Quant daemon llmUrl protocol must be http/https, received ${parsedUrl.protocol}`);
   }
-  if (!LOOPBACK_HOSTS.has(parsedUrl.hostname)) {
-    throw new Error(`Quant daemon llmUrl host must stay loopback, received ${parsedUrl.hostname}`);
+  const isLoopback = LOOPBACK_HOSTS.has(parsedUrl.hostname);
+  const isAllowedByok = parsedUrl.protocol === 'https:' && ALLOWED_BYOK_HOSTS.has(parsedUrl.hostname.toLowerCase());
+  if (!isLoopback && !isAllowedByok) {
+    throw new Error(`Quant daemon llmUrl host must be loopback or allowlisted HTTPS BYOK provider, received ${parsedUrl.hostname}`);
   }
-  const llmModel = String(env.POLYKIT_DAEMON_MODEL || 'Qwen4-35B-A3B').trim();
+  const llmModel = String(
+    env.POLYKIT_DAEMON_MODEL || (useByok ? (byokCfg.model || byokDefaults.model) : 'Qwen4-35B-A3B'),
+  ).trim();
+  const byokApiKey = useByok && typeof byokCfg.apiKey === 'string' ? byokCfg.apiKey.trim() : '';
   const apiKeyFile = path.resolve(env.POLYKIT_API_KEY_FILE || path.join(dataHome, 'api-key.secret'));
-  const dbPath = path.resolve(env.PAPER_TRADES_DB || path.join(repoRoot, 'data', 'paper-trades.db'));
+  const repoDb = path.join(repoRoot, 'data', 'paper-trades.db');
+  const dbPath = path.resolve(env.PAPER_TRADES_DB || (fs.existsSync(path.dirname(repoDb)) ? repoDb : path.join(dataHome, 'paper-trades.db')));
   const handoffPath = path.resolve(env.POLY_HANDOFF_PATH || path.join(repoRoot, 'data', 'poly-next-input.json'));
   const anchorArmsRaw = String(env.POLYKIT_DAEMON_ANCHOR_ARMS || '').trim();
   const activeAnchorArms = anchorArmsRaw
@@ -83,6 +127,7 @@ export function resolveQuantDaemonConfig(env = process.env) {
     stateDir,
     llmUrl,
     llmModel,
+    byokApiKey,
     apiKeyFile,
     dbPath,
     handoffPath,
@@ -130,6 +175,15 @@ function readApiKeySilent(apiKeyFile) {
 }
 
 async function loadRuntimeModules(repoRoot) {
+  const bundled = path.join(__dirname, 'poly-daemon-bundle.mjs');
+  if (fs.existsSync(bundled)) {
+    const mod = await import(pathToFileURL(bundled).href);
+    return {
+      PolyRealtimeStreamer: mod.PolyRealtimeStreamer,
+      SqlitePaperStore: mod.SqlitePaperStore,
+      createPolyDaemonExecutionRuntime: mod.createPolyDaemonExecutionRuntime ?? null,
+    };
+  }
   const distStreamer = path.join(repoRoot, 'dist', 'desk', 'paper-recorder', 'poly-realtime-streamer.js');
   const distStore = path.join(repoRoot, 'dist', 'desk', 'paper-recorder', 'sqlite-paper-store.js');
   const distWiring = path.join(repoRoot, 'dist', 'desk', 'polymarket', 'poly-live-daemon-wiring.js');
@@ -195,7 +249,7 @@ export async function cmdRun(cfg) {
 
   const { PolyRealtimeStreamer, SqlitePaperStore, createPolyDaemonExecutionRuntime } = await loadRuntimeModules(cfg.repoRoot);
   const store = new SqlitePaperStore(cfg.dbPath);
-  const apiKey = readApiKeySilent(cfg.apiKeyFile);
+  const apiKey = cfg.byokApiKey || readApiKeySilent(cfg.apiKeyFile);
   const execRuntime = createPolyDaemonExecutionRuntime
     ? createPolyDaemonExecutionRuntime({
         repoRoot: cfg.repoRoot,

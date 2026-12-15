@@ -24,10 +24,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install build toolchain (for self-contained esbuild daemon bundle)
+        run: pnpm install --frozen-lockfile
 
       - name: Run QuantKit test suite
         run: node --no-warnings --test scripts/quantkit/__tests__/*.test.mjs
@@ -78,6 +87,8 @@ jobs:
           sh /tmp/qk-release/install.sh
           HOME="$TMP_HOME" "$TMP_HOME/.local/bin/qk" auth machine-id --json
           HOME="$TMP_HOME" "$TMP_HOME/.local/bin/qk" kit validate --json
+          HOME="$TMP_HOME" "$TMP_HOME/.local/bin/qk" poly daemon status
+          test -L "$TMP_HOME/.local/share/quantkit/current"
           rm -rf "$TMP_HOME"
 
       - name: Upload release bundle artifact

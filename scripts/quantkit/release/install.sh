@@ -3,9 +3,9 @@
 set -eu
 
 QUANTKIT_REPO="${QUANTKIT_REPO:-minhlongs/algo-trader}"
-QUANTKIT_VERSION="${QUANTKIT_VERSION:-1.0.0}"
-QUANTKIT_INSTALL_DIR="${QUANTKIT_INSTALL_DIR:-$HOME/.local/share/quantkit/runtime}"
-QUANTKIT_INSTALL_DIR="${QUANTKIT_INSTALL_DIR%/}"
+QUANTKIT_VERSION="${QUANTKIT_VERSION:-1.2.0}"
+QUANTKIT_STATE_DIR="${QUANTKIT_STATE_DIR:-$HOME/.local/share/quantkit}"
+QUANTKIT_STATE_DIR="${QUANTKIT_STATE_DIR%/}"
 QUANTKIT_BIN_DIR="${QUANTKIT_BIN_DIR:-$HOME/.local/bin}"
 
 fail() {
@@ -13,13 +13,16 @@ fail() {
   exit 1
 }
 
-# 1. Verify Node.js >= 20 is installed (signed by Apple/Node.js Foundation on macOS)
+# 1. Verify Node.js >= 22.5 and built-in node:sqlite (required by standalone PolyKit daemon)
 if ! command -v node >/dev/null 2>&1; then
-  fail "Node.js >= 20 is required. On macOS run: brew install node"
+  fail "Node.js >= 22.5 is required. On macOS run: brew install node"
 fi
-NODE_MAJOR=$(node -p "Number(process.versions.node.split('.')[0])" 2>/dev/null || echo 0)
-if [ "$NODE_MAJOR" -lt 20 ]; then
-  fail "Node.js >= 20 is required (found $(node -v)). Run: brew upgrade node"
+NODE_OK=$(node -e "const [maj,min]=process.versions.node.split('.').map(Number); process.stdout.write(maj>22||(maj===22&&min>=5)?'1':'0')" 2>/dev/null || echo 0)
+if [ "$NODE_OK" != "1" ]; then
+  fail "Node.js >= 22.5 is required for built-in node:sqlite (found $(node -v)). Run: brew upgrade node"
+fi
+if ! node --no-warnings -e "import('node:sqlite').then(()=>process.exit(0)).catch(()=>process.exit(1))" 2>/dev/null; then
+  fail "Node.js built-in node:sqlite module unavailable ($(node -v)). Upgrade to Node.js >= 22.5."
 fi
 
 # 2. Pick SHA-256 checker
@@ -70,28 +73,35 @@ if [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
 fi
 printf '[quantkit-install] SHA-256 verified: %s\n' "$ACTUAL_SHA"
 
-# 5. Extract and install atomically
+# 5. Extract into OTA-aligned releases/<version> and swap `current` symlink atomically
 EXTRACT_DIR="${TMP_DIR}/extract"
 mkdir -p "$EXTRACT_DIR"
 tar -xzf "$TARBALL_PATH" -C "$EXTRACT_DIR"
 PKG_DIR="${EXTRACT_DIR}/${TARBALL_NAME%.tar.gz}"
 [ -f "${PKG_DIR}/scripts/quantkit/qk.mjs" ] || fail "Invalid tarball layout: scripts/quantkit/qk.mjs missing"
 
-mkdir -p "$(dirname "$QUANTKIT_INSTALL_DIR")" "$QUANTKIT_BIN_DIR"
-STAGE_TARGET="${QUANTKIT_INSTALL_DIR}.new.$$"
+RELEASES_DIR="${QUANTKIT_STATE_DIR}/releases"
+RELEASE_TARGET="${RELEASES_DIR}/${QUANTKIT_VERSION}"
+CURRENT_LINK="${QUANTKIT_STATE_DIR}/current"
+mkdir -p "$RELEASES_DIR" "$QUANTKIT_BIN_DIR"
+STAGE_TARGET="${RELEASE_TARGET}.new.$$"
 rm -rf "$STAGE_TARGET"
 cp -R "$PKG_DIR" "$STAGE_TARGET"
-rm -rf "$QUANTKIT_INSTALL_DIR"
-mv "$STAGE_TARGET" "$QUANTKIT_INSTALL_DIR"
+rm -rf "$RELEASE_TARGET"
+mv "$STAGE_TARGET" "$RELEASE_TARGET"
 
-# 6. Install wrapper executable at ~/.local/bin/qk (no quarantine, runs signed node)
+TMP_LINK="${CURRENT_LINK}.tmp.$$"
+ln -sfn "$RELEASE_TARGET" "$TMP_LINK"
+node -e "require('node:fs').renameSync(process.argv[1], process.argv[2]);" "$TMP_LINK" "$CURRENT_LINK"
+
+# 6. Install wrapper executable at ~/.local/bin/qk pointing to OTA `current` symlink
 cat > "${QUANTKIT_BIN_DIR}/qk" <<EOF
 #!/bin/sh
-exec node --no-warnings "${QUANTKIT_INSTALL_DIR}/scripts/quantkit/qk.mjs" "\$@"
+exec node --no-warnings "${CURRENT_LINK}/scripts/quantkit/qk.mjs" "\$@"
 EOF
 chmod 755 "${QUANTKIT_BIN_DIR}/qk"
 
-printf '[quantkit-install] Installed QuantKit v%s -> %s\n' "$QUANTKIT_VERSION" "${QUANTKIT_BIN_DIR}/qk"
+printf '[quantkit-install] Installed QuantKit v%s -> %s (current -> %s)\n' "$QUANTKIT_VERSION" "${QUANTKIT_BIN_DIR}/qk" "$RELEASE_TARGET"
 
 case ":${PATH:-}:" in
   *":${QUANTKIT_BIN_DIR}:"*) ;;
