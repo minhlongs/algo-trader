@@ -1,0 +1,261 @@
+import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { SqlitePaperStore } from '../sqlite-paper-store';
+import {
+  evaluateCryptoCandleFavoriteSignal,
+  evaluateDualShadowFill,
+  evaluateSingleArmGoLiveGate,
+  normalizeEventDedupeKey,
+  QUANT_MATH_DEVIL_EXEMPT_ARMS,
+} from '../poly-rea-fast-fail';
+import {
+  attemptMakerOnlyDaemonEntry,
+  DEFAULT_ANCHOR_ACTIVE_ARMS,
+  resolveDaemonEntryMode,
+} from '../poly-quant-daemon-maker-router';
+
+describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe + Single-Arm Gate)', () => {
+  it('promotes barrier-vol-quant to active, demotes catalyst-news-lag to shadow, and exempts quant-math arms from LLM Devil', () => {
+    expect(DEFAULT_ANCHOR_ACTIVE_ARMS).toContain('barrier-vol-quant');
+    expect(DEFAULT_ANCHOR_ACTIVE_ARMS).not.toContain('catalyst-news-lag');
+    expect(resolveDaemonEntryMode('barrier-vol-quant')).toBe('active');
+    expect(resolveDaemonEntryMode('catalyst-news-lag')).toBe('shadow');
+    expect(resolveDaemonEntryMode('crypto-candle-favorite-maker')).toBe('shadow');
+    expect(QUANT_MATH_DEVIL_EXEMPT_ARMS.has('barrier-vol-quant')).toBe(true);
+    expect(QUANT_MATH_DEVIL_EXEMPT_ARMS.has('crypto-candle-favorite-maker')).toBe(true);
+  });
+
+  it('evaluates mo-money late-window passive maker favorite signals (>=0.50 only)', () => {
+    const valid = evaluateCryptoCandleFavoriteSignal({
+      candleDurationSec: 300,
+      remainingSec: 90,
+      side: 'YES',
+      bestBid: 0.62,
+      bestAsk: 0.65,
+      fairProbSide: 0.72,
+    });
+    expect(valid.enter).toBe(true);
+    expect(valid.limitPrice).toBeLessThan(0.65);
+    expect(valid.limitPrice).toBeGreaterThanOrEqual(0.50);
+
+    // Rejects sub-0.50 longshots
+    const longshot = evaluateCryptoCandleFavoriteSignal({
+      candleDurationSec: 300,
+      remainingSec: 90,
+      side: 'YES',
+      bestBid: 0.30,
+      bestAsk: 0.35,
+      fairProbSide: 0.45,
+    });
+    expect(longshot.enter).toBe(false);
+
+    // Rejects early window (>120s left on 5m candle)
+    const early = evaluateCryptoCandleFavoriteSignal({
+      candleDurationSec: 300,
+      remainingSec: 250,
+      side: 'YES',
+      bestBid: 0.62,
+      bestAsk: 0.65,
+      fairProbSide: 0.72,
+    });
+    expect(early.enter).toBe(false);
+  });
+
+  it('evaluates Uncapped $1 Dual Shadow Book: Taker pure alpha vs Strict-Cross Maker (>=1 tick cross)', () => {
+    // Touching limitPrice (0.60) does NOT fill strict-cross maker; must trade <= 0.59
+    const touchOnly = evaluateDualShadowFill({
+      limitPrice: 0.60,
+      bestAsk: 0.62,
+      minSubsequentTradePrice: 0.60,
+      outcomeWon: true,
+      midAfter5m: 0.63,
+    });
+    expect(touchOnly.makerStrictFilled).toBe(false);
+    expect(touchOnly.makerPnlPerDollar).toBe(0);
+    expect(touchOnly.takerPnlPerDollar).toBeGreaterThan(0);
+
+    // Strictly crossing to 0.59 fills maker and computes markout
+    const crossed = evaluateDualShadowFill({
+      limitPrice: 0.60,
+      bestAsk: 0.62,
+      minSubsequentTradePrice: 0.59,
+      outcomeWon: true,
+      midAfter5m: 0.64,
+      midAfter30m: 0.70,
+    });
+    expect(crossed.makerStrictFilled).toBe(true);
+    expect(crossed.makerPnlPerDollar).toBeCloseTo(1 / 0.6 - 1, 3);
+    expect(crossed.markout5mBps).toBe(400);
+    expect(crossed.markout30mBps).toBe(1000);
+  });
+
+  it('deduplicates NegRisk sister-market conversions by canonical event_id', () => {
+    const k1 = normalizeEventDedupeKey({
+      id: 't1',
+      market_id: '0xabc:trump',
+      strategy: 'negrisk-structural-arb',
+      resolution_source: 'event:gop-2028',
+    });
+    const k2 = normalizeEventDedupeKey({
+      id: 't2',
+      market_id: '0xdef:desantis',
+      strategy: 'negrisk-structural-arb',
+      resolution_source: 'event:gop-2028',
+    });
+    expect(k1).toBe('negrisk:gop-2028');
+    expect(k2).toBe('negrisk:gop-2028');
+
+    const regular = normalizeEventDedupeKey({
+      id: 't3',
+      market_id: '0x123',
+      strategy: 'barrier-vol-quant',
+    });
+    expect(regular).toBe('0x123');
+  });
+
+  it('evaluates Single-Arm Go-Live Gate (GO_MICRO_LIVE vs KILL_EARLY)', () => {
+    const goodSamples = Array.from({ length: 160 }, (_, i) => ({
+      eventId: `ev-${i % 90}`,
+      dayKey: `2026-12-${String((i % 14) + 1).padStart(2, '0')}`,
+      pnlUsd: i % 4 === 0 ? -1 : 0.65,
+      stakeUsd: 1,
+      clvBps: 180 + (i % 5) * 15,
+      makerQuoted: true,
+      makerStrictFilled: i % 3 !== 0,
+      markoutBps: 15,
+    }));
+    const go = evaluateSingleArmGoLiveGate(goodSamples, 1000);
+    expect(go.status).toBe('GO_MICRO_LIVE');
+    expect(go.uniqueEvents).toBe(90);
+    expect(go.clusterTStat).toBeGreaterThanOrEqual(2.5);
+    expect(go.failedChecks).toEqual([]);
+
+    const toxicSamples = Array.from({ length: 80 }, (_, i) => ({
+      eventId: `ev-${i}`,
+      dayKey: `2026-12-${String((i % 7) + 1).padStart(2, '0')}`,
+      pnlUsd: -0.5,
+      stakeUsd: 1,
+      clvBps: -40,
+      makerQuoted: true,
+      makerStrictFilled: i % 2 === 0,
+      markoutBps: -80,
+    }));
+    const killed = evaluateSingleArmGoLiveGate(toxicSamples, 1000);
+    expect(killed.status).toBe('KILL_EARLY');
+
+    // NaN inputs must fail closed (never silently pass checks)
+    const nanSamples = goodSamples.map((s, i) => (i === 0 ? { ...s, clvBps: Number.NaN } : s));
+    const nanRes = evaluateSingleArmGoLiveGate(nanSamples, 1000);
+    expect(nanRes.status).not.toBe('GO_MICRO_LIVE');
+    expect(nanRes.failedChecks.some((c) => c.startsWith('meanClvBps='))).toBe(true);
+  });
+
+  it('enforces favorite-only floor, quant-math Devil bypass, and $1 uncapped shadow sizing in maker router', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-rea-router-'));
+    const store = new SqlitePaperStore(path.join(tmpDir, 'paper-trades.db'));
+    const now = Date.parse('2026-12-16T00:00:00Z');
+    const makeBooks = (yesBid: number, yesAsk: number) => async () =>
+      new Map([
+        ['tok-y', { bids: [{ price: String(yesBid), size: '500' }], asks: [{ price: String(yesAsk), size: '500' }] }],
+        ['tok-n', { bids: [{ price: String(1 - yesAsk), size: '500' }], asks: [{ price: String(1 - yesBid), size: '500' }] }],
+      ]);
+    const throwingDevil = async () => {
+      throw new Error('devil should be bypassed for quant-math arms');
+    };
+    try {
+      // (a) barrier-vol-quant with limitPrice < 0.50 is rejected by favorite-only floor
+      const sub50 = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xrea-sub50',
+          question: 'Will BTC be above $120k by Friday?',
+          description: 'Resolves YES if official Binance BTC/USDT 1m close price exceeds $120,000 at 23:59 UTC.',
+          endDateIso: '2026-12-18T00:00:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.42,
+          confidence: 0.85,
+          strategyArm: 'barrier-vol-quant',
+          thesis: 'Barrier probability model prices YES above ask',
+          triggerSource: 'qwen-news',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: makeBooks(0.24, 0.26), devilReviewer: throwingDevil },
+      );
+      expect(sub50.entered).toBe(false);
+      if (!sub50.entered) expect(sub50.reason).toContain('favorite-only floor');
+
+      // (b) barrier-vol-quant >= 0.50 bypasses LLM Devil Gate while weather-metar still fails closed
+      const favOk = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xrea-fav-ok',
+          question: 'Will BTC stay above $90k by Friday?',
+          description: 'Resolves YES if official Binance BTC/USDT 1m close price stays above $90,000 at 23:59 UTC.',
+          endDateIso: '2026-12-18T00:00:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.78,
+          confidence: 0.85,
+          strategyArm: 'barrier-vol-quant',
+          thesis: 'Barrier probability model prices YES favorite above ask',
+          triggerSource: 'qwen-news',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: makeBooks(0.58, 0.60), devilReviewer: throwingDevil },
+      );
+      expect(favOk.entered).toBe(true);
+      if (favOk.entered) expect(favOk.mode).toBe('active');
+
+      const weatherBlocked = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xrea-weather',
+          question: 'Will NOAA NYC high exceed 60F?',
+          description: 'Resolves YES if official NOAA Central Park daily high temperature exceeds 60F on Dec 18.',
+          endDateIso: '2026-12-18T00:00:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.78,
+          confidence: 0.85,
+          strategyArm: 'weather-metar',
+          thesis: 'NOAA station forecast exceeds threshold',
+          triggerSource: 'qwen-news',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: makeBooks(0.58, 0.60), devilReviewer: throwingDevil },
+      );
+      expect(weatherBlocked.entered).toBe(false);
+
+      // (c) crypto-candle-favorite-maker uses $1 uncapped shadow sizing
+      const shadowDollar = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xrea-momoney-1',
+          question: 'Bitcoin Up or Down - 5m candle',
+          description: 'Resolves YES if official Binance BTC/USDT 5m candle close is greater than or equal to open.',
+          endDateIso: '2026-12-16T00:05:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.78,
+          confidence: 0.85,
+          strategyArm: 'crypto-candle-favorite-maker',
+          thesis: 'Late-window favorite passive maker bid',
+          triggerSource: 'qwen-news',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: makeBooks(0.58, 0.60), devilReviewer: throwingDevil },
+      );
+      expect(shadowDollar.entered).toBe(true);
+      if (shadowDollar.entered) {
+        expect(shadowDollar.mode).toBe('shadow');
+        expect(shadowDollar.sizeUsd).toBe(1);
+      }
+    } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

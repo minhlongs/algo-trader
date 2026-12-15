@@ -41,12 +41,16 @@ import type {
   EntryOutcome,
 } from './poly-realtime-streamer-types';
 import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
+import {
+  FAVORITE_ONLY_MIN_ENTRY_PRICE,
+  QUANT_MATH_DEVIL_EXEMPT_ARMS,
+} from './poly-rea-fast-fail';
 import type { SqlitePaperStore } from './sqlite-paper-store';
 
 /** Arms backed by hard external anchors or verified positive CLV eligible for active paper capital. */
 export const DEFAULT_ANCHOR_ACTIVE_ARMS = [
+  'barrier-vol-quant',
   'cross-venue-price-transfer',
-  'catalyst-news-lag',
   'negrisk-structural-arb',
   'weather-metar',
 ] as const;
@@ -138,7 +142,10 @@ export async function attemptMakerOnlyDaemonEntry(
   }
 
   const uma = scanUmaResolutionTraps(candidate.question, candidate.description, candidate.endDateIso, now);
-  if (uma.riskLevel === 'HIGH') {
+  const umaOnlyImminentCandle =
+    armName === 'crypto-candle-favorite-maker' &&
+    uma.flags.every((f) => f.code === 'IMMINENT_EXPIRY_24H' || f.code === 'TIMEZONE_CUTOFF');
+  if (uma.riskLevel === 'HIGH' && !umaOnlyImminentCandle) {
     return { entered: false, reason: `UMA HIGH veto (${uma.flags.map((f) => f.code).join(',')})` };
   }
 
@@ -197,6 +204,12 @@ export async function attemptMakerOnlyDaemonEntry(
   };
 
   let { pWin, limitPrice, netEdge } = computeLimitAndEdge(effectivePYes);
+  if (QUANT_MATH_DEVIL_EXEMPT_ARMS.has(armName) && limitPrice < FAVORITE_ONLY_MIN_ENTRY_PRICE) {
+    return {
+      entered: false,
+      reason: `favorite-only floor: ${armName} limit ${limitPrice.toFixed(3)} < ${FAVORITE_ONLY_MIN_ENTRY_PRICE.toFixed(2)}`,
+    };
+  }
   if (limitPrice >= bestAsk) {
     return { entered: false, reason: `maker limit ${limitPrice} not below bestAsk ${bestAsk}` };
   }
@@ -246,20 +259,23 @@ export async function attemptMakerOnlyDaemonEntry(
     if (openShadow.some((t) => t.market_id === candidate.conditionId)) {
       return { entered: false, reason: `shadow position already open for ${candidate.conditionId}` };
     }
-    const restingShadow = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' });
-    const shadowSizeUsd = Math.max(10, Math.min(sizeUsd, 25));
-    const shadowNodes: ExposureNode[] = [
-      ...openShadow.map((t) => ({ id: t.id, theme: t.theme || t.strategy || 'general', sizeUsd: t.size_usd })),
-      ...restingShadow.map((a) => ({ id: a.id, theme: a.theme || a.strategy_arm || 'general', sizeUsd: a.size_usd })),
-    ];
-    const shadowCluster = evaluateClusterExposure({
-      openPositions: shadowNodes,
-      candidate: { id: candidate.conditionId, theme, sizeUsd: shadowSizeUsd },
-      maxEffectiveCount: 3.0,
-      maxClusterExposureUsd: Math.max(75, Math.round(bankrollUsd * 0.25)),
-    });
-    if (!shadowCluster.allowed) {
-      return { entered: false, reason: `shadow cluster cap veto: ${shadowCluster.reason}` };
+    const isUncappedReaShadow = armName === 'crypto-candle-favorite-maker';
+    const shadowSizeUsd = isUncappedReaShadow ? 1 : Math.max(10, Math.min(sizeUsd, 25));
+    if (!isUncappedReaShadow) {
+      const restingShadow = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' });
+      const shadowNodes: ExposureNode[] = [
+        ...openShadow.map((t) => ({ id: t.id, theme: t.theme || t.strategy || 'general', sizeUsd: t.size_usd })),
+        ...restingShadow.map((a) => ({ id: a.id, theme: a.theme || a.strategy_arm || 'general', sizeUsd: a.size_usd })),
+      ];
+      const shadowCluster = evaluateClusterExposure({
+        openPositions: shadowNodes,
+        candidate: { id: candidate.conditionId, theme, sizeUsd: shadowSizeUsd },
+        maxEffectiveCount: 3.0,
+        maxClusterExposureUsd: Math.max(75, Math.round(bankrollUsd * 0.25)),
+      });
+      if (!shadowCluster.allowed) {
+        return { entered: false, reason: `shadow cluster cap veto: ${shadowCluster.reason}` };
+      }
     }
     try {
       const ambush = placeMakerAmbush(store, {
@@ -319,40 +335,42 @@ export async function attemptMakerOnlyDaemonEntry(
     return { entered: false, reason: `cluster cap veto: ${clusterVerdict.reason}` };
   }
 
-  // Adversarial Devil's Advocate Veto (fail-closed on non-PROCEED/CAUTION; CAUTION clamps one-way conservatively + 0.5x size)
-  // Omit baseUrl/model so resolveDevilModelEndpoint routes Anthropic /v1/messages to POLYKIT_DEVIL_CROSS_MODEL_URL or :8091 gateway.
-  const reviewer = opts.devilReviewer ?? runDevilReview;
-  try {
-    const devilRes = await reviewer({
-      dbPath: store.dbPath,
-      marketId: candidate.conditionId,
-      side,
-      priorProbYes: effectivePYes,
-      sizeUsd,
-      nowMs: now,
-      apiToken: opts.llmApiKey || undefined,
-      extraEvidence: `MakerDaemon arm=${armName} rawPYes=${candidate.pYes.toFixed(3)} shrunkPYes=${effectivePYes.toFixed(3)} limit=${limitPrice.toFixed(3)}`,
-    });
-    const dv = devilRes.row.verdict;
-    if (dv !== 'PROCEED' && dv !== 'CAUTION') {
-      return { entered: false, reason: `Devil ${dv} veto: ${devilRes.row.reason}` };
-    }
-    if (dv === 'CAUTION') {
-      const adj = devilRes.row.adj_p_yes;
-      if (adj !== null && Number.isFinite(adj) && adj > 0.01 && adj < 0.99) {
-        effectivePYes = side === 'YES' ? Math.min(effectivePYes, adj) : Math.max(effectivePYes, adj);
-        ({ pWin, limitPrice, netEdge } = computeLimitAndEdge(effectivePYes));
-        if (limitPrice >= bestAsk || netEdge < requiredEdge - 1e-6 || netEdge > MAX_PLAUSIBLE_RAW_EDGE) {
-          return { entered: false, reason: `Devil CAUTION reduced netEdge to ${(netEdge * 100).toFixed(2)}%` };
-        }
+  // Adversarial Devil's Advocate Veto — bypassed for pure quant-math arms (`barrier-vol-quant`, `crypto-candle-favorite-maker`)
+  // where 0ms deterministic guards + favorite-only floor + cluster cap govern execution without LLM latency/over-veto.
+  if (!QUANT_MATH_DEVIL_EXEMPT_ARMS.has(armName)) {
+    const reviewer = opts.devilReviewer ?? runDevilReview;
+    try {
+      const devilRes = await reviewer({
+        dbPath: store.dbPath,
+        marketId: candidate.conditionId,
+        side,
+        priorProbYes: effectivePYes,
+        sizeUsd,
+        nowMs: now,
+        apiToken: opts.llmApiKey || undefined,
+        extraEvidence: `MakerDaemon arm=${armName} rawPYes=${candidate.pYes.toFixed(3)} shrunkPYes=${effectivePYes.toFixed(3)} limit=${limitPrice.toFixed(3)}`,
+      });
+      const dv = devilRes.row.verdict;
+      if (dv !== 'PROCEED' && dv !== 'CAUTION') {
+        return { entered: false, reason: `Devil ${dv} veto: ${devilRes.row.reason}` };
       }
-      sizeUsd = Math.max(10, Math.round(sizeUsd * 0.5 * 100) / 100);
+      if (dv === 'CAUTION') {
+        const adj = devilRes.row.adj_p_yes;
+        if (adj !== null && Number.isFinite(adj) && adj > 0.01 && adj < 0.99) {
+          effectivePYes = side === 'YES' ? Math.min(effectivePYes, adj) : Math.max(effectivePYes, adj);
+          ({ pWin, limitPrice, netEdge } = computeLimitAndEdge(effectivePYes));
+          if (limitPrice >= bestAsk || netEdge < requiredEdge - 1e-6 || netEdge > MAX_PLAUSIBLE_RAW_EDGE) {
+            return { entered: false, reason: `Devil CAUTION reduced netEdge to ${(netEdge * 100).toFixed(2)}%` };
+          }
+        }
+        sizeUsd = Math.max(10, Math.round(sizeUsd * 0.5 * 100) / 100);
+      }
+    } catch (err) {
+      return {
+        entered: false,
+        reason: `Devil review error (fail-closed): ${err instanceof Error ? err.message : String(err)}`,
+      };
     }
-  } catch (err) {
-    return {
-      entered: false,
-      reason: `Devil review error (fail-closed): ${err instanceof Error ? err.message : String(err)}`,
-    };
   }
 
   try {

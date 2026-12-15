@@ -154,10 +154,11 @@ export function placeMakerAmbush(
     throw new Error(`Strategy "${input.strategyArm}" is PRUNED — cannot place active maker ambush`);
   }
   const banditMult = strat && strat.kelly_multiplier > 0 ? strat.kelly_multiplier : 1.0;
+  const minAllowedStake = mode === 'shadow' ? 1 : 10;
   const maxAllowedStake = mode === 'shadow' ? 25 : posture.maxStakeUsd;
   const minEdge = mode === 'shadow' ? Math.min(posture.minNetEdge, 0.03) : posture.minNetEdge;
-  if (input.sizeUsd < 10 || input.sizeUsd > maxAllowedStake) {
-    throw new Error(`Ambush size $${input.sizeUsd} outside ${mode === 'shadow' ? 'SHADOW' : posture.mode} bounds [$10, $${maxAllowedStake}]`);
+  if (input.sizeUsd < minAllowedStake || input.sizeUsd > maxAllowedStake) {
+    throw new Error(`Ambush size $${input.sizeUsd} outside ${mode === 'shadow' ? 'SHADOW' : posture.mode} bounds [$${minAllowedStake}, $${maxAllowedStake}]`);
   }
   const pWin = input.side === 'YES' ? input.estProbYes : 1 - input.estProbYes;
   const effectiveLimitPrice =
