@@ -26,14 +26,14 @@ function seedPolyDb(dbPath, rows) {
     dbPath,
     `CREATE TABLE paper_trades_v3 (
       id TEXT PRIMARY KEY, market_id TEXT, strategy TEXT, side TEXT, mode TEXT,
-      status TEXT, entry_price REAL, est_prob REAL, notional_usd REAL,
-      pnl REAL, resolved_outcome INTEGER, clv_bps REAL, opened_at INTEGER, closed_at INTEGER
+      status TEXT, entry_price REAL, est_prob REAL, size_usd REAL,
+      pnl REAL, resolved_outcome TEXT, clv_bps REAL, created_at INTEGER, closed_at INTEGER
     );`,
   ]);
   for (const r of rows) {
     execFileSync('sqlite3', [
       dbPath,
-      `INSERT INTO paper_trades_v3 VALUES ('${r.id}','${r.marketId}','${r.strategy}','${r.side}','${r.mode}','closed',0.5,0.6,25,${r.pnl},0,${r.clvBps},1700000000000,1700000001000);`,
+      `INSERT INTO paper_trades_v3 VALUES ('${r.id}','${r.marketId}','${r.strategy}','${r.side}','${r.mode}','closed',0.5,0.6,25,${r.pnl},'NO',${r.clvBps},1700000000000,1700000001000);`,
     ]);
   }
 }

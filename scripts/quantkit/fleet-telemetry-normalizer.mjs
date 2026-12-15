@@ -43,6 +43,14 @@ function readJsonlSafe(filePath, maxLines = 2000) {
   }
 }
 
+function parseBinaryOutcome(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const s = String(raw).trim().toUpperCase();
+  if (s === 'YES' || s === '1') return 1;
+  if (s === 'NO' || s === '0') return 0;
+  return null;
+}
+
 function normalizePolyKit(nodeDir, meta, events) {
   const dbPath = path.join(nodeDir, 'paper-trades.db');
   const summary = { resolvedN: 0, wins: 0, realizedPnlUsd: 0, brierSum: 0, brierN: 0, clvSum: 0, clvN: 0 };
@@ -53,11 +61,11 @@ function normalizePolyKit(nodeDir, meta, events) {
       db = new DatabaseSync(dbPath, { readOnly: true });
       const rows = db
         .prepare(
-          `SELECT id, market_id, strategy, side, mode, entry_price, est_prob, notional_usd,
-                  pnl, resolved_outcome, clv_bps, closed_at, opened_at
+          `SELECT id, market_id, strategy, side, mode, entry_price, est_prob, size_usd,
+                  pnl, resolved_outcome, clv_bps, closed_at, created_at
              FROM paper_trades_v3
             WHERE status = 'closed'
-            ORDER BY COALESCE(closed_at, opened_at) DESC
+            ORDER BY COALESCE(closed_at, created_at) DESC
             LIMIT 500`,
         )
         .all();
@@ -68,16 +76,16 @@ function normalizePolyKit(nodeDir, meta, events) {
         const strategyArm = String(r.strategy || 'unknown');
         const marketId = String(r.market_id || r.id || 'unknown');
         const side = String(r.side || 'YES').toUpperCase();
-        const tsMs = Number(r.closed_at || r.opened_at || meta.exportedAtMs || Date.now());
+        const tsMs = Number(r.closed_at || r.created_at || meta.exportedAtMs || Date.now());
         const clvBps = r.clv_bps !== null && r.clv_bps !== undefined ? Number(r.clv_bps) : null;
         const estProb = r.est_prob !== null && r.est_prob !== undefined ? Number(r.est_prob) : null;
-        const outcome = r.resolved_outcome !== null && r.resolved_outcome !== undefined ? Number(r.resolved_outcome) : null;
+        const outcome = parseBinaryOutcome(r.resolved_outcome);
 
         if (mode === 'active') {
           summary.resolvedN += 1;
           summary.realizedPnlUsd += pnl;
           if (pnl > 0) summary.wins += 1;
-          if (estProb !== null && (outcome === 0 || outcome === 1)) {
+          if (estProb !== null && Number.isFinite(estProb) && (outcome === 0 || outcome === 1)) {
             summary.brierSum += (estProb - outcome) ** 2;
             summary.brierN += 1;
           }
@@ -104,7 +112,7 @@ function normalizePolyKit(nodeDir, meta, events) {
           regimeBucket: 'POLY_MARKET',
           metrics: {
             pnlUsd: Number(pnl.toFixed(4)),
-            notionalUsd: Number(r.notional_usd ?? 0),
+            notionalUsd: Number(r.size_usd ?? 0),
             clvBps,
             estProb,
             entryPrice: r.entry_price !== null ? Number(r.entry_price) : null,
@@ -115,8 +123,28 @@ function normalizePolyKit(nodeDir, meta, events) {
           rawRef: { table: 'paper_trades_v3', id: String(r.id) },
         });
       }
-    } catch {
-      // Non-fatal: schema mismatch or empty DB
+    } catch (err) {
+      // Fail loudly into BUG_P0 so qk-triage-dispatch + core-opt-metrics wake debugger/qwen-code on schema drift
+      const msg = String(err?.message || err || 'sqlite_query_failed').replace(/[\r\n]+/g, ' ').slice(0, 180);
+      const tsMs = Number(meta.exportedAtMs || Date.now());
+      events.push({
+        schemaVersion: '1.0',
+        eventId: hashEventId([meta.nodeId, 'polykit', 'TELEMETRY_SCHEMA_ERROR', 'paper_trades_v3']),
+        tsMs,
+        nodeId: meta.nodeId,
+        gitHeadSha: meta.gitHeadSha,
+        kit: 'polykit',
+        mode: 'active',
+        eventType: 'TELEMETRY_SCHEMA_ERROR',
+        severity: 'BUG_P0',
+        instrument: 'paper_trades_v3',
+        strategyArm: 'fleet-telemetry-normalizer',
+        regimeBucket: 'SYSTEM',
+        metrics: { error: msg },
+        rootCauseTag: 'EXECUTION_BUG',
+        dedupKey: 'polykit:TELEMETRY_SCHEMA_ERROR:paper_trades_v3',
+        rawRef: { file: 'paper-trades.db' },
+      });
     } finally {
       try { db?.close(); } catch { /* ignore */ }
     }
