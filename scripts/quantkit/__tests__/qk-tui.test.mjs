@@ -13,7 +13,10 @@ import {
   renderSopDrawer,
   stripAnsi,
 } from '../qk-tui-render.mjs';
+import { loadKitCanvasDetail } from '../qk-tui-kit-data.mjs';
+import { getKitSopPlaybooks, renderKitCanvas } from '../qk-tui-kit-cashclaw.mjs';
 import { appendSopAudit, getSopPlaybooks, validateTwoStepConfirm } from '../qk-tui-sops.mjs';
+import { spawnSync } from 'node:child_process';
 
 function mkTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -175,6 +178,56 @@ test('data loader ignores null/empty PnL rows in round-trip count, computes weig
     });
     for (const line of sopFrame.split('\n')) {
       assert.ok(stripAnsi(line).length <= 60, `SOP line exceeded 60 cols: ${stripAnsi(line).length}`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3 dedicated sub-kit canvases (poly, hyperforest, cashclaw) handle missing files, clamp 40/80/120 cols VI/EN, and enforce 2-step SOP guards', () => {
+  const dir = mkTempDir('qk-subkits-');
+  try {
+    const env = {
+      ...process.env,
+      HOME: dir,
+      QUANTKIT_STATE_DIR: path.join(dir, 'qk-state'),
+      QUANTKIT_FLEET_LAKE_DIR: path.join(dir, 'lake'),
+      POLYKIT_STATE_DIR: path.join(dir, 'poly-state'),
+      HYPERFOREST_REPO_ROOT: path.join(dir, 'hf-repo'),
+      CASHCLAW_REPO_ROOT: path.join(dir, 'cc-repo'),
+      CASHCLAW_STATE_DIR: path.join(dir, 'cc-state'),
+    };
+    const baseState = loadCanvasState({ repoRoot: dir, env, lang: 'vi' });
+
+    for (const kit of ['poly', 'hyperforest', 'cashclaw']) {
+      const detail = loadKitCanvasDetail(kit, baseState, { repoRoot: dir, env, lang: 'vi' });
+      assert.ok(detail !== null);
+
+      const sops = getKitSopPlaybooks(kit, baseState, 'vi');
+      assert.equal(sops.length, 5);
+      const sop2 = sops.find((s) => s.id === 2);
+      assert.ok(sop2.steps.every((st) => Boolean(st.confirmWord) && st.safeAuto === false));
+
+      for (const cols of [120, 80, 40]) {
+        for (const lang of ['vi', 'en']) {
+          const frame = renderKitCanvas(kit, baseState, detail, { cols, lang });
+          assert.ok(frame && frame.length > 0);
+          for (const line of frame.split('\n')) {
+            assert.ok(stripAnsi(line).length <= cols, `${kit} canvas exceeded ${cols} cols: ${stripAnsi(line).length}`);
+          }
+        }
+      }
+    }
+
+    // CLI routing smoke check: qk poly|hyperforest|cashclaw canvas --once must exit 0 even with missing license
+    const qkPath = path.resolve(import.meta.dirname, '..', 'qk.mjs');
+    for (const kit of ['poly', 'hyperforest', 'cashclaw']) {
+      const res = spawnSync(process.execPath, ['--no-warnings', qkPath, kit, 'canvas', '--once', '--cols', '100'], {
+        env,
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 0, `${kit} canvas --once failed: ${res.stderr}`);
+      assert.ok(res.stdout.includes('[0] ADMIN SUM'));
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

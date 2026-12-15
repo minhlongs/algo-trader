@@ -208,7 +208,30 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return allValid ? 0 : 7;
   }
 
+  const launchCanvas = async (subArgs, forcedKit = null) => {
+    const once = subArgs.includes('--once');
+    const compact = subArgs.includes('--compact');
+    const lang = getFlagValue(subArgs, '--lang') === 'en' ? 'en' : 'vi';
+    const sopRaw = getFlagValue(subArgs, '--sop');
+    const initialSop = sopRaw && /^[1-5]$/.test(sopRaw) ? Number(sopRaw) : null;
+    const colsRaw = getFlagValue(subArgs, '--cols');
+    const cols = colsRaw && Number.isFinite(Number(colsRaw)) ? Number(colsRaw) : undefined;
+    const kitFlag = getFlagValue(subArgs, '--kit');
+    const initialKit = forcedKit || (kitFlag ? kitFlag.toLowerCase() : 'admin');
+    return await runQuantKitCanvas({
+      repoRoot: REPO_ROOT,
+      once,
+      compact,
+      lang,
+      initialSop,
+      initialKit,
+      cols,
+      env,
+    });
+  };
+
   if (group === 'poly') {
+    if (sub === 'canvas' || sub === 'tui') return await launchCanvas(rest, 'poly');
     const lic = readAndVerifyLocalLicense({ licensePath, requiredKit: 'polykit', machineHash });
     const isReadOnlyOrStop =
       sub === 'hud' ||
@@ -230,6 +253,7 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
   }
 
   if (group === 'cashclaw') {
+    if (sub === 'canvas' || sub === 'tui') return await launchCanvas(rest, 'cashclaw');
     const lic = readAndVerifyLocalLicense({ licensePath, requiredKit: 'cashclawkit', machineHash });
     const READ_ONLY_LEDGER_SUBS = new Set([
       'list',
@@ -269,6 +293,7 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
   }
 
   if (group === 'hyperforest') {
+    if (sub === 'canvas' || sub === 'tui') return await launchCanvas(rest, 'hyperforest');
     const lic = readAndVerifyLocalLicense({ licensePath, requiredKit: 'hyperforestkit', machineHash });
     const isReadOnlyOrStop =
       sub === 'status' ||
@@ -641,22 +666,7 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
 
   if (group === 'canvas' || group === 'tui') {
     const subArgs = [sub, ...rest].filter(Boolean);
-    const once = subArgs.includes('--once');
-    const compact = subArgs.includes('--compact');
-    const lang = getFlagValue(subArgs, '--lang') === 'en' ? 'en' : 'vi';
-    const sopRaw = getFlagValue(subArgs, '--sop');
-    const initialSop = sopRaw && /^[1-5]$/.test(sopRaw) ? Number(sopRaw) : null;
-    const colsRaw = getFlagValue(subArgs, '--cols');
-    const cols = colsRaw && Number.isFinite(Number(colsRaw)) ? Number(colsRaw) : undefined;
-    return await runQuantKitCanvas({
-      repoRoot: REPO_ROOT,
-      once,
-      compact,
-      lang,
-      initialSop,
-      cols,
-      env,
-    });
+    return await launchCanvas(subArgs, null);
   }
 
   if (group === 'doctor') {
@@ -682,7 +692,8 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
 
   outResult({ usage: 'qk <canvas|tui|auth|kit|poly|cashclaw|hyperforest|fleet|rd|kill-all|revive-all|alert|backup|secrets|doctor> [--json]' }, asJson, [
     'QuantKit CLI (qk) — Multi-Kit Solo High Quant Platform',
-    '  qk canvas | tui [--once] [--compact] [--lang vi|en] [--sop 1-5] [--cols N]',
+    '  qk canvas | tui [--kit admin|poly|hyperforest|cashclaw] [--once] [--compact] [--lang vi|en] [--sop 1-5] [--cols N]',
+    '  qk poly|hyperforest|cashclaw canvas [--once] [--compact] [--lang vi|en] [--sop 1-5] [--cols N]',
     '  qk auth activate <key-or-file> [--json]',
     '  qk auth status [--kit <id>] [--json]',
     '  qk auth machine-id [--json]',
