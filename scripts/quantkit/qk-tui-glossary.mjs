@@ -1,136 +1,168 @@
 /**
- * qk-tui-glossary.mjs — Non-Quant Translation Dictionary, Traffic-Light Evaluators,
- * and Exception-First Priority Banner for QuantKit Command Canvas (`qk canvas`).
+ * qk-tui-glossary.mjs — Bilingual Parallel (VI có dấu NFC + EN) Non-Quant Dictionary,
+ * Traffic-Light Evaluators, Colored Progress Bars, and Exception-First Priority Banner.
  */
+
+import { C } from './qk-tui-primitives.mjs';
 
 export const GLOSSARY_ENTRIES = Object.freeze([
   {
     rawKey: 'KILL_ALL.flag',
-    vi: { label: 'Cau dao tong toan cum', explain: 'Khi bat, moi bot tren tat ca may M1 dung mo lenh ngay lap tuc.' },
+    vi: { label: 'Cầu dao tổng toàn cụm', explain: 'Khi bật, mọi bot trên tất cả máy M1 dừng mở lệnh ngay lập tức.' },
     en: { label: 'Fleet Master Breaker', explain: 'When active, all bots across every M1 node halt new entries immediately.' },
     sop: 2,
   },
   {
     rawKey: 'fastTrackBugsP0',
-    vi: { label: 'Loi ky thuat nghiem trong (P0)', explain: 'Loi code/so ke toan can sua ngay (N>=1), khong phai do thi truong.' },
+    vi: { label: 'Lỗi kỹ thuật nghiêm trọng (P0)', explain: 'Lỗi code/sổ kế toán cần sửa ngay (N>=1), không phải do thị trường.' },
     en: { label: 'Critical System Bugs (P0)', explain: 'Deterministic code/ledger defects requiring immediate fix (N>=1).' },
     sop: 4,
   },
   {
     rawKey: 'brier',
-    vi: { label: 'Do chuan du doan AI (Brier)', explain: 'Cang thap cang chuan (<0.20 tot; >0.25 te hon tung xu; can N>=30).' },
+    vi: { label: 'Độ chuẩn dự đoán AI (Brier)', explain: 'Càng thấp càng chuẩn (<0.20 tốt; >0.25 tệ hơn tung xu; cần N>=30).' },
     en: { label: 'AI Forecast Accuracy (Brier)', explain: 'Lower is better (<0.20 good; >0.25 worse than coin flip; needs N>=30).' },
     sop: 3,
   },
   {
     rawKey: 'avgClvBps',
-    vi: { label: 'Loi the gia mua (CLV)', explain: 'Duong (>+20 bps) la mua re hon gia chot thi truong; am la mua dat.' },
+    vi: { label: 'Lợi thế giá mua (CLV)', explain: 'Dương (>+20 bps) là mua rẻ hơn giá chốt thị trường; âm là mua đắt.' },
     en: { label: 'Entry Price Edge (CLV)', explain: 'Positive (>+20 bps) beats closing price; negative means overpaying.' },
     sop: 4,
   },
   {
     rawKey: 'EDGE_OR_BOOK_UNFILLABLE',
-    vi: { label: 'Co hoi tot nhung so lenh mong', explain: 'Thay chenh lech gia nhung san chua du thanh khoan de khop an toan.' },
+    vi: { label: 'Cơ hội tốt nhưng sổ lệnh mỏng', explain: 'Thấy chênh lệch giá nhưng sàn chưa đủ thanh khoản để khớp an toàn.' },
     en: { label: 'High Edge / Thin Orderbook', explain: 'Spread spotted, but venue depth was too thin for safe fill.' },
     sop: 4,
   },
   {
     rawKey: 'STAT_DRIFT',
-    vi: { label: 'Chien luoc giam hieu qua that', explain: 'Chi canh bao khi du >=30 lenh doc lap va CI95 am (chong overfit).' },
+    vi: { label: 'Chiến lược giảm hiệu quả thật', explain: 'Chỉ cảnh báo khi đủ >=30 lệnh độc lập và CI95 âm (chống overfit).' },
     en: { label: 'Verified Strategy Drift', explain: 'Only triggers with >=30 unique trades and negative 95% CI (anti-overfit).' },
     sop: 4,
   },
   {
     rawKey: 'unwindPct',
-    vi: { label: 'Ty le huy lenh khan cap', explain: 'So lan phai dong gap do 1 chan khong khop (<=2% tot; >5% nguy hiem).' },
+    vi: { label: 'Tỷ lệ hủy lệnh khẩn cấp', explain: 'Số lần phải đóng gấp do 1 chân không khớp (<=2% tốt; >5% nguy hiểm).' },
     en: { label: 'Emergency Unwind Rate', explain: 'Share of trades unwound due to missed hedge (<=2% good; >5% critical).' },
     sop: 3,
   },
   {
     rawKey: 'exportedAtMs',
-    vi: { label: 'Do moi du lieu may M1', explain: 'Thoi gian ke tu lan dong bo gan nhat (<15p xanh; >=60p canh bao).' },
+    vi: { label: 'Độ mới dữ liệu máy M1', explain: 'Thời gian kể từ lần đồng bộ gần nhất (<15p xanh; >=60p cảnh báo).' },
     en: { label: 'M1 Node Sync Freshness', explain: 'Time since last fleet sync (<15m green; >=60m stale alert).' },
     sop: 1,
   },
 ]);
 
 export const UI_STRINGS = Object.freeze({
+  bi: {
+    title: 'BẢNG ĐIỆN TỬ QUANTKIT (Command Board)',
+    modePaper: 'PAPER $0 · AN TOÀN',
+    modeLive: 'LIVE · TIỀN THẬT',
+    statusSafe: 'AN TOÀN / SAFE',
+    statusWarn: 'CHÚ Ý / WARN',
+    statusCritical: 'KHẨN CẤP / CRIT',
+    nodesLabel: 'Máy M1 (Nodes)',
+    updatedLabel: 'Cập nhật (Time)',
+    bannerOk: '[OK] HỆ THỐNG ỔN ĐỊNH (Fleet Healthy): Không có cảnh báo khẩn cấp — Không cần thao tác.',
+    bannerActionHeader: '◆ CẦN XỬ LÝ NGAY (Exception-First):',
+    notEnoughData: 'Chưa đủ mẫu (Low N)',
+    breakerOpen: 'MỞ (OPEN)',
+    breakerTripped: 'ĐÃ CẮT (TRIPPED)',
+    sopBar: 'SOP NHANH: [1] Sáng 60s  [2] KHẨN CẤP/Cầu dao  [3] Cổng Live  [4] R&D Kongming  [5] Sao lưu (Backup)',
+    ctrlBar: 'PHÍM: [0/p/h/c] Chuyển bảng │ [l] Ngôn ngữ (BI/VI/EN) │ [s] Đồng bộ │ [d] Bác sĩ │ [Tab] Chọn │ [?] Từ điển │ [q]',
+    helpTitle: 'TỪ ĐIỂN NON-QUANT SONG NGỮ (Bilingual Glossary — Bấm [ESC] hoặc [?] để đóng)',
+    sopHint: 'PHÍM: [↑/↓] Chọn bước │ [Enter] Chạy bước │ [a] Chạy tự động (Auto) │ [l] Ngôn ngữ │ [ESC] Về bảng',
+  },
   vi: {
-    title: 'QUANTKIT COMMAND CANVAS v1.0',
-    modePaper: 'PAPER $0 - AN TOAN',
-    modeLive: 'LIVE - TIEN THAT',
-    statusSafe: 'AN TOAN',
-    statusWarn: 'CHU Y',
-    statusCritical: 'KHAN CAP',
-    nodesLabel: 'MAY',
-    updatedLabel: 'Cap nhat',
-    bannerOk: '[OK] HE THONG ON DINH: Khong co canh bao khan cap. Khong can thao tac.',
-    bannerActionHeader: '[!] CAN XU LY NGAY (Exception-First):',
-    notEnoughData: 'Chua du mau',
-    breakerOpen: 'MO (BINH THUONG)',
-    breakerTripped: 'DA CAT CAU DAO',
-    sopBar: 'SOP NHANH: [1] Sang 60s  [2] KHAN CAP/Cau dao  [3] Dieu kien Live  [4] R&D Kongming  [5] Sao luu',
-    ctrlBar: 'DIEU KHIEN: [s] Dong bo 2 may  [d] Bac si  [Tab] Chon the  [Enter] Chi tiet  [?] Giai thich  [q] Thoat',
-    helpTitle: 'TU DIEN GIAI THICH CHO NON-QUANT (Bam [ESC] hoac [?] de dong)',
-    sopHint: 'PHIM: [Up/Down] Chon buoc  [Enter] Chay buoc  [a] Chay tu dong  [ESC] Ve Canvas',
+    title: 'BẢNG ĐIỆN TỬ QUANTKIT',
+    modePaper: 'PAPER $0 · AN TOÀN',
+    modeLive: 'LIVE · TIỀN THẬT',
+    statusSafe: 'AN TOÀN',
+    statusWarn: 'CHÚ Ý',
+    statusCritical: 'KHẨN CẤP',
+    nodesLabel: 'Máy M1',
+    updatedLabel: 'Cập nhật',
+    bannerOk: '[OK] HỆ THỐNG ỔN ĐỊNH: Không có cảnh báo khẩn cấp. Không cần thao tác.',
+    bannerActionHeader: '◆ CẦN XỬ LÝ NGAY:',
+    notEnoughData: 'Chưa đủ mẫu',
+    breakerOpen: 'MỞ (BÌNH THƯỜNG)',
+    breakerTripped: 'ĐÃ CẮT CẦU DAO',
+    sopBar: 'SOP NHANH: [1] Sáng 60s  [2] KHẨN CẤP/Cầu dao  [3] Điều kiện Live  [4] R&D Kongming  [5] Sao lưu',
+    ctrlBar: 'PHÍM: [0/p/h/c] Đổi Kit │ [l] Ngôn ngữ │ [s] Đồng bộ │ [d] Bác sĩ │ [Tab] Chọn thẻ │ [?] Từ điển │ [q] Thoát',
+    helpTitle: 'TỪ ĐIỂN GIẢI THÍCH CHO NON-QUANT (Bấm [ESC] hoặc [?] để đóng)',
+    sopHint: 'PHÍM: [↑/↓] Chọn bước │ [Enter] Chạy bước │ [a] Chạy tự động │ [ESC] Quay lại',
   },
   en: {
-    title: 'QUANTKIT COMMAND CANVAS v1.0',
-    modePaper: 'PAPER $0 - SAFE',
-    modeLive: 'LIVE - REAL CAPITAL',
+    title: 'QUANTKIT COMMAND BOARD',
+    modePaper: 'PAPER $0 · SAFE',
+    modeLive: 'LIVE · REAL CAPITAL',
     statusSafe: 'SAFE',
     statusWarn: 'ATTENTION',
     statusCritical: 'CRITICAL',
-    nodesLabel: 'NODES',
+    nodesLabel: 'Nodes',
     updatedLabel: 'Updated',
     bannerOk: '[OK] FLEET HEALTHY: No urgent exceptions. No operator action needed.',
-    bannerActionHeader: '[!] ACTION REQUIRED (Exception-First):',
+    bannerActionHeader: '◆ ACTION REQUIRED (Exception-First):',
     notEnoughData: 'Insufficient sample',
     breakerOpen: 'OPEN (NORMAL)',
     breakerTripped: 'TRIPPED (HALTED)',
     sopBar: 'QUICK SOPs: [1] Morning 60s  [2] EMERGENCY/Breaker  [3] Live Gate  [4] R&D Kongming  [5] Backup',
-    ctrlBar: 'CONTROLS: [s] Fleet Sync  [d] Doctor  [Tab] Select Card  [Enter] Inspect  [?] Glossary  [q] Quit',
+    ctrlBar: 'KEYS: [0/p/h/c] Switch Kit │ [l] Lang (BI/VI/EN) │ [s] Sync │ [d] Doctor │ [Tab] Select │ [?] Glossary │ [q]',
     helpTitle: 'NON-QUANT GLOSSARY (Press [ESC] or [?] to close)',
-    sopHint: 'KEYS: [Up/Down] Select step  [Enter] Run step  [a] Auto-run safe steps  [ESC] Back',
+    sopHint: 'KEYS: [↑/↓] Select step │ [Enter] Run step │ [a] Auto-run safe steps │ [ESC] Back',
   },
 });
 
-export function t(lang, key) {
-  const dict = lang === 'en' ? UI_STRINGS.en : UI_STRINGS.vi;
-  return dict[key] || UI_STRINGS.vi[key] || key;
+export function normalizeLang(lang) {
+  if (lang === 'en' || lang === 'vi' || lang === 'bi') return lang;
+  return 'bi';
 }
 
-export function formatProgressBar(current, target, width = 10) {
+export function t(lang, key) {
+  const norm = normalizeLang(lang);
+  return UI_STRINGS[norm][key] || UI_STRINGS.bi[key] || key;
+}
+
+export function formatProgressBar(current, target, width = 10, { warnAtRatio = null } = {}) {
   const safeTarget = Math.max(1, Number(target) || 1);
   const ratio = Math.max(0, Math.min(1, (Number(current) || 0) / safeTarget));
   const filled = Math.round(ratio * width);
-  return `[${'='.repeat(filled)}${'.'.repeat(width - filled)}]`;
+  const barColor = warnAtRatio !== null
+    ? (ratio >= 1 ? C.red : ratio >= warnAtRatio ? C.yellow : C.green)
+    : (ratio >= 1 ? C.green : C.cyan);
+  return `[${barColor}${'█'.repeat(filled)}${C.dim}${'░'.repeat(width - filled)}${C.reset}]`;
 }
 
-export function formatBrierHuman(brier, resolvedN, lang = 'vi') {
-  if (brier === null || brier === undefined || !Number.isFinite(Number(brier)) || (Number(resolvedN) || 0) < 30) {
-    return lang === 'en'
-      ? `Insufficient sample (${Number(resolvedN) || 0}/30 trades)`
-      : `Chua du mau (can >=30 lenh, hien ${Number(resolvedN) || 0})`;
+export function formatBrierHuman(brier, resolvedN, lang = 'bi') {
+  const n = Number(resolvedN) || 0;
+  const norm = normalizeLang(lang);
+  if (brier === null || brier === undefined || !Number.isFinite(Number(brier)) || n < 30) {
+    if (norm === 'en') return `Insufficient sample (${n}/30 trades)`;
+    if (norm === 'vi') return `Chưa đủ mẫu (${n}/30 lệnh, cần >=30)`;
+    return `Chưa đủ mẫu (${n}/30 · Brier >=30)`;
   }
   const v = Number(brier);
-  if (v < 0.2) return lang === 'en' ? `Good (${v.toFixed(3)})` : `Tot (${v.toFixed(3)})`;
-  if (v <= 0.25) return lang === 'en' ? `Watch (${v.toFixed(3)})` : `Can theo doi (${v.toFixed(3)})`;
-  return lang === 'en' ? `Poor (${v.toFixed(3)})` : `Kem (${v.toFixed(3)})`;
+  if (v < 0.2) return norm === 'en' ? `Good (${v.toFixed(3)})` : norm === 'vi' ? `Tốt (${v.toFixed(3)})` : `Tốt / Good (${v.toFixed(3)})`;
+  if (v <= 0.25) return norm === 'en' ? `Watch (${v.toFixed(3)})` : norm === 'vi' ? `Theo dõi (${v.toFixed(3)})` : `Theo dõi / Watch (${v.toFixed(3)})`;
+  return norm === 'en' ? `Poor (${v.toFixed(3)})` : norm === 'vi' ? `Kém (${v.toFixed(3)})` : `Kém / Poor (${v.toFixed(3)})`;
 }
 
-export function formatSyncAge(exportedAtMs, nowMs = Date.now(), lang = 'vi') {
+export function formatSyncAge(exportedAtMs, nowMs = Date.now(), lang = 'bi') {
+  const norm = normalizeLang(lang);
   if (!exportedAtMs || !Number.isFinite(Number(exportedAtMs))) {
-    return { level: 'CRITICAL', text: lang === 'en' ? 'never synced' : 'chua dong bo' };
+    return { level: 'CRITICAL', text: norm === 'en' ? 'never synced' : 'chưa đồng bộ' };
   }
   const mins = Math.max(0, Math.floor((nowMs - Number(exportedAtMs)) / 60_000));
   const level = mins >= 60 ? 'CRITICAL' : mins >= 15 ? 'WARN' : 'SAFE';
-  const text = lang === 'en' ? `${mins}m ago` : `${mins} phut truoc`;
+  const text = norm === 'en' ? `${mins}m ago` : `${mins} phút trước`;
   return { level, text, mins };
 }
 
-export function evaluateFleetStatus(state, lang = 'vi') {
-  const isEn = lang === 'en';
+export function evaluateFleetStatus(state, lang = 'bi') {
+  const isEn = normalizeLang(lang) === 'en';
   const exceptions = [];
 
   if (state.killAllActive) {
@@ -139,8 +171,8 @@ export function evaluateFleetStatus(state, lang = 'vi') {
       sop: 2,
       text: isEn
         ? 'Master Breaker KILL_ALL.flag is ACTIVE — all bots halted across fleet.'
-        : 'Cau dao tong KILL_ALL.flag DANG BAT — tat ca bot da dung mo lenh.',
-      action: isEn ? 'Press [2] to inspect reason before running revive-all.' : 'Bam [2] de kiem tra nguyen nhan truoc khi mo lai cau dao.',
+        : 'Cầu dao tổng KILL_ALL.flag ĐANG BẬT (ACTIVE) — mọi bot đã dừng mở lệnh.',
+      action: isEn ? 'Press [2] to inspect reason before running revive-all.' : 'Bấm [2] để kiểm tra nguyên nhân trước khi mở lại cầu dao (Revive).',
     });
   }
 
@@ -152,8 +184,8 @@ export function evaluateFleetStatus(state, lang = 'vi') {
       sop: 4,
       text: isEn
         ? `${p0Bugs.length} P0 system bug(s) (${first.kit}/${first.nodeId}: ${first.eventType}). ${state.isLive ? 'LIVE RISK!' : 'No real money lost (PAPER).'}`
-        : `Co ${p0Bugs.length} loi he thong P0 (${first.kit}/${first.nodeId}: ${first.eventType}). ${state.isLive ? 'RUI RO TIEN THAT!' : 'Khong mat tien that (dang PAPER).'}`,
-      action: isEn ? 'Press [4] to inspect P0 details or [1] for Morning Check.' : 'Bam [4] de xem chi tiet loi P0 hoac [1] chay Kiem tra sang 60s.',
+        : `Có ${p0Bugs.length} lỗi hệ thống P0 (${first.kit}/${first.nodeId}: ${first.eventType}). ${state.isLive ? 'RỦI RO TIỀN THẬT!' : 'Không mất tiền thật (PAPER $0).'}`,
+      action: isEn ? 'Press [4] to inspect P0 details or [1] for Morning Check.' : 'Bấm [4] xem chi tiết lỗi P0 (R&D Dossier) hoặc [1] chạy Kiểm tra sáng 60s.',
     });
   }
 
@@ -165,8 +197,8 @@ export function evaluateFleetStatus(state, lang = 'vi') {
       sop: 1,
       text: isEn
         ? `Stale M1 node(s) (>60m without sync): ${names}.`
-        : `May M1 bi tre dong bo (>60 phut): ${names}.`,
-      action: isEn ? 'Press [s] to sync fleet or [1] to run Morning Check.' : 'Bam [s] de dong bo lai 2 may hoac [1] chay Kiem tra sang.',
+        : `Máy M1 bị trễ đồng bộ (>60 phút / Stale): ${names}.`,
+      action: isEn ? 'Press [s] to sync fleet or [1] to run Morning Check.' : 'Bấm [s] đồng bộ lại 2 máy hoặc [1] chạy Kiểm tra sáng 60s.',
     });
   }
 
@@ -177,8 +209,8 @@ export function evaluateFleetStatus(state, lang = 'vi') {
       sop: 4,
       text: isEn
         ? `${drift.length} verified strategy drift cluster(s) (N>=30, CI95<0).`
-        : `${drift.length} chien luoc giam hieu qua that su (du >=30 mau, CI95<0).`,
-      action: isEn ? 'Press [4] to review Kongming R&D digest.' : 'Bam [4] de xem ho so R&D Kongming.',
+        : `${drift.length} chiến lược giảm hiệu quả thật sự (Verified Drift: N>=30, CI95<0).`,
+      action: isEn ? 'Press [4] to review Kongming R&D digest.' : 'Bấm [4] để xem hồ sơ R&D Kongming.',
     });
   }
 

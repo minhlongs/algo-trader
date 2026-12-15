@@ -10,19 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { defaultFleetLakeDir, NODE_ID_RE } from './fleet-sync.mjs';
 import { formatSyncAge } from './qk-tui-glossary.mjs';
-
-function readJsonSafe(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
+import { readJsonCached } from './qk-tui-live.mjs';
 
 function firstExistingJson(paths) {
   for (const p of paths) {
-    const data = readJsonSafe(p);
+    const data = readJsonCached(p);
     if (data !== null) return { path: p, data };
   }
   return { path: null, data: null };
@@ -55,7 +47,7 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
   const nodeDir = resolvePrimaryNodeDir(lakeDir, baseState);
   const polyStateDir = env.POLYKIT_STATE_DIR || path.join(home, '.local', 'share', 'polykit-metal', 'state');
 
-  const daemon = readJsonSafe(path.join(polyStateDir, 'quant-daemon.json'));
+  const daemon = readJsonCached(path.join(polyStateDir, 'quant-daemon.json'));
   const paused = fs.existsSync(path.join(polyStateDir, 'quant-daemon.pause')) || Boolean(daemon?.paused);
   const nextInputHit = firstExistingJson([
     repoRoot ? path.join(repoRoot, 'data', 'poly-next-input.json') : null,
