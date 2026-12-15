@@ -79,7 +79,8 @@ export function renderCashClawCanvas(state, detail, { cols = 120, rows, compact 
       : positions.slice(0, 5).map((p) => {
           const slPct = computeSlDistPct(p.side, p.entryPrice, p.stopPrice);
           const slDist = slPct !== null ? ` (${slPct >= 0 ? '+' : ''}${slPct.toFixed(1)}%)` : '';
-          return `   • ${String(p.symbol).slice(0, 16).padEnd(16)} [${p.side}] sl=${p.stopPrice ? Number(p.stopPrice).toFixed(4) : 'n/a'}${slDist}`;
+          const openDot = (live.pulseOn ?? (Math.floor((state.nowMs || Date.now()) / 1000) % 2 === 0)) ? `${C.cyan}${C.bold}●${C.reset}` : `${C.dim}○${C.reset}`;
+          return `   ${openDot} ${String(p.symbol).slice(0, 15).padEnd(15)} [${p.side}] sl=${p.stopPrice ? Number(p.stopPrice).toFixed(4) : 'n/a'}${slDist}`;
         })),
   ];
 

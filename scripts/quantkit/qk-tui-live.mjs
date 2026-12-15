@@ -185,11 +185,47 @@ export function createLiveTracker({ holdMs = 15_000, staleMs = 30_000, historyLe
   let tickSeq = 0;
   const maxHist = Math.max(10, Number(historyLen) || 60);
   const series = { mtm: [], wsRate: [], bnRate: [], hfRate: [] };
+  const seenOrders = new Map();
+  const flashUntil = new Map();
+  let ordersBootstrapped = false;
   const pushSample = (arr, val) => {
     const n = Number(val);
     if (!Number.isFinite(n)) return;
     if (arr.length >= maxHist) arr.shift();
     arr.push(n);
+  };
+  const trackOrders = (polyDetail, hfDetail, ccDetail, nowMs) => {
+    const next = new Map();
+    for (const t of (Array.isArray(polyDetail?.blotter?.openTrades) ? polyDetail.blotter.openTrades : [])) {
+      if (t?.id) next.set(String(t.id), 'OPEN');
+    }
+    for (const t of (Array.isArray(polyDetail?.blotter?.recentClosed) ? polyDetail.blotter.recentClosed : [])) {
+      if (t?.id) next.set(String(t.id), `CLOSED:${t.pnlUsd ?? 0}`);
+    }
+    for (const [k] of Object.entries(hfDetail?.openPairs && typeof hfDetail.openPairs === 'object' ? hfDetail.openPairs : {})) {
+      next.set(`hf:${k}`, 'OPEN');
+    }
+    for (const r of (Array.isArray(hfDetail?.records?.tail) ? hfDetail.records.tail : [])) {
+      const k = r?.id || r?.trade_id || `${r?.symbol || 'p'}:${r?.ts_ms || r?.ts || ''}`;
+      if (k) next.set(`hfr:${k}`, `${r?.action || 'REC'}:${r?.net_pnl_usd ?? r?.pnl_usd ?? 0}`);
+    }
+    for (const p of (Array.isArray(ccDetail?.positions) ? ccDetail.positions : [])) {
+      if (p?.id) next.set(`cc:${p.id}`, 'OPEN');
+    }
+    if (ordersBootstrapped) {
+      for (const [k, sig] of next) {
+        if (seenOrders.get(k) !== sig) flashUntil.set(k, nowMs + 3000);
+      }
+    }
+    ordersBootstrapped = true;
+    seenOrders.clear();
+    for (const [k, sig] of next) seenOrders.set(k, sig);
+    const activeFlash = new Set();
+    for (const [k, exp] of flashUntil) {
+      if (exp >= nowMs) activeFlash.add(k);
+      else flashUntil.delete(k);
+    }
+    return activeFlash;
   };
 
   function updateCounter(key, value, nowMs) {
@@ -236,9 +272,13 @@ export function createLiveTracker({ holdMs = 15_000, staleMs = 30_000, historyLe
       pushSample(series.bnRate, bn.ratePerSec);
       pushSample(series.hfRate, hfCyc.ratePerSec);
 
+      const pulseOn = Math.floor(nowMs / 1000) % 2 === 0;
+      const flashIds = trackOrders(polyDetail, hfDetail, ccDetail, nowMs);
       return {
         tickSeq,
-        pulse: tickSeq % 2 === 0 ? `${C.green}● LIVE 1s${C.reset}` : `${C.dim}${C.green}○ LIVE 1s${C.reset}`,
+        pulseOn,
+        pulse: pulseOn ? `${C.green}● LIVE 1s${C.reset}` : `${C.dim}${C.green}○ LIVE 1s${C.reset}`,
+        flashIds,
         ws,
         bn,
         qwen,

@@ -130,6 +130,7 @@ export class StreamerExecution extends StreamerUniverse {
         })
       ) {
         this.openTrades.delete(trade.id);
+        this.recordClosedBlotterTrade(trade, pnl, now, tm.question);
         this.earlyExitsCount++;
         const sign = pnl >= 0 ? '+' : '';
         this.logInfo(

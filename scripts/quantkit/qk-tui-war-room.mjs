@@ -20,6 +20,7 @@ import {
 } from './qk-tui-bento.mjs';
 import { formatCompactAge } from './qk-tui-command.mjs';
 import { buildWarRoomModel } from './qk-tui-doctrine.mjs';
+import { renderOpenDot } from './qk-tui-blotter.mjs';
 import { formatRateBadge } from './qk-tui-live.mjs';
 
 const fmtK = (n) => {
@@ -95,11 +96,12 @@ export function renderWarRoomCanvas(
   };
 
   // Box 2: CHINH BINH & KY BINH (N-Kit Active Armies)
+  const pulseOn = live.pulseOn ?? (Math.floor(nowMs / 1000) % 2 === 0);
   const buildArmiesBox = (boxW, boxH) => {
     const rowsData = armyUnits.map((u, idx) => ({
       unit: `${idx === selIdx ? `${pal.accent}▸` : ' '}${pal.text}${u.unitLabel}${pal.reset}`,
       role: `${u.roleCode === 'CHINH' ? pal.accent : u.roleCode === 'KY' ? pal.green : pal.muted}${u.roleLabel}${pal.reset}`,
-      post: `${pal[u.posture.colorKey] || pal.text}${u.posture.label}${pal.reset}`,
+      post: `${u.posture.code === 'ACTIVE' ? `${renderOpenDot(pulseOn, pal)} ` : ''}${pal[u.posture.colorKey] || pal.text}${u.posture.label}${pal.reset}`,
       gate: `${pal.text}${u.gateSummary}${pal.reset}`,
       tr: `${pal[u.trust.colorKey] || pal.muted}${u.trust.label} ${u.trust.age}${pal.reset}`,
     }));

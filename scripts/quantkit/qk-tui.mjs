@@ -115,6 +115,7 @@ export async function runQuantKitCanvas({
   let activeUnitCount = Math.max(1, initState.kitManifests?.length || 3);
   let studyOpen = false;
   let tapeFilter = 'exc'; // exc | all
+  let orderFilter = 'all'; // all | open | closed
   let zoomZone = 0; // 0=all, 1=zone1, 2=zone2, 3=zone3
   let busyText = '';
   let confirmState = null; // { sopId, step, expectedWord, typed }
@@ -167,6 +168,7 @@ export async function runQuantKitCanvas({
         liveCtx,
         env,
         tapeFilter,
+        orderFilter,
         zoomZone,
       });
     } else if (activeKit !== 'admin') {
@@ -323,6 +325,12 @@ export async function runQuantKitCanvas({
       }
       if (ch === 'e' || ch === 'E') {
         tapeFilter = tapeFilter === 'exc' ? 'all' : 'exc';
+        draw();
+        return;
+      }
+      if (ch === 'o' || ch === 'O') {
+        const ORDER_FILTERS = ['all', 'open', 'closed'];
+        orderFilter = ORDER_FILTERS[(ORDER_FILTERS.indexOf(orderFilter) + 1) % ORDER_FILTERS.length];
         draw();
         return;
       }
