@@ -7,10 +7,15 @@ import {
   isQwenGpuExcludedMarketQuestion,
   isSportsFlbMarketQuestion,
   isSportsPropMarketQuestion,
+  parseCryptoCandleDurationSec,
   resolveBinaryClobOutcome,
   resolveBinaryTokenIds,
 } from '../poly-rea-fast-fail';
+import { matchesMarketShard } from '../poly-realtime-streamer-engine-universe';
+import { buildDaemonAmbushProbes } from '../poly-quant-daemon-anchor-scanners';
 import { listMakerAmbushes } from '../poly-binh-phap-ambush';
+import type { MakerAmbushRow } from '../poly-binh-phap-types';
+import type { TrackedMarket } from '../poly-realtime-streamer-types';
 import { parseGammaMarkets } from '../qwen-batch-runner-gamma';
 import { PolyRealtimeStreamer } from '../poly-realtime-streamer-engine';
 import { SqlitePaperStore } from '../sqlite-paper-store';
@@ -283,6 +288,141 @@ describe('REA Binary Universe & Positional Settlement', () => {
         onTick(sportsTm, now + 1000);
       }
       expect(brainQueue.map((b) => b.conditionId)).not.toContain('0xsports-huge');
+    } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('FNV-1a matchesMarketShard balances zero-padded Polymarket conditionIds (~50/50) and parseCryptoCandleDurationSec handles Gamma time ranges', () => {
+    // 100 synthetic Polymarket conditionIds ending in ...0000 (previously 100% routed to shard 0)
+    const zeroPaddedIds = Array.from({ length: 100 }, (_, i) => `0x${(i + 1).toString(16).padStart(12, 'a')}0000`);
+    const s0 = zeroPaddedIds.filter((id) => matchesMarketShard(id, 0, 2)).length;
+    const s1 = zeroPaddedIds.filter((id) => matchesMarketShard(id, 1, 2)).length;
+    expect(s0 + s1).toBe(100);
+    expect(s0).toBeGreaterThanOrEqual(35);
+    expect(s1).toBeGreaterThanOrEqual(35);
+
+    // Gamma real title formats for 5m / 15m / 1h candles
+    expect(parseCryptoCandleDurationSec('Bitcoin Up or Down - December 19, 11:35AM-11:40AM ET')).toBe(300);
+    expect(parseCryptoCandleDurationSec('Bitcoin Up or Down - December 19, 11:35-11:40AM ET')).toBe(300);
+    expect(parseCryptoCandleDurationSec('Ethereum Up or Down - December 19, 11:30AM-11:45AM ET')).toBe(900);
+    expect(parseCryptoCandleDurationSec('Solana Up or Down - December 19, 11:00AM-12:00PM ET')).toBe(3600);
+    expect(parseCryptoCandleDurationSec('BTC Up or Down 5m')).toBe(300);
+    expect(parseCryptoCandleDurationSec('ETH Up or Down 15 min')).toBe(900);
+  });
+
+  it('buildDaemonAmbushProbes ignores pre-placement dips, shares post-placement yesMinAsk across same-side ambushes, and resets on resetWatermarks()', async () => {
+    const now = Date.parse('2026-12-16T01:00:00Z');
+    const tm: TrackedMarket = {
+      conditionId: '0xstrict-cross',
+      question: 'Spurs vs. Cavaliers',
+      description: 'NBA moneyline',
+      endDateIso: '2026-12-16T06:00:00Z',
+      yesTokenId: 'tok-y',
+      noTokenId: 'tok-n',
+      theme: 'sports',
+      volume24hr: 100_000,
+      liquidity: 50_000,
+      yesBestBid: 0.67,
+      yesBestAsk: 0.69, // recovered above limit 0.67 by the time 60s sweep fires
+      noBestBid: 0.31,
+      noBestAsk: 0.33,
+      yesMinAsk: 0.65, // dipped at now - 30s
+      yesMinAskAt: now - 30_000,
+      noMinAsk: 0.33,
+      noMinAskAt: now - 30_000,
+      lastMid: 0.68,
+      lastUpdateAt: now,
+      midHistory: [],
+      barrierSpec: null,
+      headlines: [],
+    };
+    const markets = new Map<string, TrackedMarket>([[tm.conditionId, tm]]);
+    const { quoteProbe, resetWatermarks } = buildDaemonAmbushProbes(markets, new Map(), { nowMs: now });
+
+    // Ambush placed AFTER the dip (now - 10s > yesMinAskAt) MUST NOT phantom-fill on the stale 0.65 dip
+    const lateAmb = {
+      ambush_id: 'amb-late',
+      condition_id: tm.conditionId,
+      token_id: 'tok-y',
+      side: 'YES',
+      limit_price: 0.67,
+      created_at: now - 10_000,
+    } as unknown as MakerAmbushRow;
+    expect((await quoteProbe(lateAmb)).lowestPrintSincePlacement).toBe(0.69);
+
+    // Two ambushes (active + shadow) placed BEFORE the dip MUST both see 0.65 in the same sweep
+    const earlyActive = {
+      ambush_id: 'amb-active',
+      condition_id: tm.conditionId,
+      token_id: 'tok-y',
+      side: 'YES',
+      limit_price: 0.67,
+      created_at: now - 50_000,
+    } as unknown as MakerAmbushRow;
+    const earlyShadow = {
+      ambush_id: 'amb-shadow',
+      condition_id: tm.conditionId,
+      token_id: 'tok-y',
+      side: 'YES',
+      limit_price: 0.67,
+      created_at: now - 45_000,
+    } as unknown as MakerAmbushRow;
+    expect((await quoteProbe(earlyActive)).lowestPrintSincePlacement).toBe(0.65);
+    expect((await quoteProbe(earlyShadow)).lowestPrintSincePlacement).toBe(0.65);
+
+    // After sweep completes, resetWatermarks() resets to current live ask
+    resetWatermarks();
+    expect(tm.yesMinAsk).toBe(0.69);
+    expect((await quoteProbe(earlyActive)).lowestPrintSincePlacement).toBe(0.69);
+  });
+
+  it('prunes expired markets without open trades from marketsByCondition, tokenToMarket, and subscribedTokens on refreshMarketUniverse', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-rea-prune-'));
+    const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
+    const now = Date.parse('2026-12-16T02:00:00Z');
+    try {
+      const engine = new PolyRealtimeStreamer(store, {
+        maxMarkets: 5,
+        makerOnly: true,
+        marketFetcher: async () => [],
+      });
+      const tracked = (engine as unknown as { marketsByCondition: Map<string, TrackedMarket> }).marketsByCondition;
+      const tokens = (engine as unknown as { tokenToMarket: Map<string, unknown> }).tokenToMarket;
+      const subscribed = (engine as unknown as { subscribedTokens: Set<string> }).subscribedTokens;
+      tracked.set('0xexpired', {
+        conditionId: '0xexpired',
+        question: 'Old Candle',
+        description: '',
+        endDateIso: '2026-12-16T01:55:00Z', // expired 5m ago (> 60s grace)
+        yesTokenId: 'exp-y',
+        noTokenId: 'exp-n',
+        theme: 'crypto',
+        volume24hr: 0,
+        liquidity: 0,
+        yesBestBid: 0.5,
+        yesBestAsk: 0.51,
+        noBestBid: 0.49,
+        noBestAsk: 0.5,
+        lastMid: 0.505,
+        lastUpdateAt: now - 300_000,
+        midHistory: [],
+        barrierSpec: null,
+        headlines: [],
+      });
+      tokens.set('exp-y', { conditionId: '0xexpired', side: 'YES' });
+      tokens.set('exp-n', { conditionId: '0xexpired', side: 'NO' });
+      subscribed.add('exp-y');
+      subscribed.add('exp-n');
+
+      const refresh = (engine as unknown as { refreshMarketUniverse: (t: number) => Promise<void> }).refreshMarketUniverse.bind(engine);
+      await refresh(now);
+      expect(tracked.has('0xexpired')).toBe(false);
+      expect(tokens.has('exp-y')).toBe(false);
+      expect(tokens.has('exp-n')).toBe(false);
+      expect(subscribed.has('exp-y')).toBe(false);
+      expect(subscribed.has('exp-n')).toBe(false);
     } finally {
       store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -82,6 +82,7 @@ export class StreamerMaintenance extends StreamerBrain {
           quoteProbe: probes.quoteProbe,
           maintenanceProbe: probes.maintenanceProbe,
         });
+        probes.resetWatermarks();
         if (filled.length > 0) {
           logger.info(`[MAKER:FILL] Filled ${filled.length} resting 0%-fee Maker Ambush(es)`);
         }

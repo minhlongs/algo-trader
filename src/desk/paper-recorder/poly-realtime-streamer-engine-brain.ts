@@ -187,7 +187,14 @@ export class StreamerBrain extends StreamerWs {
       updated_at: now,
       expires_at: now + this.fairTtlMs,
     };
-    this.store.upsertFairValue(fvRow);
+    try {
+      this.store.upsertFairValue(fvRow);
+    } catch (err) {
+      if (this.stopped && err instanceof Error && /not open/i.test(err.message)) {
+        return;
+      }
+      throw err;
+    }
     this.fairValues.set(tm.conditionId.trim().toLowerCase(), fvRow);
 
     logger.info(

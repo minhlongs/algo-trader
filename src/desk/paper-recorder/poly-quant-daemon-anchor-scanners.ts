@@ -26,7 +26,8 @@ import type { SqlitePaperStore } from './sqlite-paper-store';
 
 /** Freshness window for 5-minute external anchor quotes (weather, NegRisk, Kalshi). */
 export const EXTERNAL_FAIR_MAX_AGE_MS = 10 * 60_000;
-const BARRIER_COOLDOWN_MAX_AGE_MS = 60 * 60_000;
+/** Must exceed the 4h extreme-price barrier cooldown in StreamerTick so 4h cooldowns are not evicted early. */
+const BARRIER_COOLDOWN_MAX_AGE_MS = 4 * 60 * 60_000 + 5 * 60_000;
 const CLOCK_SKEW_TOLERANCE_MS = 60_000;
 
 export interface ExternalFairEntry {
@@ -115,6 +116,15 @@ export function buildDaemonAmbushProbes(
   const quoteProbe = async (amb: MakerAmbushRow) => {
     const tm = marketsByCondition.get(amb.condition_id);
     const wsAsk = tm ? (amb.side === 'YES' ? tm.yesBestAsk : tm.noBestAsk) : null;
+    const wsMinAskRaw = tm ? (amb.side === 'YES' ? tm.yesMinAsk : tm.noMinAsk) : null;
+    const wsMinAskAt = tm ? (amb.side === 'YES' ? tm.yesMinAskAt : tm.noMinAskAt) : undefined;
+    // Only honor intra-minute low watermark if it occurred AT OR AFTER ambush placement
+    // so pre-placement dips never cause phantom strict-cross fills.
+    const createdAt = typeof amb.created_at === 'number' && Number.isFinite(amb.created_at) ? amb.created_at : 0;
+    const wsMinAsk =
+      isValidBookPrice(wsMinAskRaw ?? null) && wsMinAskAt !== undefined && wsMinAskAt >= createdAt
+        ? (wsMinAskRaw as number)
+        : null;
     let bestAsk: number | null = isValidBookPrice(wsAsk) ? wsAsk : null;
     if (bestAsk === null) {
       try {
@@ -124,19 +134,33 @@ export function buildDaemonAmbushProbes(
         bestAsk = null;
       }
     }
+    const lowestPrintSincePlacement =
+      bestAsk !== null && wsMinAsk !== null
+        ? Math.min(bestAsk, wsMinAsk)
+        : (wsMinAsk ?? bestAsk);
     const freshFair = getFreshExternalFair(externalFairByCondition, amb.condition_id, nowMs);
     return {
       bestAsk,
-      lowestPrintSincePlacement: bestAsk,
+      lowestPrintSincePlacement,
       ...(freshFair !== null ? { currentFairProbYes: freshFair, refQuoteAgeMs: 0 } : {}),
     };
+  };
+
+  /** Reset intra-minute low watermarks across all tracked markets AFTER the sweep completes. */
+  const resetWatermarks = (): void => {
+    for (const tm of marketsByCondition.values()) {
+      tm.yesMinAsk = tm.yesBestAsk;
+      tm.yesMinAskAt = nowMs;
+      tm.noMinAsk = tm.noBestAsk;
+      tm.noMinAskAt = nowMs;
+    }
   };
 
   const maintenanceProbe = makeAmbushMaintenanceProbe(fetchSnap, (cid) =>
     getFreshExternalFair(externalFairByCondition, cid, nowMs),
   );
 
-  return { quoteProbe, maintenanceProbe };
+  return { quoteProbe, maintenanceProbe, resetWatermarks };
 }
 
 async function safeFireEntry(

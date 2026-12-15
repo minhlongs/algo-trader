@@ -30,22 +30,19 @@ import { StreamerCore } from './poly-realtime-streamer-engine-core';
 
 /**
  * Deterministic market shard filter for multi-node PolyKit fleets (0% overlap).
- * Uses the last 4 hex characters of conditionId when hex-shaped, else a deterministic char-code hash.
+ * Uses 32-bit FNV-1a over the full normalized conditionId so zero-padded
+ * Polymarket hex tails (e.g. `...0000`) distribute evenly (~50/50) across shards.
  */
 export function matchesMarketShard(conditionId: string, shardIndex: number, shardTotal: number): boolean {
   if (!Number.isInteger(shardTotal) || shardTotal <= 1) return true;
   if (!Number.isInteger(shardIndex) || shardIndex < 0 || shardIndex >= shardTotal) return true;
-  const cleaned = String(conditionId || '').trim().replace(/^0x/i, '');
-  const hexTail = cleaned.match(/[0-9a-fA-F]{1,4}$/)?.[0];
-  let bucket = 0;
-  if (hexTail) {
-    bucket = Number.parseInt(hexTail, 16);
-  } else {
-    for (let i = 0; i < cleaned.length; i++) {
-      bucket = (bucket * 31 + cleaned.charCodeAt(i)) >>> 0;
-    }
+  const cleaned = String(conditionId || '').trim().toLowerCase().replace(/^0x/i, '');
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < cleaned.length; i++) {
+    hash ^= cleaned.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
   }
-  return bucket % shardTotal === shardIndex;
+  return hash % shardTotal === shardIndex;
 }
 
 export class StreamerUniverse extends StreamerCore {
@@ -244,6 +241,23 @@ export class StreamerUniverse extends StreamerCore {
         pair.yesTokenId,
         pair.noTokenId,
       );
+    }
+
+    // Prune expired markets (no open trade) so 24/7 operation never leaks memory or stale tokens
+    const openTradeMarkets = new Set<string>();
+    for (const t of this.openTrades.values()) openTradeMarkets.add(t.market_id);
+    for (const [cid, tm] of this.marketsByCondition.entries()) {
+      if (openTradeMarkets.has(cid)) continue;
+      if (tm.endDateIso) {
+        const endMs = Date.parse(tm.endDateIso);
+        if (Number.isFinite(endMs) && endMs < now - 60_000) {
+          this.marketsByCondition.delete(cid);
+          this.tokenToMarket.delete(tm.yesTokenId);
+          this.tokenToMarket.delete(tm.noTokenId);
+          this.subscribedTokens.delete(tm.yesTokenId);
+          this.subscribedTokens.delete(tm.noTokenId);
+        }
+      }
     }
 
     if (newTokens.length > 0) {
