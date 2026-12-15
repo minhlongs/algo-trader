@@ -208,13 +208,16 @@ if [ "$BYOK_MODE" = "0" ] && [ -z "${CI:-}" ] && [ -z "${QUANTKIT_NO_LAUNCH:-}" 
             mkdir -p "$LLAMA_DIR"
             LLAMA_ARC="${TMP_DIR}/llama-arm64"
             if curl -fsSL "$LLAMA_URL" -o "$LLAMA_ARC"; then
-              LLAMA_OK="1"
+              LLAMA_OK="0"
               if [ -n "$LLAMA_SHA" ]; then
                 ACT_LLAMA_SHA=$(compute_sha256 "$LLAMA_ARC")
-                if [ "$ACT_LLAMA_SHA" != "$LLAMA_SHA" ]; then
+                if [ "$ACT_LLAMA_SHA" = "$LLAMA_SHA" ]; then
+                  LLAMA_OK="1"
+                else
                   printf '[quantkit-install] WARNING: llama-server SHA-256 mismatch, skipping auto-extract.\n' >&2
-                  LLAMA_OK="0"
                 fi
+              else
+                printf '[quantkit-install] WARNING: llama-server SHA-256 digest missing from release metadata, skipping auto-extract.\n' >&2
               fi
               if [ "$LLAMA_OK" = "1" ]; then
                 case "$LLAMA_URL" in

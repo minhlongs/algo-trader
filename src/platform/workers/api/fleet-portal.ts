@@ -180,7 +180,11 @@ export async function handleLicenseClaimPost(request: Request, env: Env, origin:
   const kits = parseKitsJson(claim.kits_json);
   const iatSec = Math.floor(nowMs / 1000);
   const expSec = iatSec + Math.max(1, Math.trunc(claim.days || 365)) * 86_400;
-  const nodeId = sanitizeNodeId(String(body.nodeId ?? claim.node_label ?? ''), `node-${machineHash.slice(0, 8)}`);
+  const rawBase = sanitizeNodeId(String(body.nodeId ?? claim.node_label ?? ''), 'node');
+  const machSuffix = machineHash.slice(0, 6);
+  const nodeId = rawBase.endsWith(`-${machSuffix}`)
+    ? rawBase
+    : sanitizeNodeId(`${rawBase.slice(0, 40)}-${machSuffix}`, `node-${machSuffix}`);
 
   const licenseToken = await signEd25519LicenseWebCrypto(
     { v: 1, kid: WEB_ISSUER_KID, jti, sub: claim.email, tier, kits, seats: 1, machineHash, iat: iatSec, exp: expSec, graceDays: 7 },
@@ -189,12 +193,17 @@ export async function handleLicenseClaimPost(request: Request, env: Env, origin:
 
   const ingestToken = `qkn_${generateRandomHex(24)}`;
   const ingestTokenHash = await sha256Hex(ingestToken);
+  const tokenExpSec = expSec + 7 * 86_400;
   await env.FLEET_DB.prepare(
     `INSERT INTO fleet_licenses (jti, kid, sub, tier, kits_json, machine_hash, node_id, ingest_token_hash, issued_at_ms, expires_at_ms)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(jti, WEB_ISSUER_KID, claim.email, tier, JSON.stringify(kits), machineHash, nodeId, ingestTokenHash, nowMs, expSec * 1000).run();
 
-  await env.CACHE.put(`fleet:token:${ingestTokenHash}`, JSON.stringify({ nodeId, jti }));
+  await env.CACHE.put(
+    `fleet:token:${ingestTokenHash}`,
+    JSON.stringify({ nodeId, jti, expSec: tokenExpSec }),
+    { expiration: tokenExpSec },
+  );
 
   return json({
     ok: true,
@@ -267,8 +276,8 @@ export async function handleAdminRevokePost(request: Request, env: Env): Promise
 
   await env.CACHE.delete(`fleet:token:${row.ingest_token_hash}`);
   const revokedRows = await env.FLEET_DB.prepare(
-    `SELECT jti FROM fleet_licenses WHERE revoked_at_ms IS NOT NULL ORDER BY revoked_at_ms DESC LIMIT 500`,
-  ).all<{ jti: string }>();
+    `SELECT jti FROM fleet_licenses WHERE revoked_at_ms IS NOT NULL AND expires_at_ms > ? ORDER BY revoked_at_ms DESC`,
+  ).bind(nowMs).all<{ jti: string }>();
   const revokedJtis = (revokedRows.results ?? []).map((r) => r.jti);
   await env.CACHE.put(REVOKED_KV_KEY, JSON.stringify(revokedJtis));
   return json({ ok: true, revokedJti: jti, totalRevoked: revokedJtis.length });

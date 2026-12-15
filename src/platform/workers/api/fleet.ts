@@ -169,7 +169,10 @@ export async function handleFleetHeartbeatPost(request: Request, env: Env): Prom
     const rawBound = await env.CACHE.get(`fleet:token:${await sha256Hex(bearer)}`);
     if (!rawBound) return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
     try {
-      const rec = JSON.parse(rawBound) as { nodeId?: string };
+      const rec = JSON.parse(rawBound) as { nodeId?: string; expSec?: number };
+      if (typeof rec.expSec === 'number' && Math.floor(Date.now() / 1000) > rec.expSec) {
+        return jsonResponse({ ok: false, error: 'token_expired' }, 401);
+      }
       boundNodeId = typeof rec.nodeId === 'string' ? rec.nodeId : null;
     } catch {
       return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
