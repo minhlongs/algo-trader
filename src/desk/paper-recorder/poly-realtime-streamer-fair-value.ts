@@ -5,6 +5,7 @@
  * Extracted verbatim from poly-realtime-streamer.ts (EVERGREEN-MOD-POLY-REALTIME-STREAMER).
  */
 import { inspectMarketLive, type InspectMarketOptions } from './poly-desk-inspector';
+import { resolveBinaryTokenIds } from './poly-rea-fast-fail';
 import { DEFAULT_STRATEGY_ARMS } from './strategy-tournament';
 import type { FairValueRow, SqlitePaperStore } from './sqlite-paper-store';
 import { round2, round4 } from './poly-realtime-streamer-quant';
@@ -60,11 +61,12 @@ export async function armMarketFairValue(
   ]);
 
   const tokens = clobMeta?.tokens ?? [];
-  const yTok = tokens.find((t) => t.outcome.trim().toLowerCase() === 'yes')?.token_id ?? '';
-  const nTok = tokens.find((t) => t.outcome.trim().toLowerCase() === 'no')?.token_id ?? '';
-  if (!yTok || !nTok) {
+  const pair = resolveBinaryTokenIds(tokens);
+  if (!pair) {
     throw new Error(`Unable to resolve YES/NO CLOB token IDs for conditionId=${conditionId}`);
   }
+  const yTok = pair.yesTokenId;
+  const nTok = pair.noTokenId;
 
   const mid =
     report.yes.bestBid !== null && report.yes.bestAsk !== null

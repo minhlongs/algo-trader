@@ -10,6 +10,11 @@ import { fetchBinance1mSigma, fetchClobMarketMeta } from './poly-realtime-stream
 import { fetchLiquidBinaryMarkets, type GammaBinaryMarket } from './qwen-batch-runner';
 import { inferMarketTheme } from './poly-desk-inspector';
 import {
+  isCryptoCandleMarketQuestion,
+  isSportsFlbMarketQuestion,
+  resolveBinaryTokenIds,
+} from './poly-rea-fast-fail';
+import {
   candidateHoursLeft,
   parseCryptoBarrierSpec,
   round4,
@@ -136,6 +141,8 @@ export class StreamerUniverse extends StreamerCore {
           minLiquidity: starvation ? DAILY_RESOLVING_UNIVERSE_FLOOR_USD : 4_000,
           maxSpread: 0.05,
           maxDaysToExpiry: 45,
+          minMinutesToExpiry: 3,
+          allowNonYesNoBinary: true,
           now,
         });
 
@@ -187,10 +194,26 @@ export class StreamerUniverse extends StreamerCore {
       this.shardTotal > 1
         ? gammaMarkets.filter((m) => matchesMarketShard(m.conditionId, this.shardIndex, this.shardTotal))
         : gammaMarkets;
-    const sorted = [...sharded]
-      .sort((a, b) => compareUniverseStarvationPriority(a, b, now, starvation))
+    const ordered = [...sharded].sort((a, b) => compareUniverseStarvationPriority(a, b, now, starvation));
+    // Partition core markets first so high-volume sports moneylines never evict core Qwen/barrier slots.
+    const coreSelection = ordered
+      .filter((m) => !isSportsFlbMarketQuestion(m.question) && !isCryptoCandleMarketQuestion(m.question))
       .slice(0, this.maxMarkets);
-    for (const m of sorted) {
+    const selectedIds = new Set(coreSelection.map((m) => m.conditionId));
+
+    // Reserved additive slots for 0ms REA shadow arms (Bot 5 Sports FLB + Bot 4 Crypto Candles)
+    // so high-volume barrier markets never starve Stage-2 REA shadow collection.
+    const RESERVED_SPORTS_FLB_SLOTS = 20;
+    const RESERVED_CRYPTO_CANDLE_SLOTS = 10;
+    const extraSports = ordered
+      .filter((m) => !selectedIds.has(m.conditionId) && isSportsFlbMarketQuestion(m.question))
+      .slice(0, RESERVED_SPORTS_FLB_SLOTS);
+    for (const m of extraSports) selectedIds.add(m.conditionId);
+    const extraCandles = ordered
+      .filter((m) => !selectedIds.has(m.conditionId) && isCryptoCandleMarketQuestion(m.question))
+      .slice(0, RESERVED_CRYPTO_CANDLE_SLOTS);
+
+    for (const m of [...coreSelection, ...extraSports, ...extraCandles]) {
       if (m.yesTokenId && m.noTokenId) {
         registerTracked(m, m.yesTokenId, m.noTokenId);
       }
@@ -201,9 +224,8 @@ export class StreamerUniverse extends StreamerCore {
       if (this.marketsByCondition.has(t.market_id)) continue;
       const meta = await fetchClobMarketMeta(t.market_id);
       if (!meta || !meta.tokens) continue;
-      const yTok = meta.tokens.find((tok) => tok.outcome.trim().toLowerCase() === 'yes');
-      const nTok = meta.tokens.find((tok) => tok.outcome.trim().toLowerCase() === 'no');
-      if (!yTok || !nTok) continue;
+      const pair = resolveBinaryTokenIds(meta.tokens);
+      if (!pair) continue;
       registerTracked(
         {
           conditionId: t.market_id,
@@ -214,11 +236,11 @@ export class StreamerUniverse extends StreamerCore {
           volume24hr: 0,
           liquidity: 0,
           endDateIso: meta.end_date_iso ?? null,
-          yesTokenId: yTok.token_id,
-          noTokenId: nTok.token_id,
+          yesTokenId: pair.yesTokenId,
+          noTokenId: pair.noTokenId,
         },
-        yTok.token_id,
-        nTok.token_id,
+        pair.yesTokenId,
+        pair.noTokenId,
       );
     }
 
@@ -226,9 +248,16 @@ export class StreamerUniverse extends StreamerCore {
       this.subscribeTokens(newTokens);
     }
 
-    // Enqueue uncalibrated or expired liquid markets at P3 so Qwen 4 constantly refreshes watchbook
+    // Enqueue uncalibrated or expired liquid markets at P3 so Qwen 4 constantly refreshes watchbook.
+    // Skip 0ms pure quant-math REA markets (sports FLB / crypto candles) so Qwen GPU stays focused on core markets.
+    let sportsFlbCount = 0;
+    let cryptoCandleCount = 0;
     for (const tm of this.marketsByCondition.values()) {
-      if (tm.barrierSpec || !this.passesCalibrationVolumeGate(tm, now, starvation)) continue;
+      const isSports = isSportsFlbMarketQuestion(tm.question);
+      const isCandle = isCryptoCandleMarketQuestion(tm.question);
+      if (isSports) sportsFlbCount += 1;
+      if (isCandle) cryptoCandleCount += 1;
+      if (tm.barrierSpec || isSports || isCandle || !this.passesCalibrationVolumeGate(tm, now, starvation)) continue;
       const fv = this.fairValues.get(tm.conditionId.trim().toLowerCase());
       if (!fv || fv.expires_at <= now + 3 * 60_000) {
         this.enqueueBrainTask({ conditionId: tm.conditionId, priority: 3, reason: 'initial-or-ttl-refresh', queuedAt: now });
@@ -236,7 +265,7 @@ export class StreamerUniverse extends StreamerCore {
     }
 
     this.logInfo(
-      `[UNIVERSE] Synced trackedMarkets=${this.marketsByCondition.size}, tokens=${this.tokenToMarket.size}, barrierBots=${Array.from(this.marketsByCondition.values()).filter((m) => m.barrierSpec !== null).length}, brainQueue=${this.brainQueue.length}${starvation ? ', starvationMode=deep' : ''}`,
+      `[UNIVERSE] Synced trackedMarkets=${this.marketsByCondition.size}, tokens=${this.tokenToMarket.size}, barrierBots=${Array.from(this.marketsByCondition.values()).filter((m) => m.barrierSpec !== null).length}, sportsFlb=${sportsFlbCount}, cryptoCandles=${cryptoCandleCount}, brainQueue=${this.brainQueue.length}${starvation ? ', starvationMode=deep' : ''}`,
     );
   }
 

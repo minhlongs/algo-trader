@@ -20,6 +20,7 @@ import type {
   UmaTrapFlag, UmaResolutionScan, MarketInspectionReport, ClobMarketMeta, InspectMarketOptions,
 } from './poly-desk-inspector-types';
 import { inferMarketTheme, scanUmaResolutionTraps } from './poly-desk-inspector-types';
+import { resolveBinaryTokenIds } from './poly-rea-fast-fail';
 
 // Re-export types, analysis functions, and news digest API for backward compatibility
 export type {
@@ -291,15 +292,14 @@ export async function inspectMarketLive(
     hoursToExpiry !== null ? Number(Math.max(0.25, hoursToExpiry / 24).toFixed(2)) : null;
 
   const tokens = clobMeta.tokens ?? [];
-  const yesTok = tokens.find((t) => t.outcome.trim().toLowerCase() === 'yes');
-  const noTok = tokens.find((t) => t.outcome.trim().toLowerCase() === 'no');
-  if (!yesTok || !noTok) {
+  const pair = resolveBinaryTokenIds(tokens);
+  if (!pair) {
     throw new Error(`Market ${conditionId} is not a standard Yes/No binary market`);
   }
 
   const [yesBook, noBook, tape] = await Promise.all([
-    fetchBook(yesTok.token_id),
-    fetchBook(noTok.token_id),
+    fetchBook(pair.yesTokenId),
+    fetchBook(pair.noTokenId),
     shouldFetchTape
       ? fetchMarketTapeSummary(conditionId, { now, tapeFetcher: opts.tapeFetcher })
       : Promise.resolve(null),
@@ -328,8 +328,8 @@ export async function inspectMarketLive(
     category,
     theme: uma.theme,
     targetSizeUsd: sizeUsd,
-    yesTokenId: yesTok.token_id,
-    noTokenId: noTok.token_id,
+    yesTokenId: pair.yesTokenId,
+    noTokenId: pair.noTokenId,
     yes,
     no,
     uma,

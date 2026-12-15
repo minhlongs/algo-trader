@@ -15,8 +15,11 @@ import {
 } from './poly-realtime-streamer-quant';
 import { EARLY_WARNING_CLV_BPS } from './poly-realtime-streamer-risk-guards';
 import {
+  UNCAPPED_REA_SHADOW_ARMS,
   evaluateCryptoCandleFavoriteSignal,
   evaluateSportsFlbSignal,
+  isCryptoCandleMarketQuestion,
+  isSportsFlbMarketQuestion,
 } from './poly-rea-fast-fail';
 import type { TrackedMarket } from './poly-realtime-streamer-types';
 import { StreamerExecution } from './poly-realtime-streamer-engine-execution';
@@ -45,7 +48,9 @@ export class StreamerTick extends StreamerExecution {
 
       const maxProfit = shares - trade.size_usd;
       const capturedRatio = maxProfit > 0 ? mtmPnl / maxProfit : 0;
-      const isCalibrationHold = String(trade.strategy || '').trim().toLowerCase() === 'calibration-hold';
+      const tradeStrat = String(trade.strategy || '').trim().toLowerCase();
+      const isCalibrationHold = tradeStrat === 'calibration-hold';
+      const skipBrainReaudit = isCalibrationHold || UNCAPPED_REA_SHADOW_ARMS.has(tradeStrat);
       if (!isCalibrationHold && (liqPrice >= 0.95 || (capturedRatio >= 0.78 && mtmPnl >= 7.5))) {
         this.trackAsync(
           this.executeVerifiedEarlyExit(trade, tm, liqPrice >= 0.95 ? 'auto-tp-95c' : 'ws-take-profit', now),
@@ -73,7 +78,7 @@ export class StreamerTick extends StreamerExecution {
             question: tm.question,
           },
         });
-        if (!isCalibrationHold && !this.disableMtmStopLoss) {
+        if (!skipBrainReaudit && !this.disableMtmStopLoss) {
           const lastAudit = this.reauditCooldown.get(trade.id) ?? 0;
           if (now - lastAudit > 10 * 60_000) {
             this.reauditCooldown.set(trade.id, now);
@@ -112,7 +117,7 @@ export class StreamerTick extends StreamerExecution {
             question: tm.question,
           },
         });
-        if (!isCalibrationHold && !this.disableMtmStopLoss) {
+        if (!skipBrainReaudit && !this.disableMtmStopLoss) {
           const earlyKey = `${trade.id}:early`;
           const lastEarlyAudit = this.reauditCooldown.get(earlyKey) ?? 0;
           if (now - lastEarlyAudit > 10 * 60_000) {
@@ -162,20 +167,19 @@ export class StreamerTick extends StreamerExecution {
     }
 
     // 3b. Bot 4: mo-money REA Crypto Candle Favorite Maker (0ms, $1 uncapped shadow)
-    if (tm.endDateIso && /(bitcoin|btc|ethereum|eth|solana|sol|xrp|doge).*(up or down)/i.test(tm.question)) {
+    if (tm.endDateIso && isCryptoCandleMarketQuestion(tm.question)) {
       this.trackAsync(this.evaluateCryptoCandleBot(tm, now));
     }
 
     // 3c. Bot 5: RN1 REA Sports FLB Passive Maker (0ms, pre-match $0.60-$0.80, $1 uncapped shadow)
-    if (
-      tm.endDateIso &&
-      /\b(vs\.?|win on|premier league|serie a|la liga|ligue 1|nba|nfl|nhl|mlb|ufc|fc|champions league)\b/i.test(tm.question)
-    ) {
+    if (tm.endDateIso && isSportsFlbMarketQuestion(tm.question)) {
       this.trackAsync(this.evaluateSportsFlbBot(tm, now));
     }
 
     // 4. Bot 3: 5m WS Shock Detector -> P1 Qwen Calibration
-    if (tm.midHistory.length >= 2 && tm.lastMid !== null) {
+    // Skip 0ms pure quant-math REA markets (sports FLB / crypto candles) so rapid ticks never flood Qwen GPU.
+    const isReaOnlyMarket = isSportsFlbMarketQuestion(tm.question) || isCryptoCandleMarketQuestion(tm.question);
+    if (!isReaOnlyMarket && tm.midHistory.length >= 2 && tm.lastMid !== null) {
       const oldest = tm.midHistory[0];
       const delta = tm.lastMid - oldest.mid;
       const lastShock = this.shockCooldown.get(tm.conditionId) ?? 0;
