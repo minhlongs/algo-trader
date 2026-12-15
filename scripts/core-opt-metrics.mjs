@@ -1260,6 +1260,28 @@ export async function measureCore(cwd, opts = {}) {
   const postmortem = analyzeTradeLedgerPostMortem(cwd, opts);
   const alpha = evaluateAlphaRdBacklog(cwd, postmortem, opts);
 
+  let fleetDossier = null;
+  try {
+    const fleetDossierPath =
+      opts.fleetDossierPath ||
+      process.env.QUANTKIT_FLEET_DOSSIER_PATH ||
+      path.join(os.homedir(), '.local', 'share', 'quantkit', 'fleet-telemetry', 'dossiers', 'latest-research-dossier.json');
+    if (fs.existsSync(fleetDossierPath)) {
+      const parsed = JSON.parse(fs.readFileSync(fleetDossierPath, 'utf8'));
+      fleetDossier = {
+        available: true,
+        path: fleetDossierPath,
+        generatedAt: parsed.generatedAt ?? null,
+        nodes: Array.isArray(parsed.nodeSummaries) ? parsed.nodeSummaries.length : 0,
+        fastTrackBugsP0: Array.isArray(parsed.fastTrackBugsP0) ? parsed.fastTrackBugsP0.length : 0,
+        statDriftClusters: Array.isArray(parsed.statDriftClusters) ? parsed.statDriftClusters.length : 0,
+        nearMissClusters: Array.isArray(parsed.nearMissClusters) ? parsed.nearMissClusters.length : 0,
+      };
+    }
+  } catch {
+    fleetDossier = null;
+  }
+
   // Scope debtScore strictly to PolyKit Post-Mortem + Alpha R&D + PolyKit ESLint errors/warnings
   const eslintDebtScore = eslintErrors * 1000 + eslintWarnings;
   const debtScore = postmortem.postmortemScore + alpha.alphaScore + eslintDebtScore;
@@ -1279,6 +1301,7 @@ export async function measureCore(cwd, opts = {}) {
     randomSettlementPresent,
     postmortem,
     alpha,
+    fleetDossier,
     byRule: Object.fromEntries(Object.entries(byRule).sort((a, b) => b[1] - a[1])),
     topFiles: fileEntries.slice(0, 15),
     ...(includeMessages ? { _messagesByFile: Object.fromEntries(messagesByFile) } : {}),

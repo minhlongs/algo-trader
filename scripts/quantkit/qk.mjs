@@ -26,8 +26,16 @@ import {
   readAndVerifyLocalLicense,
 } from './ed25519-license-runtime.mjs';
 import { ALERT_EVENTS, sendAlert } from './qk-alert.mjs';
-import { runBackup } from './qk-backup.mjs';
+import { exportTelemetrySnapshot, runBackup } from './qk-backup.mjs';
 import { auditSecrets } from './qk-secrets.mjs';
+import { defaultFleetLakeDir, NODE_ID_RE, runFleetSync } from './fleet-sync.mjs';
+import { normalizeFleetTelemetry } from './fleet-telemetry-normalizer.mjs';
+import {
+  buildCanaryComparison,
+  buildResearchDossier,
+  recordExperiment,
+  renderDigestMarkdown,
+} from './fleet-dossier-builder.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -464,13 +472,32 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
 
   if (group === 'backup') {
     const subArgs = [sub, ...rest].filter(Boolean);
+    const homeDir = env.HOME || os.homedir();
+    if (subArgs.includes('--export-telemetry')) {
+      const nodeId = getFlagValue(subArgs, '--node-id') || os.hostname();
+      if (!NODE_ID_RE.test(nodeId)) {
+        outResult({ ok: false, reason: 'invalid_node_id' }, asJson, ['[qk backup] Invalid --node-id']);
+        return 2;
+      }
+      const exportDir = getFlagValue(subArgs, '--export-dir') || env.QUANTKIT_TELEMETRY_EXPORT_DIR;
+      const res = exportTelemetrySnapshot({
+        repoRoot: REPO_ROOT,
+        homeDir,
+        nodeId,
+        exportDir,
+        env,
+      });
+      outResult(res, asJson, [
+        `[qk backup --export-telemetry] ok=${res.ok} nodeId=${res.manifest.nodeId} files=${res.manifest.files.length}`,
+      ]);
+      return res.ok ? 0 : 1;
+    }
     const retentionRaw = getFlagValue(subArgs, '--retention-days');
     const retentionDays = retentionRaw ? Number(retentionRaw) : 7;
     if (!Number.isFinite(retentionDays) || retentionDays < 1) {
       outResult({ ok: false, reason: 'invalid_retention_days' }, asJson, ['[qk backup] --retention-days must be >= 1']);
       return 2;
     }
-    const homeDir = env.HOME || os.homedir();
     const res = runBackup({
       repoRoot: REPO_ROOT,
       homeDir,
@@ -481,6 +508,112 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       `[qk backup] ok=${res.ok} backedUp=${res.backedUp.length} failed=${res.failed.length} pruned=${res.pruned.length}`,
     ]);
     return res.ok ? 0 : 1;
+  }
+
+  if (group === 'fleet' && sub === 'sync') {
+    const lakeDir = defaultFleetLakeDir(env);
+    const ledgerPath = env.QUANTKIT_EXPERIMENT_LEDGER || path.join(REPO_ROOT, 'data', 'experiment-ledger.jsonl');
+    const syncRes = await runFleetSync({ repoRoot: REPO_ROOT, lakeDir, env });
+    const normRes = normalizeFleetTelemetry({ lakeDir });
+    const dossierRes = buildResearchDossier({
+      events: normRes.events,
+      nodeSummaries: normRes.nodeSummaries,
+      lakeDir,
+      ledgerPath,
+    });
+    const payload = {
+      ok: syncRes.ok,
+      sync: syncRes,
+      eventsCount: normRes.events.length,
+      normalizedPath: normRes.normalizedPath,
+      dossierPath: dossierRes.dossierPath,
+      dossierBytes: dossierRes.byteLength,
+      fastTrackBugsP0: dossierRes.dossier.fastTrackBugsP0.length,
+      statDriftClusters: dossierRes.dossier.statDriftClusters.length,
+      nearMissClusters: dossierRes.dossier.nearMissClusters.length,
+    };
+    outResult(payload, asJson, [
+      `[qk fleet sync] ok=${payload.ok} nodes=${syncRes.nodes.length} events=${payload.eventsCount} bugsP0=${payload.fastTrackBugsP0} statDrift=${payload.statDriftClusters} nearMiss=${payload.nearMissClusters} dossierBytes=${payload.dossierBytes}`,
+    ]);
+    return syncRes.ok ? 0 : 1;
+  }
+
+  if (group === 'rd') {
+    const lakeDir = defaultFleetLakeDir(env);
+    const ledgerPath = env.QUANTKIT_EXPERIMENT_LEDGER || path.join(REPO_ROOT, 'data', 'experiment-ledger.jsonl');
+    if (sub === 'digest') {
+      const asMarkdown = rest.includes('--markdown');
+      const writeDaily = rest.includes('--write-daily');
+      const normRes = normalizeFleetTelemetry({ lakeDir });
+      const { dossier, dossierPath, byteLength } = buildResearchDossier({
+        events: normRes.events,
+        nodeSummaries: normRes.nodeSummaries,
+        lakeDir,
+        ledgerPath,
+      });
+      const canary = buildCanaryComparison(normRes.nodeSummaries);
+      const markdown = renderDigestMarkdown(dossier, canary);
+      let dailyPath = null;
+      if (writeDaily) {
+        const outDir = path.join(path.resolve(lakeDir), 'dossiers');
+        fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+        dailyPath = path.join(outDir, `daily-${new Date().toISOString().slice(0, 10)}.md`);
+        fs.writeFileSync(dailyPath, markdown, { mode: 0o600 });
+      }
+      if (asMarkdown && !asJson) {
+        console.log(markdown);
+        return 0;
+      }
+      outResult({ ok: true, dossierPath, dailyPath, byteLength, dossier, canary }, asJson, [markdown.trimEnd()]);
+      return 0;
+    }
+
+    if (sub === 'record-experiment') {
+      const kit = getFlagValue(rest, '--kit') || 'polykit';
+      const strategyArm = getFlagValue(rest, '--arm') || '';
+      const verdict = getFlagValue(rest, '--verdict') || '';
+      const hypothesis = getFlagValue(rest, '--hypothesis') || '';
+      const notes = getFlagValue(rest, '--notes') || '';
+      const experimentId = getFlagValue(rest, '--id') || undefined;
+      if (!strategyArm || !verdict || !hypothesis) {
+        outResult(
+          { ok: false, reason: 'missing_required_flags' },
+          asJson,
+          ['Usage: qk rd record-experiment --kit <kit> --arm <arm> --verdict <PASS|FAIL|COOLDOWN|SHADOW_RUNNING> --hypothesis "<text>"'],
+        );
+        return 2;
+      }
+      try {
+        const entry = recordExperiment({ ledgerPath, experimentId, kit, strategyArm, hypothesis, verdict, notes });
+        outResult({ ok: true, ledgerPath, entry }, asJson, [
+          `[qk rd record-experiment] recorded ${entry.experimentId} (${entry.kit}/${entry.strategyArm} -> ${entry.verdict})`,
+        ]);
+        return 0;
+      } catch (err) {
+        outResult({ ok: false, reason: err instanceof Error ? err.message : 'record_failed' }, asJson, [
+          `[qk rd record-experiment] ${err instanceof Error ? err.message : 'record_failed'}`,
+        ]);
+        return 2;
+      }
+    }
+
+    if (sub === 'canary') {
+      const normRes = normalizeFleetTelemetry({ lakeDir });
+      const controlNodeId = getFlagValue(rest, '--control') || 'node1-local';
+      const canary = buildCanaryComparison(normRes.nodeSummaries, { controlNodeId });
+      outResult({ ok: true, lakeDir, ...canary }, asJson, [
+        `[qk rd canary] control=${canary.control?.nodeId ?? 'none'} canaries=${canary.canaries.length}`,
+        ...canary.canaries.map(
+          (c) => `- ${c.nodeId} (${c.gitHeadSha}): N=${c.resolvedN} PnL=$${c.realizedPnlUsd} delta=$${c.deltaPnlUsd ?? 'n/a'} ready=${c.readyForPromotion}`,
+        ),
+      ]);
+      return 0;
+    }
+
+    outResult({ ok: false, reason: 'unknown_rd_subcommand' }, asJson, [
+      'Usage: qk rd <digest|record-experiment|canary> [--json]',
+    ]);
+    return 2;
   }
 
   if (group === 'secrets' && sub === 'check') {
