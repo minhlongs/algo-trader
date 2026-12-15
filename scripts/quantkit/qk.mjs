@@ -411,7 +411,7 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     }
     if (sub === 'run') {
       const hb = await pushFleetHeartbeat({ env });
-      const ota = await pollFleetOta({ env });
+      const ota = await pollFleetOta({ env, manifestOverride: hb.response?.manifest ?? null });
       const pullRes = await pullFleetNodesCache({ env });
       const pull = pullRes.reason === 'missing_admin_token' ? { skipped: true } : pullRes;
       const ok = Boolean(hb.ok || ota.ok);
