@@ -174,7 +174,10 @@ test('dispatchFleetTriage routes P0->debugger, persistent stale->trading-sre, de
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('core-opt-metrics surfaces real fastTrackBugsP0 as Priority #1 PM-P0-* finding with weight 100', () => {
+const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..');
+const HAS_REPO_ESLINT = fs.existsSync(path.join(REPO_ROOT, 'node_modules', 'eslint'));
+
+test('core-opt-metrics surfaces real fastTrackBugsP0 as Priority #1 PM-P0-* finding with weight 100', { skip: !HAS_REPO_ESLINT ? 'eslint not installed (zero-dep release CI)' : false }, () => {
   const dir = mkTmp('qk-metrics-p0-');
   const dossierPath = path.join(dir, 'latest-research-dossier.json');
   fs.writeFileSync(dossierPath, JSON.stringify({
