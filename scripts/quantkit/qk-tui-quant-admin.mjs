@@ -7,12 +7,13 @@ import { normalizeLang, t } from './qk-tui-glossary.mjs';
 import { clampCols, fitLine } from './qk-tui-primitives.mjs';
 import { buildBentoHeader, finalizeBentoRows, fmtSignedUsd, getPalette, joinHorizontal, renderBar, renderBox, renderBrailleSparkline, renderTable, splitWidths } from './qk-tui-bento.mjs';
 import { buildCommanderVerdict, buildDataTrustBadges, buildGateMatrix, buildSeverityTape, formatCompactAge } from './qk-tui-command.mjs';
+import { buildBlotterRows } from './qk-tui-blotter.mjs';
 import { formatRateBadge } from './qk-tui-live.mjs';
 
 const fmtN = (n, d = 2) => (Number.isFinite(Number(n)) ? Number(n).toFixed(d) : 'n/a');
 const fmtK = (n) => { const v = Number(n) || 0; return v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}K` : String(v); };
 
-export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {}, env = process.env, tapeFilter = 'exc', zoomZone = 0 } = {}) {
+export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {}, env = process.env, tapeFilter = 'exc', orderFilter = 'all', zoomZone = 0 } = {}) {
   const norm = normalizeLang(lang);
   const width = clampCols(cols);
   const pal = getPalette(env);
@@ -32,7 +33,7 @@ export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = 
   const trust = buildDataTrustBadges(state, liveCtx, nowMs);
   const gates = buildGateMatrix(state, liveCtx);
   const verdict = buildCommanderVerdict(state, liveCtx, norm);
-  const tape = buildSeverityTape(state, liveCtx, { filterMode: tapeFilter, pal });
+  const tape = buildSeverityTape(state, liveCtx, { filterMode: tapeFilter, orderFilter, pal });
 
   const modeTag = `${state.isLive ? `${pal.red}${pal.bold}[LIVE]` : `${pal.accent}${pal.bold}[PAPER $0]`}${pal.reset} ${pal.muted}[e:${tapeFilter === 'all' ? 'ALL' : 'EXC'}] [z:${zoom || 'ALL'}]${pal.reset}`;
   const lines = [...buildBentoHeader('admin', modeTag, timeStr, pulse, busyText, width, pal, norm, state.entitledKits)];
@@ -128,7 +129,7 @@ export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = 
   return finalizeBentoRows(lines, width, rows);
 }
 
-export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {}, env = process.env } = {}) {
+export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {}, env = process.env, orderFilter = 'all' } = {}) {
   const norm = normalizeLang(lang);
   const width = clampCols(cols);
   const pal = getPalette(env);
@@ -169,15 +170,28 @@ export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, com
   if (isMed) lines.push(...joinHorizontal([renderBox('1. POLY DAEMON & STREAM (60s BRAILLE)', leftBody, mCols[0], topH, pal), renderBox('2. CALIBRATION & LIVE GATE', rightBody, mCols[1], topH, pal)]));
   else lines.push(...renderBox('1. POLYKIT HIGH-QUANT', [...leftBody.slice(0, 3), ...rightBody.slice(0, 2)], width, topH, pal));
 
+  const pulseOn = live.pulseOn ?? (Math.floor(nowMs / 1000) % 2 === 0);
+  const bData = d.blotter || {};
+  const hasBlotter = (Array.isArray(bData.openTrades) && bData.openTrades.length > 0) || (Array.isArray(bData.recentClosed) && bData.recentClosed.length > 0);
+  const bCols = isMed ? splitWidths(width, [56, 44]) : [width];
+  const blotter = buildBlotterRows({
+    openRows: (Array.isArray(bData.openTrades) ? bData.openTrades : []).filter((t) => t && typeof t === 'object').map((t) => ({ id: t.id, market: t.market || t.id, side: t.side, sizeUsd: t.sizeUsd, entryPrice: t.entryPrice, mtmUsd: t.mtmUsd, tsMs: t.createdAtMs })),
+    closedRows: (Array.isArray(bData.recentClosed) ? bData.recentClosed : []).filter((t) => t && typeof t === 'object').map((t) => ({ id: t.id, market: t.market || t.id, side: t.side, sizeUsd: t.sizeUsd, entryPrice: t.entryPrice, pnlUsd: t.pnlUsd, tsMs: t.closedAtMs })),
+    totalOpenCount: bData.openCount ?? d.openTrades ?? 0, totalOpenMtmUsd: bData.openTotalMtmUsd,
+    filter: orderFilter, maxRows: Math.max(2, botH - 3), pulseOn, flashIds: live.flashIds, nowMs, pal,
+  });
+  const oCols = [{ key: 'stat', label: 'STAT', width: 7 }, { key: 'mkt', label: 'MARKET', width: 19 }, { key: 'side', label: 'SD', width: 3 }, { key: 'size', label: 'SIZE', width: 6, align: 'right' }, { key: 'entry', label: 'PX', width: 6, align: 'right' }, { key: 'pnl', label: 'MTM/PNL', width: 10, align: 'right' }, { key: 'age', label: 'AGE', width: 4, align: 'right' }];
   const wRows = watch.map((w) => (typeof w === 'string' ? { mkt: w, side: 'WATCH', px: '-', ev: '-' } : { mkt: w.slug || w.marketId || w.question || 'mkt', side: String(w.side || 'YES'), px: fmtN(w.price ?? w.entryPrice, 3), ev: `+${fmtN(w.edgeBps ?? w.evBps, 1)}bp` }));
   const lRows = linter.slice().reverse().map((ev) => ({ ts: String(ev.ts || '').slice(11, 19) || 'n/a', sev: String(ev.severity || 'INFO'), code: String(ev.code || 'lint'), msg: String(ev.message || '') }));
   const wCols = [{ key: 'mkt', label: 'MARKET', width: 22 }, { key: 'side', label: 'SIDE', width: 6 }, { key: 'px', label: 'PX', width: 7, align: 'right' }, { key: 'ev', label: 'EDGE', width: 8, align: 'right' }];
-  const lCols = [{ key: 'ts', label: 'TIME', width: 8 }, { key: 'sev', label: 'SEV', width: 6 }, { key: 'code', label: 'RULE', width: 18 }, { key: 'msg', label: 'MESSAGE', width: 24 }];
+  const lCols = [{ key: 'ts', label: 'TIME', width: 8 }, { key: 'sev', label: 'SEV', width: 6 }, { key: 'code', label: 'RULE', width: 16 }, { key: 'msg', label: 'MESSAGE', width: 20 }];
+  const leftBotBox = hasBlotter
+    ? renderBox(`3. ORDER BLOTTER [o:${orderFilter.toUpperCase()} · ${blotter.openTotal} OPEN · ${blotter.closedTotal} CLOSED]`, renderTable(oCols, blotter.rows, bCols[0] - 4, botH - 2, pal), bCols[0], botH, pal)
+    : renderBox(`3. WATCH POSITIONS (${watch.length} · ${d.openTrades ?? 0} open awaiting poly-blotter.json)`, renderTable(wCols, wRows, bCols[0] - 4, botH - 2, pal), bCols[0], botH, pal);
   if (isMed) {
-    const bCols = splitWidths(width, [44, 56]);
-    lines.push(...joinHorizontal([renderBox(`3. WATCH POSITIONS (${watch.length})`, renderTable(wCols, wRows, bCols[0] - 4, botH - 2, pal), bCols[0], botH, pal), renderBox(`4. QUANT-LINTER TAIL (${linter.length})`, renderTable(lCols, lRows, bCols[1] - 4, botH - 2, pal), bCols[1], botH, pal)]));
+    lines.push(...joinHorizontal([leftBotBox, renderBox(`4. QUANT-LINTER TAIL (${linter.length})`, renderTable(lCols, lRows, bCols[1] - 4, botH - 2, pal), bCols[1], botH, pal)]));
   } else {
-    lines.push(...renderBox(`3. QUANT-LINTER TAIL (${linter.length})`, renderTable(lCols, lRows, width - 4, botH - 2, pal), width, botH, pal));
+    lines.push(...leftBotBox);
   }
   lines.push(fitLine(` ${pal.text}${pal.bold}POLY SOPs: [1] Health  [2] Stop/Kill (2-step)  [3] Live Gate  [4] R&D Dossier  [5] Backup DB${pal.reset}`, width));
   lines.push(fitLine(` ${pal.muted}${t(norm, 'ctrlBar')}${pal.reset}`, width));

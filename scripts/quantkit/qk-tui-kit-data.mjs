@@ -56,6 +56,7 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
   const polyStateDir = env.POLYKIT_STATE_DIR || path.join(home, '.local', 'share', 'polykit-metal', 'state');
 
   const daemon = readJsonCached(path.join(polyStateDir, 'quant-daemon.json'));
+  const blotterRaw = readJsonCached(path.join(polyStateDir, 'poly-blotter.json'));
   const epoch = readJsonCached(path.join(polyStateDir, 'quant-daemon-epoch.json'));
   const hudState = readJsonCached(path.join(polyStateDir, 'hud-state.json'));
   const paused = fs.existsSync(path.join(polyStateDir, 'quant-daemon.pause')) || Boolean(daemon?.paused);
@@ -117,6 +118,13 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
     lastSummary: nextInput?.lastSummary || null,
     consecutiveZeroTradeTurns: Number(nextInput?.consecutiveZeroTradeTurns ?? 0),
     watchPositions: Array.isArray(nextInput?.watchPositions) ? nextInput.watchPositions : [],
+    blotter: {
+      updatedAtMs: blotterRaw?.updatedAtMs ?? null,
+      openCount: Number(blotterRaw?.openCount ?? daemon?.openTrades ?? 0),
+      openTotalMtmUsd: Number(blotterRaw?.openTotalMtmUsd ?? 0),
+      openTrades: Array.isArray(blotterRaw?.openTrades) ? blotterRaw.openTrades : [],
+      recentClosed: Array.isArray(blotterRaw?.recentClosed) ? blotterRaw.recentClosed : [],
+    },
     skipActive,
     skipTotal,
     hudState,
@@ -232,7 +240,9 @@ export function loadCashClawDetail(baseState, { repoRoot, env = process.env, now
     extremePrice: Number(p?.extremePrice ?? 0),
     entryFee: Number(p?.entryFee ?? 0),
     accruedFundingUsd: Number(p?.accruedFundingUsd ?? 0),
+    openedAtMs: Number(p?.openedAtMs ?? p?.createdAtMs ?? p?.openedAt ?? 0) || null,
   }));
+  const recentClosed = Array.isArray(tel.recentClosed) ? tel.recentClosed : [];
   const bots = Array.isArray(tel.bots) ? tel.bots : [];
   const pauseFlag =
     fs.existsSync(path.join(ccStateDir, 'pause.flag')) ||
@@ -253,6 +263,7 @@ export function loadCashClawDetail(baseState, { repoRoot, env = process.env, now
     updatedAgeText: age.text,
     updatedLevel: age.level,
     positions,
+    recentClosed,
     bots,
     regimeAdvisor,
     tickerHeartbeat,

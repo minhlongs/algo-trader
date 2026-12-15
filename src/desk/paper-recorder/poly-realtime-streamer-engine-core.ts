@@ -71,6 +71,17 @@ export class StreamerCore {
   protected readonly subscribedTokens = new Set<string>();
   protected readonly fairValues = new Map<string, FairValueRow>();
   protected readonly openTrades = new Map<string, PaperTradeRow>();
+  protected readonly recentClosedTrades: Array<{
+    id: string;
+    market: string;
+    side: string;
+    sizeUsd: number;
+    entryPrice: number;
+    pnlUsd: number;
+    outcome: 'WIN' | 'LOSS' | 'FLAT';
+    closedAtMs: number;
+    mode: string;
+  }> = [];
   protected readonly inFlightEntries = new Set<string>();
   protected readonly inFlightExits = new Set<string>();
   protected readonly cooldownMap = new Map<string, { at: number; pYes: number }>();
@@ -183,10 +194,28 @@ export class StreamerCore {
     return headers;
   }
 
+  protected recordClosedBlotterTrade(trade: PaperTradeRow, pnlUsd: number, closedAtMs: number, marketLabel?: string): void {
+    const safePnl = Number.isFinite(pnlUsd) ? Number(pnlUsd.toFixed(4)) : 0;
+    const outcome: 'WIN' | 'LOSS' | 'FLAT' = safePnl > 0.0001 ? 'WIN' : safePnl < -0.0001 ? 'LOSS' : 'FLAT';
+    this.recentClosedTrades.unshift({
+      id: trade.id,
+      market: String(marketLabel || trade.market_id || trade.id).slice(0, 48),
+      side: String(trade.side || 'YES'),
+      sizeUsd: Number(trade.size_usd ?? 0),
+      entryPrice: Number(trade.entry_price ?? 0),
+      pnlUsd: safePnl,
+      outcome,
+      closedAtMs,
+      mode: trade.mode === 'shadow' ? 'shadow' : 'active',
+    });
+    if (this.recentClosedTrades.length > 20) this.recentClosedTrades.length = 20;
+  }
+
   protected writeHeartbeat(now = Date.now()): void {
     if (!this.heartbeatFile) return;
     try {
-      fs.mkdirSync(path.dirname(this.heartbeatFile), { recursive: true, mode: 0o700 });
+      const dir = path.dirname(this.heartbeatFile);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const payload = {
         pid: process.pid,
         updatedAt: new Date(now).toISOString(),
@@ -206,6 +235,37 @@ export class StreamerCore {
       const tmp = `${this.heartbeatFile}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
       fs.renameSync(tmp, this.heartbeatFile);
+
+      // Atomic zero-lock order blotter snapshot for 1Hz QuantKit TUI (top 50 open + 20 recent closed)
+      let openTotalMtmUsd = 0;
+      const openList = Array.from(this.openTrades.values()).map((tr) => {
+        const mtm = tr.mtm_pnl !== null && tr.mtm_pnl !== undefined && Number.isFinite(Number(tr.mtm_pnl)) ? Number(tr.mtm_pnl) : 0;
+        openTotalMtmUsd += mtm;
+        const tm = this.marketsByCondition.get(tr.market_id);
+        return {
+          id: tr.id,
+          market: String(tm?.question || tr.market_id || tr.id).slice(0, 48),
+          side: String(tr.side || 'YES'),
+          sizeUsd: Number(tr.size_usd ?? 0),
+          entryPrice: Number(tr.entry_price ?? 0),
+          markPrice: tr.mtm_price !== null && tr.mtm_price !== undefined && Number.isFinite(Number(tr.mtm_price)) ? Number(tr.mtm_price) : null,
+          mtmUsd: Number(mtm.toFixed(4)),
+          createdAtMs: Number(tr.created_at ?? now),
+          mode: tr.mode === 'shadow' ? 'shadow' : 'active',
+        };
+      });
+      openList.sort((a, b) => Math.abs(b.mtmUsd) - Math.abs(a.mtmUsd) || b.createdAtMs - a.createdAtMs);
+      const blotterFile = path.join(dir, 'poly-blotter.json');
+      const blotterTmp = `${blotterFile}.${process.pid}.tmp`;
+      const blotterPayload = {
+        updatedAtMs: now,
+        openCount: this.openTrades.size,
+        openTotalMtmUsd: Number(openTotalMtmUsd.toFixed(4)),
+        openTrades: openList.slice(0, 50),
+        recentClosed: this.recentClosedTrades.slice(0, 20),
+      };
+      fs.writeFileSync(blotterTmp, `${JSON.stringify(blotterPayload)}\n`, 'utf8');
+      fs.renameSync(blotterTmp, blotterFile);
     } catch {
       // Non-fatal heartbeat write
     }

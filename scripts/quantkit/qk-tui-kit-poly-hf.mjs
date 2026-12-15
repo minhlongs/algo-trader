@@ -150,9 +150,10 @@ export function renderHyperForestCanvas(state, detail, { cols = 120, rows, compa
       : coins.slice(0, 6).map((c) => `   ${c.symbol.padEnd(5)} │ BN ${dot(c.binance)}  BY ${dot(c.bybit)}  HL ${dot(c.hyperliquid)}  ${formatProgressBar(c.maxEdgeBps, 30, 6)} +${c.maxEdgeBps.toFixed(1)}bps`)),
     `   ${isEn ? 'Heartbeat' : 'Nhịp tim '}: ${colorLevel(d.heartbeatLevel, `● ${d.heartbeatAgeText}`)}`,
   ];
+  const openDot = (live.pulseOn ?? (Math.floor((state.nowMs || Date.now()) / 1000) % 2 === 0)) ? `${C.cyan}${C.bold}●${C.reset}` : `${C.dim}○${C.reset}`;
   const right = [
     isEn ? '2. SHADOW -> LIVE PROMOTION GATE' : '2. TIẾN ĐỘ CỔNG PROMOTE (SHADOW -> LIVE)',
-    `   ${isEn ? 'Open Pairs' : 'Cặp đang mở'}: ${d.openPairsCount ?? 0} │ ${isEn ? 'Round Trips' : 'Vòng chốt'}: ${hf.roundTrips ?? 0}/50`,
+    `   ${isEn ? 'Open Pairs' : 'Cặp đang mở'}: ${(d.openPairsCount ?? 0) > 0 ? `${openDot} ` : ''}${d.openPairsCount ?? 0} │ ${isEn ? 'Round Trips' : 'Vòng chốt'}: ${hf.roundTrips ?? 0}/50`,
     `   ${isEn ? 'Progress  ' : 'Tiến độ    '}: ${formatProgressBar(hf.roundTrips ?? 0, 50, 10)} ${hf.roundTrips ?? 0}/50 RT`,
     `   ${isEn ? 'Max Edge  ' : 'Cơ hội max '}: +${(hf.maxNearMissEdgeBps ?? 0).toFixed(2)} bps (${isEn ? 'near-miss' : 'bỏ lỡ'}=${hf.nearMissCount ?? 0})`,
     `   ${isEn ? 'P0 Faults ' : 'Lỗi P0     '}: ${hf.p0Count ?? 0} (${hf.p0Count > 0 ? 'FIX NOW' : 'OK'})`,

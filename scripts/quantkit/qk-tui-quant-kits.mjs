@@ -6,6 +6,7 @@
 import { normalizeLang, t } from './qk-tui-glossary.mjs';
 import { clampCols, fitLine } from './qk-tui-primitives.mjs';
 import { buildBentoHeader, finalizeBentoRows, fmtSignedUsd, getPalette, joinHorizontal, renderBar, renderBox, renderBrailleSparkline, renderTable, splitWidths } from './qk-tui-bento.mjs';
+import { buildBlotterRows, formatClosedPnl, formatOrderAge, renderClosedBadge, renderOpenBadge } from './qk-tui-blotter.mjs';
 import { formatMoneyDelta, formatRateBadge } from './qk-tui-live.mjs';
 import { renderAdminHighQuantCanvas, renderPolyHighQuantCanvas } from './qk-tui-quant-admin.mjs';
 
@@ -20,7 +21,7 @@ export function computeSlDistPct(side, entryPrice, stopPrice) {
   return Number(pct.toFixed(2));
 }
 
-export function renderHyperForestHighQuantCanvas(state, detail, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {}, env = process.env } = {}) {
+export function renderHyperForestHighQuantCanvas(state, detail, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {}, env = process.env, orderFilter = 'all' } = {}) {
   const norm = normalizeLang(lang);
   const width = clampCols(cols);
   const pal = getPalette(env);
@@ -80,25 +81,29 @@ export function renderHyperForestHighQuantCanvas(state, detail, { cols = 120, ro
     lines.push(...renderBox('1. HYPERFOREST LEDGER', ledgerBody, width, topH, pal));
   }
 
-  const tail = (Array.isArray(rec.tail) ? rec.tail : []).filter((r) => r && typeof r === 'object');
-  const tapeRows = tail.slice().reverse().map((r) => {
-    const p = Number(r.net_pnl_usd ?? r.pnl_usd ?? 0);
-    return {
-      ts: String(r.ts || r.timestamp || (r.ts_ms ? new Date(r.ts_ms).toISOString() : '')).slice(11, 19) || 'n/a',
-      sym: String(r.symbol || r.pair || 'PAIR'),
-      act: String(r.action || r.event || (r.is_round_trip ? 'CLOSE' : 'REC')).toUpperCase(),
-      pnl: `${p >= 0 ? pal.green : pal.red}${fmtSignedUsd(p, 4)}${pal.reset}`,
-      edge: r.edge_bps !== undefined ? `+${fmtN(r.edge_bps, 1)}bp` : 'n/a',
-      res: fmtN(r.double_entry_residual ?? 0, 5),
-      flg: `${r.emergency_unwind ? `${pal.red}UNWIND${pal.reset}` : ''}${r.delta_alert ? ` ${pal.amber}DELTA${pal.reset}` : ''}` || `${pal.muted}ok${pal.reset}`,
-    };
-  });
+  const nowMs = state.nowMs || Date.now();
+  const pulseOn = live.pulseOn ?? (Math.floor(nowMs / 1000) % 2 === 0);
+  const openPairsObj = d.openPairs && typeof d.openPairs === 'object' ? d.openPairs : {};
+  const openHfRows = Object.entries(openPairsObj).map(([k, op]) => ({
+    id: `hf:${k}`, market: String(op?.symbol || k), side: String(op?.side || 'HEDGE'),
+    sizeLabel: op?.notional_usd ? `$${Number(op.notional_usd).toFixed(0)}` : 'PAIR',
+    entryPrice: Number(op?.entry_price ?? op?.entry_spread_bps ?? 0),
+    mtmUsd: Number(op?.mtm_usd ?? op?.unrealized_pnl_usd ?? 0), tsMs: Number(op?.opened_at_ms ?? op?.ts_ms ?? 0),
+  }));
+  const tail = (Array.isArray(rec.tail) ? rec.tail : []).filter((r) => r && typeof r === 'object' && (r.is_round_trip === true || /CLOSE|EXIT/i.test(String(r.action || r.event || '')))).slice().reverse();
+  const closedHfRows = tail.map((r) => ({
+    id: `hfr:${r.id || r.trade_id || `${r.symbol || 'p'}:${r.ts_ms || r.ts || ''}`}`,
+    market: String(r.symbol || r.pair || 'PAIR'), side: String(r.action || r.event || 'CLOSE').toUpperCase().slice(0, 5),
+    sizeLabel: r.edge_bps !== undefined ? `+${fmtN(r.edge_bps, 1)}bp` : '-', entryPrice: Number(r.double_entry_residual ?? 0),
+    pnlUsd: Number(r.net_pnl_usd ?? r.pnl_usd ?? 0), tsMs: Number(r.ts_ms || (r.ts ? Date.parse(r.ts) : 0)),
+  }));
+  const hfBlotter = buildBlotterRows({ openRows: openHfRows, closedRows: closedHfRows, filter: orderFilter, maxRows: Math.max(2, botH - 3), pulseOn, flashIds: live.flashIds, nowMs, pal, digits: 4 });
   const tapeCols = [
-    { key: 'ts', label: 'TIME', width: 8 }, { key: 'sym', label: 'SYMBOL', width: 8 }, { key: 'act', label: 'ACTION', width: 7 },
-    { key: 'pnl', label: 'NET_PNL', width: 11, align: 'right' }, { key: 'edge', label: 'EDGE', width: 8, align: 'right' },
-    { key: 'res', label: 'RESIDUAL', width: 9, align: 'right' }, { key: 'flg', label: 'FLAGS', width: 10 },
+    { key: 'stat', label: 'STAT', width: 7 }, { key: 'mkt', label: 'SYMBOL', width: 10 }, { key: 'side', label: 'ACT', width: 6 },
+    { key: 'size', label: 'EDGE/SZ', width: 9, align: 'right' }, { key: 'entry', label: 'RESID', width: 8, align: 'right' },
+    { key: 'pnl', label: 'NET_PNL', width: 13, align: 'right' }, { key: 'age', label: 'AGE', width: 5, align: 'right' },
   ];
-  lines.push(...renderBox(`3. EXECUTION TAPE (hf-shadow-records.jsonl — ${tail.length} recent / ${rec.totalRecords ?? 0} total)`, renderTable(tapeCols, tapeRows, width - 4, botH - 2, pal), width, botH, pal));
+  lines.push(...renderBox(`3. EXECUTION TAPE [o:${orderFilter.toUpperCase()} · ${openHfRows.length} OPEN · ${tail.length} CLOSED (WR ${hfBlotter.wrPct}%)]`, renderTable(tapeCols, hfBlotter.rows, width - 4, botH - 2, pal), width, botH, pal));
   lines.push(fitLine(` ${pal.text}${pal.bold}HF SOPs: [1] 3-Venue Status  [2] Kill HF (2-step)  [3] Promote Check  [4] Near-Miss R&D  [5] Backup WAL${pal.reset}`, width));
   lines.push(fitLine(` ${pal.muted}${t(norm, 'ctrlBar')}${pal.reset}`, width));
   return finalizeBentoRows(lines, width, rows);
@@ -137,24 +142,36 @@ export function renderCashClawHighQuantCanvas(state, detail, { cols = 120, rows,
     `${pal.muted}POSTURE   ${pal.reset} ${pal.text}${d.posture || 'PAPER_LAB'}${pal.reset} ${pal.muted}│ Peak $${fmtN(d.peakEquityUsd ?? 0)} │ UTC00 $${fmtN(d.equityAtUtcMidnight ?? 0)}${pal.reset}`,
     `${pal.muted}REGIME    ${pal.reset} ${pal.text}${regime}${pal.reset} ${pal.muted}│ TickHB ${tickSym} │ AnBinh ${anBinhLeft} │ Pause ${d.pauseFlag ? 'ON' : 'OFF'}${pal.reset}`,
   ];
-  const posRows = positions.map((p) => {
-    const s = String(p.side || 'OPEN').toUpperCase();
-    const slPct = computeSlDistPct(s, p.entryPrice, p.stopPrice);
-    const slStr = slPct !== null ? `${slPct >= 0 ? pal.green : pal.amber}${slPct >= 0 ? '+' : ''}${slPct.toFixed(2)}%${pal.reset}` : 'n/a';
-    return {
-      sym: p.symbol || 'SYM', side: s === 'LONG' ? `${pal.green}${s}${pal.reset}` : `${pal.red}${s}${pal.reset}`,
-      qty: fmtN(p.qty, 3), avg: fmtN(p.entryPrice, 4), sl: fmtN(p.stopPrice, 4), dist: slStr, fund: fmtN(p.accruedFundingUsd, 2),
-    };
-  });
+  const ccNowMs = state.nowMs || Date.now();
+  const ccPulseOn = live.pulseOn ?? (Math.floor(ccNowMs / 1000) % 2 === 0);
+  const ccClosed = (Array.isArray(d.recentClosed) ? d.recentClosed : []).filter((c) => c && typeof c === 'object');
+  const posRows = [
+    ...positions.map((p) => {
+      const s = String(p.side || 'OPEN').toUpperCase();
+      const slPct = computeSlDistPct(s, p.entryPrice, p.stopPrice);
+      const slStr = slPct !== null ? `${slPct >= 0 ? pal.green : pal.amber}${slPct >= 0 ? '+' : ''}${slPct.toFixed(2)}%${pal.reset}` : 'n/a';
+      return {
+        stat: renderOpenBadge(ccPulseOn, pal), sym: p.symbol || 'SYM',
+        side: s === 'LONG' ? `${pal.green}${s}${pal.reset}` : `${pal.red}${s}${pal.reset}`,
+        qty: fmtN(p.qty, 3), avg: fmtN(p.entryPrice, 4), dist: slStr, age: formatOrderAge(p.openedAtMs, ccNowMs),
+      };
+    }),
+    ...ccClosed.slice(0, 3).map((c) => ({
+      stat: renderClosedBadge(c.pnlUsd ?? c.pnl ?? 0, pal), sym: c.symbol || 'SYM',
+      side: `${pal.muted}${String(c.side || 'CLS').toUpperCase()}${pal.reset}`,
+      qty: fmtN(c.qty, 3), avg: fmtN(c.exitPrice ?? c.entryPrice, 4),
+      dist: formatClosedPnl(c.pnlUsd ?? c.pnl ?? 0, pal, 2), age: formatOrderAge(c.closedAtMs, ccNowMs),
+    })),
+  ];
   const posCols = [
-    { key: 'sym', label: 'SYMBOL', width: 12 }, { key: 'side', label: 'SIDE', width: 5 }, { key: 'qty', label: 'QTY', width: 7, align: 'right' },
-    { key: 'avg', label: 'AVG_ENTRY', width: 10, align: 'right' }, { key: 'sl', label: 'STOP', width: 10, align: 'right' },
-    { key: 'dist', label: 'SL_DIST', width: 8, align: 'right' }, { key: 'fund', label: 'FUND', width: 6, align: 'right' },
+    { key: 'stat', label: 'STAT', width: 7 }, { key: 'sym', label: 'SYMBOL', width: 10 }, { key: 'side', label: 'SIDE', width: 5 },
+    { key: 'qty', label: 'QTY', width: 7, align: 'right' }, { key: 'avg', label: 'AVG_PX', width: 8, align: 'right' },
+    { key: 'dist', label: 'SL/PNL', width: 10, align: 'right' }, { key: 'age', label: 'AGE', width: 4, align: 'right' },
   ];
   if (isMed) {
     lines.push(...joinHorizontal([
       renderBox('1. PORTFOLIO RISK & MTM (60s BRAILLE)', riskBody, mCols[0], topH, pal),
-      renderBox(`2. LIVE POSITION BLOTTER (${positions.length} OPEN)`, renderTable(posCols, posRows, mCols[1] - 4, topH - 2, pal), mCols[1], topH, pal),
+      renderBox(`2. LIVE POSITION BLOTTER (${positions.length} OPEN · ${ccClosed.length} recent closed)`, renderTable(posCols, posRows, mCols[1] - 4, topH - 2, pal), mCols[1], topH, pal),
     ]));
   } else {
     lines.push(...renderBox('1. CASHCLAW RISK & POSITIONS', [...riskBody.slice(0, 3), ...renderTable(posCols, posRows, width - 4, Math.max(2, topH - 5), pal)], width, topH, pal));

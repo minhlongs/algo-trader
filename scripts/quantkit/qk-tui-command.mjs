@@ -5,7 +5,7 @@
  * Badges, and Severity-Ranked Tape strictly from real on-disk telemetry (0 fake data).
  */
 
-import { fmtSignedUsd } from './qk-tui-bento.mjs';
+import { formatClosedPnl, formatOpenMtm, renderClosedBadge, renderOpenBadge } from './qk-tui-blotter.mjs';
 
 function toFinite(v, fallback = 0) {
   if (v === null || v === undefined || v === '' || typeof v === 'boolean') return fallback;
@@ -136,11 +136,13 @@ export function buildCommanderVerdict(state, liveCtx = {}, lang = 'bi') {
   };
 }
 
-export function buildSeverityTape(state, liveCtx = {}, { filterMode = 'exc', pal } = {}) {
+export function buildSeverityTape(state, liveCtx = {}, { filterMode = 'exc', orderFilter = 'all', pal } = {}) {
   const d = state?.dossier || {};
   const polyD = liveCtx.polyDetail || {};
   const hfRec = liveCtx.hfDetail?.records || {};
-  const p = pal || { red: '', amber: '', green: '', accent: '', muted: '', reset: '' };
+  const ccD = liveCtx.ccDetail || {};
+  const pulseOn = liveCtx.live?.pulseOn ?? (Math.floor((state?.nowMs || Date.now()) / 1000) % 2 === 0);
+  const p = pal || { red: '', amber: '', green: '', accent: '', muted: '', bold: '', reset: '' };
 
   const lintMap = new Map();
   for (const e of (Array.isArray(polyD.linterTail) ? polyD.linterTail : []).filter((x) => x && typeof x === 'object')) {
@@ -156,39 +158,32 @@ export function buildSeverityTape(state, liveCtx = {}, { filterMode = 'exc', pal
   }));
 
   const excRows = [
-    ...(Array.isArray(d.fastTrackBugsP0) ? d.fastTrackBugsP0 : []).filter((b) => b && typeof b === 'object').map((b) => ({
-      sev: `${p.red}[P0]${p.reset}`, src: `${b.kit || 'kit'}/${b.nodeId || 'node'}`, ev: String(b.eventType || 'BUG'),
-      msg: `${b.rootCauseTag || 'EXECUTION_BUG'} · Press [4] R&D Dossier`,
-    })),
-    ...(Array.isArray(d.statDriftClusters) ? d.statDriftClusters : []).filter((x) => x && typeof x === 'object').map((x) => ({
-      sev: `${p.amber}[DRIFT]${p.reset}`, src: `${x.kit || 'kit'}/${x.strategyArm || 'arm'}`, ev: 'STAT_DRIFT',
-      msg: `N=${x.n ?? '?'} CI95<0 · Press [4] R&D`,
-    })),
+    ...(Array.isArray(d.fastTrackBugsP0) ? d.fastTrackBugsP0 : []).filter((b) => b && typeof b === 'object').map((b) => ({ sev: `${p.red}[P0]${p.reset}`, src: `${b.kit || 'kit'}/${b.nodeId || 'node'}`, ev: String(b.eventType || 'BUG'), msg: `${b.rootCauseTag || 'EXECUTION_BUG'} · Press [4] R&D Dossier` })),
+    ...(Array.isArray(d.statDriftClusters) ? d.statDriftClusters : []).filter((x) => x && typeof x === 'object').map((x) => ({ sev: `${p.amber}[DRIFT]${p.reset}`, src: `${x.kit || 'kit'}/${x.strategyArm || 'arm'}`, ev: 'STAT_DRIFT', msg: `N=${x.n ?? '?'} CI95<0 · Press [4] R&D` })),
     ...lintRows,
-    ...(Array.isArray(d.nearMissClusters) ? d.nearMissClusters : []).filter((m) => m && typeof m === 'object').map((m) => ({
-      sev: `${p.amber}[MISS]${p.reset}`, src: `HF/${m.symbol || m.instrument || 'pair'}`, ev: 'HIGH_EDGE_VETO',
-      msg: `Peak +${Number(m.maxObservedEdgeBps || 0).toFixed(2)}bp (book too thin)`,
-    })),
+    ...(Array.isArray(d.nearMissClusters) ? d.nearMissClusters : []).filter((m) => m && typeof m === 'object').map((m) => ({ sev: `${p.amber}[MISS]${p.reset}`, src: `HF/${m.symbol || m.instrument || 'pair'}`, ev: 'HIGH_EDGE_VETO', msg: `Peak +${Number(m.maxObservedEdgeBps || 0).toFixed(2)}bp (book too thin)` })),
   ];
 
   const hfTail = (Array.isArray(hfRec.tail) ? hfRec.tail : []).filter((r) => r && typeof r === 'object').slice().reverse();
   const closeRows = [];
-  const openRows = [];
+  const liveOpenRows = [
+    ...(Array.isArray(polyD.blotter?.openTrades) ? polyD.blotter.openTrades : []).filter((t) => t && typeof t === 'object').slice(0, 6).map((t) => ({ sev: renderOpenBadge(pulseOn, p), src: 'POLY/open', ev: `${t.side || 'YES'} ${String(t.market || t.id).slice(0, 16)}`, msg: `$${Number(t.sizeUsd || 0).toFixed(1)} @${Number(t.entryPrice || 0).toFixed(2)} mtm=${formatOpenMtm(t.mtmUsd, p, 2)}` })),
+    ...Object.entries(liveCtx.hfDetail?.openPairs && typeof liveCtx.hfDetail.openPairs === 'object' ? liveCtx.hfDetail.openPairs : {}).map(([k, op]) => ({ sev: renderOpenBadge(pulseOn, p), src: `HF/${op?.symbol || k}`, ev: 'OPEN paired_hedge', msg: `mtm=${formatOpenMtm(op?.mtm_usd ?? op?.unrealized_pnl_usd ?? 0, p, 4)}` })),
+    ...(Array.isArray(ccD.positions) ? ccD.positions : []).filter((pos) => pos && typeof pos === 'object').slice(0, 4).map((pos) => ({ sev: renderOpenBadge(pulseOn, p), src: `CC/${pos.symbol || 'POS'}`, ev: `OPEN ${pos.side || 'POS'}`, msg: `qty=${Number(pos.qty || 0).toFixed(3)} avg=${Number(pos.entryPrice || 0).toFixed(3)}` })),
+  ];
+  const logOpenRows = [];
+  for (const t of (Array.isArray(polyD.blotter?.recentClosed) ? polyD.blotter.recentClosed : []).filter((x) => x && typeof x === 'object').slice(0, 6)) {
+    closeRows.push({ sev: renderClosedBadge(t.pnlUsd, p), src: 'POLY/close', ev: `${t.side || 'YES'} ${String(t.market || t.id).slice(0, 16)}`, msg: `pnl=${formatClosedPnl(t.pnlUsd, p, 2)} ($${Number(t.sizeUsd || 0).toFixed(1)})` });
+  }
   for (const r of hfTail) {
     const act = String(r.action || r.event || (r.is_round_trip ? 'CLOSE' : 'OPEN')).toUpperCase();
     const pnl = Number(r.net_pnl_usd ?? r.pnl_usd ?? 0);
     const isClose = r.is_round_trip === true || act.includes('CLOSE') || act.includes('EXIT');
-    const row = {
-      sev: isClose ? `${p.green}[RT+]${p.reset}` : `${p.muted}[OPEN]${p.reset}`,
-      src: `HF/${r.symbol || r.pair || 'PAIR'}`,
-      ev: isClose ? 'CLOSE paired_hedge' : 'OPEN shadow_pair',
-      msg: `net=${pnl >= 0 ? p.green : p.red}${fmtSignedUsd(pnl, 4)}${p.reset} resid=${Number(r.double_entry_residual || 0).toFixed(5)}`,
-    };
-    if (isClose) closeRows.push(row);
-    else openRows.push(row);
+    const row = { sev: isClose ? renderClosedBadge(pnl, p) : renderOpenBadge(pulseOn, p), src: `HF/${r.symbol || r.pair || 'PAIR'}`, ev: isClose ? 'CLOSE paired_hedge' : 'OPEN shadow_pair', msg: `net=${isClose ? formatClosedPnl(pnl, p, 4) : formatOpenMtm(pnl, p, 4)} resid=${Number(r.double_entry_residual || 0).toFixed(5)}` };
+    (isClose ? closeRows : logOpenRows).push(row);
   }
-
-  const allRows = [...excRows, ...closeRows, ...openRows];
-  const rows = filterMode === 'all' ? allRows : [...excRows, ...closeRows];
+  const allOpenRows = [...liveOpenRows, ...logOpenRows];
+  const allRows = [...excRows, ...liveOpenRows, ...closeRows, ...logOpenRows];
+  const rows = orderFilter === 'open' ? allOpenRows : orderFilter === 'closed' ? closeRows : (filterMode === 'all' ? allRows : [...excRows, ...liveOpenRows, ...closeRows]);
   return { rows, shownCount: rows.length, totalCount: allRows.length };
 }

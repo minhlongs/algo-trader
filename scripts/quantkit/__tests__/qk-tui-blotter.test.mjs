@@ -1,0 +1,215 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  buildBlotterRows,
+  classifyClosedOutcome,
+  formatClosedPnl,
+  renderClosedBadge,
+  renderOpenBadge,
+} from '../qk-tui-blotter.mjs';
+import { getPalette } from '../qk-tui-bento.mjs';
+import { buildSeverityTape } from '../qk-tui-command.mjs';
+import { createLiveTracker } from '../qk-tui-live.mjs';
+import { renderPolyHighQuantCanvas } from '../qk-tui-quant-admin.mjs';
+import { renderCashClawHighQuantCanvas, renderHyperForestHighQuantCanvas } from '../qk-tui-quant-kits.mjs';
+import { renderWarRoomCanvas } from '../qk-tui-war-room.mjs';
+import { loadPolyKitDetail } from '../qk-tui-kit-data.mjs';
+
+const QUANTKIT_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+
+test('open pulse badge toggles ● OPEN <-> ○ OPEN without ANSI blink (\\x1b[5m), and closed badges enforce WIN green / LOSS red / FLAT gray', () => {
+  const colorPal = getPalette({ FORCE_COLOR: '1', NO_COLOR: '' });
+  const monoPal = getPalette({ NO_COLOR: '1' });
+
+  const openOn = renderOpenBadge(true, colorPal, false);
+  const openOff = renderOpenBadge(false, colorPal, false);
+  assert.ok(openOn.includes('● OPEN'));
+  assert.ok(openOff.includes('○ OPEN'));
+  assert.equal(openOn.includes('\x1b[5m'), false, 'must never emit ANSI SGR 5 blink');
+  assert.equal(openOff.includes('\x1b[5m'), false);
+
+  const liveOn = renderOpenBadge(true, colorPal, true);
+  assert.ok(liveOn.includes('● LIVE'));
+
+  assert.equal(classifyClosedOutcome(1.25), 'WIN');
+  assert.equal(classifyClosedOutcome(-0.0419), 'LOSS');
+  assert.equal(classifyClosedOutcome(0), 'FLAT');
+
+  const winBadge = renderClosedBadge(6.4, colorPal);
+  const lossBadge = renderClosedBadge(-0.0419, colorPal);
+  const flatBadge = renderClosedBadge(0, colorPal);
+  assert.ok(winBadge.includes('[WIN]') && winBadge.includes(colorPal.green));
+  assert.ok(lossBadge.includes('[LOSS]') && lossBadge.includes(colorPal.red));
+  assert.ok(flatBadge.includes('[FLAT]') && flatBadge.includes(colorPal.muted));
+
+  // Colorblind & NO_COLOR=1 glyph safety
+  assert.ok(formatClosedPnl(6.4, monoPal, 2).includes('▲ +$6.40'));
+  assert.ok(formatClosedPnl(-4.85, monoPal, 2).includes('▼ -$4.85'));
+  assert.ok(formatClosedPnl(0, monoPal, 2).includes('· $0.00'));
+});
+
+test('buildSeverityTape regression: HF losing close renders [LOSS] red (never green [RT+]) and OPEN orders pulse', () => {
+  const pal = getPalette({ FORCE_COLOR: '1', NO_COLOR: '' });
+  const tapeOn = buildSeverityTape(
+    { nowMs: 2000, dossier: {} },
+    {
+      live: { pulseOn: true },
+      hfDetail: {
+        openPairs: { btc1: { symbol: 'BTC', mtm_usd: 0.12 } },
+        records: {
+          tail: [
+            { symbol: 'SOL', action: 'CLOSE', is_round_trip: true, net_pnl_usd: -0.0419, double_entry_residual: 0 },
+            { symbol: 'BTC', action: 'CLOSE', is_round_trip: true, net_pnl_usd: 0.2569, double_entry_residual: 0 },
+          ],
+        },
+      },
+    },
+    { filterMode: 'exc', pal },
+  );
+
+  const solRow = tapeOn.rows.find((r) => r.src === 'HF/SOL');
+  const btcClose = tapeOn.rows.find((r) => r.src === 'HF/BTC' && r.ev.includes('CLOSE'));
+  const btcOpen = tapeOn.rows.find((r) => r.src === 'HF/BTC' && r.ev.includes('OPEN'));
+
+  assert.ok(solRow?.sev.includes('[LOSS]') && solRow.sev.includes(pal.red), 'losing HF close must be red [LOSS]');
+  assert.equal(solRow?.sev.includes('[RT+]'), false);
+  assert.ok(btcClose?.sev.includes('[WIN]') && btcClose.sev.includes(pal.green));
+  assert.ok(btcOpen?.sev.includes('● OPEN'));
+});
+
+test('createLiveTracker syncs pulseOn to wall-clock 1Hz and flashes changed orders for 3 seconds', () => {
+  const tracker = createLiveTracker();
+  const basePoly = { wsMessages: 100, blotter: { openTrades: [{ id: 't1' }], recentClosed: [] } };
+  const s1 = tracker.sample({ polyDetail: basePoly, nowMs: 10_000 });
+  assert.equal(s1.pulseOn, true);
+  assert.ok(s1.pulse.includes('● LIVE 1s'));
+  assert.equal(s1.flashIds.size, 0, 'bootstrap sample must not flash existing orders');
+
+  // Same second keypress redraw stays in same phase (no jitter)
+  const s1b = tracker.sample({ polyDetail: basePoly, nowMs: 10_400 });
+  assert.equal(s1b.pulseOn, true);
+
+  // Next second flips phase and flashes newly arrived t2
+  const s2 = tracker.sample({
+    polyDetail: { wsMessages: 110, blotter: { openTrades: [{ id: 't1' }, { id: 't2' }], recentClosed: [] } },
+    nowMs: 11_000,
+  });
+  assert.equal(s2.pulseOn, false);
+  assert.ok(s2.pulse.includes('○ LIVE 1s'));
+  assert.equal(s2.flashIds.has('t2'), true);
+
+  // After 3s expiry, flash clears
+  const s3 = tracker.sample({
+    polyDetail: { wsMessages: 120, blotter: { openTrades: [{ id: 't1' }, { id: 't2' }], recentClosed: [] } },
+    nowMs: 14_500,
+  });
+  assert.equal(s3.flashIds.has('t2'), false);
+});
+
+test('PolyKit 85 open trades fits rows=36 with overflow summary, HF/CC/WarRoom render pulse, and kit-data has 0 SQLite imports', () => {
+  const openTrades = Array.from({ length: 85 }, (_, i) => ({
+    id: `t${i}`, market: `btc-market-${i}`, side: i % 2 === 0 ? 'YES' : 'NO',
+    sizeUsd: 25, entryPrice: 0.45, mtmUsd: i % 3 === 0 ? 2.5 : -1.1, createdAtMs: 1700000000000 - i * 60_000,
+  }));
+  const recentClosed = [
+    { id: 'c1', market: 'eth-4k-dec', side: 'NO', sizeUsd: 20, entryPrice: 0.58, pnlUsd: 6.4, closedAtMs: 1700000000000 },
+    { id: 'c2', market: 'xrp-3usd-dec', side: 'YES', sizeUsd: 15, entryPrice: 0.49, pnlUsd: -4.85, closedAtMs: 1699999000000 },
+  ];
+
+  const env = { NO_COLOR: '1' };
+  const polyFrame = renderPolyHighQuantCanvas(
+    { nowMs: 1700000060000, poly: { resolvedN: 69, realizedPnlUsd: -169.62, brier: 0.172, avgClvBps: -95.2, p0Count: 0 } },
+    { openTrades: 85, trackedMarkets: 88, blotter: { openCount: 85, openTotalMtmUsd: 14.25, openTrades, recentClosed } },
+    { cols: 120, rows: 36, liveCtx: { live: { pulseOn: true, pulse: '● LIVE 1s', series: {} } }, env, orderFilter: 'all' },
+  );
+  assert.equal(polyFrame.split('\n').length, 36, 'PolyKit frame with 85 open trades must fit strictly within rows=36');
+  assert.ok(polyFrame.includes('● OPEN'));
+  assert.ok(polyFrame.includes('more OPEN'));
+  assert.ok(polyFrame.includes('[WIN]') && polyFrame.includes('[LOSS]'));
+  assert.equal(polyFrame.includes('\x1b[5m'), false);
+
+  const hfFrame = renderHyperForestHighQuantCanvas(
+    { nowMs: 1700000060000, hyperforest: { roundTrips: 7, p0Count: 0 } },
+    { openPairs: { p1: { symbol: 'BTC', mtm_usd: 0.15 } }, records: { tail: [{ symbol: 'SOL', action: 'CLOSE', net_pnl_usd: -0.05 }] } },
+    { cols: 120, rows: 36, liveCtx: { live: { pulseOn: false, pulse: '○ LIVE 1s', series: {} } }, env },
+  );
+  assert.ok(hfFrame.includes('○ OPEN') && hfFrame.includes('[LOSS]'));
+
+  const ccFrame = renderCashClawHighQuantCanvas(
+    { nowMs: 1700000060000 },
+    { equityUsd: 60000, openMtmUsd: 12.5, positions: [{ id: 'p1', symbol: 'BTC/USDT', side: 'LONG', qty: 0.1, entryPrice: 90000, stopPrice: 88000, openedAtMs: 1700000000000 }], recentClosed: [] },
+    { cols: 120, rows: 36, liveCtx: { live: { pulseOn: true, pulse: '● LIVE 1s', series: {} } }, env },
+  );
+  assert.ok(ccFrame.includes('● OPEN') && ccFrame.includes('0 recent closed'));
+
+  const wrFrame = renderWarRoomCanvas(
+    { nowMs: 1700000060000, dossier: { fastTrackBugsP0: [] }, poly: { resolvedN: 69, p0Count: 0 }, hyperforest: { roundTrips: 7, p0Count: 0 } },
+    { cols: 120, rows: 36, liveCtx: { live: { pulseOn: true, pulse: '● LIVE 1s', series: {} }, polyDetail: { openTrades: 85, daemonUpdatedAtMs: 1700000055000 } }, env },
+  );
+  assert.ok(wrFrame.includes('●') && wrFrame.includes('[v: WAR-ROOM]'));
+
+  // Zero-lock SQLite guarantee in 1Hz TUI data loader + poly-blotter.json read
+  const kitDataSrc = fs.readFileSync(path.join(QUANTKIT_DIR, 'qk-tui-kit-data.mjs'), 'utf8');
+  assert.equal(/from\s+['"][^'"]*sqlite|require\([^)]*sqlite|DatabaseSync/i.test(kitDataSrc), false, 'qk-tui-kit-data.mjs must never import or open SQLite');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-blotter-state-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'poly-blotter.json'), JSON.stringify({ openCount: 2, openTotalMtmUsd: 3.5, openTrades: openTrades.slice(0, 2), recentClosed }));
+    const loaded = loadPolyKitDetail({}, { env: { ...process.env, POLYKIT_STATE_DIR: tmpDir } });
+    assert.equal(loaded.blotter.openCount, 2);
+    assert.equal(loaded.blotter.openTrades.length, 2);
+    assert.equal(loaded.blotter.recentClosed.length, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('null-safety on malformed blotter entries, HF tail close-only filter, CC closed PnL glyphs, and flash ANSI reset', () => {
+  const colorPal = getPalette({ FORCE_COLOR: '1', NO_COLOR: '' });
+  const blotter = buildBlotterRows({
+    openRows: [null, undefined, 'bad', { id: 'o1', market: 'btc-up', side: 'YES', sizeUsd: 10, entryPrice: 0.5, mtmUsd: 1.2 }],
+    closedRows: [null, { id: 'c1', market: 'eth-down', side: 'NO', sizeUsd: 10, entryPrice: 0.4, pnlUsd: -2.5 }],
+    flashIds: new Set(['o1', 'c1']),
+    pal: colorPal,
+  });
+  assert.equal(blotter.rows.filter((r) => r.mkt.includes('btc-up')).length, 1);
+  const oRow = blotter.rows.find((r) => r.mkt.includes('btc-up'));
+  const cRow = blotter.rows.find((r) => r.mkt.includes('eth-down'));
+  assert.ok(oRow.mkt.endsWith(colorPal.reset), 'flashed open mkt cell must reset ANSI bg');
+  assert.ok(cRow.mkt.endsWith(colorPal.reset), 'flashed closed mkt cell must reset ANSI bg');
+
+  // PolyKit renderer survives malformed null entries inside blotter arrays
+  const safePoly = renderPolyHighQuantCanvas(
+    { nowMs: 1700000060000, poly: { resolvedN: 69, p0Count: 0 } },
+    { openTrades: 1, blotter: { openCount: 1, openTrades: [null, { id: 'o1', market: 'btc-up', side: 'YES', sizeUsd: 10, entryPrice: 0.5, mtmUsd: 1.0 }], recentClosed: [null] } },
+    { cols: 120, rows: 36, liveCtx: { live: { pulseOn: true, pulse: '● LIVE 1s', series: {} } }, env: { NO_COLOR: '1' } },
+  );
+  assert.equal(safePoly.split('\n').length, 36);
+
+  // HF execution tape excludes OPEN log rows from closed list
+  const hfOnlyOpenTail = renderHyperForestHighQuantCanvas(
+    { nowMs: 1700000060000, hyperforest: { roundTrips: 0, p0Count: 0 } },
+    { openPairs: {}, records: { tail: [{ symbol: 'ETH', action: 'OPEN', is_round_trip: false, net_pnl_usd: 0 }] } },
+    { cols: 120, rows: 36, liveCtx: { live: { pulseOn: true, pulse: '● LIVE 1s', series: {} } }, env: { NO_COLOR: '1' } },
+  );
+  assert.equal(hfOnlyOpenTail.includes('[FLAT]'), false, 'HF OPEN log row must not be classified as closed [FLAT]');
+
+  // CashClaw closed rows render 3-state PnL arrows
+  const ccClosedFrame = renderCashClawHighQuantCanvas(
+    { nowMs: 1700000060000 },
+    {
+      equityUsd: 60000, openMtmUsd: 0, positions: [],
+      recentClosed: [
+        { id: 'w1', symbol: 'ETH/USDT', side: 'LONG', qty: 1, exitPrice: 3000, pnlUsd: 42.5, closedAtMs: 1700000000000 },
+        { id: 'l1', symbol: 'SOL/USDT', side: 'SHORT', qty: 2, exitPrice: 150, pnlUsd: -18.2, closedAtMs: 1700000000000 },
+      ],
+    },
+    { cols: 120, rows: 36, liveCtx: { live: { pulseOn: true, pulse: '● LIVE 1s', series: {} } }, env: { NO_COLOR: '1' } },
+  );
+  assert.ok(ccClosedFrame.includes('▲ +$42.50'), 'CC winning close must use ▲ glyph');
+  assert.ok(ccClosedFrame.includes('▼ -$18.20'), 'CC losing close must use ▼ glyph');
+});
