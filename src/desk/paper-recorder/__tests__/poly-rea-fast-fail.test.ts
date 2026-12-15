@@ -9,6 +9,7 @@ import {
   evaluateCryptoCandleFavoriteSignal,
   evaluateDualShadowFill,
   evaluateSingleArmGoLiveGate,
+  evaluateSportsFlbSignal,
   normalizeEventDedupeKey,
   QUANT_MATH_DEVIL_EXEMPT_ARMS,
 } from '../poly-rea-fast-fail';
@@ -342,6 +343,107 @@ describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe
       // (g) P0-1: daemon DEFAULT_ANCHOR_ARMS stays synced with router DEFAULT_ANCHOR_ACTIVE_ARMS
       const daemonMod = await import('../../../../scripts/polykit-metal/poly-quant-daemon.mjs');
       expect([...daemonMod.DEFAULT_ANCHOR_ARMS]).toEqual([...DEFAULT_ANCHOR_ACTIVE_ARMS]);
+
+      // (h) Bot 5 RN1 sports-flb-passive-maker: $1 uncapped shadow + strict-cross fill + signal bounds
+      const flbOk = evaluateSportsFlbSignal({
+        hoursToExpiry: 4.5,
+        side: 'YES',
+        bestBid: 0.68,
+        bestAsk: 0.71,
+        fairProbSide: 0.75,
+      });
+      expect(flbOk.enter).toBe(true);
+      expect(flbOk.limitPrice).toBeGreaterThanOrEqual(0.60);
+      expect(flbOk.limitPrice).toBeLessThanOrEqual(0.80);
+
+      // Rejects in-play (< 0.5h) and out-of-band (< 0.60 or > 0.80)
+      expect(
+        evaluateSportsFlbSignal({ hoursToExpiry: 0.2, side: 'YES', bestBid: 0.68, bestAsk: 0.71, fairProbSide: 0.75 }).enter,
+      ).toBe(false);
+      expect(
+        evaluateSportsFlbSignal({ hoursToExpiry: 3, side: 'YES', bestBid: 0.85, bestAsk: 0.88, fairProbSide: 0.92 }).enter,
+      ).toBe(false);
+      expect(
+        evaluateSportsFlbSignal({ hoursToExpiry: Number.NaN, side: 'YES', bestBid: 0.68, bestAsk: 0.71, fairProbSide: 0.75 }).enter,
+      ).toBe(false);
+
+      const sportsShadow = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xrea-rn1-sports-1',
+          question: 'Will Arsenal win Premier League vs Chelsea?',
+          description: 'Resolves YES if official Premier League full-time match result is an Arsenal victory.',
+          endDateIso: '2026-12-16T01:00:00Z', // 1h pre-match (verifies 0.5h-2.0h pre-match exemption)
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.65, // realistic Bot 5 +0.04 bump above 0.61 mid (no 0.45 shrinkage distortion)
+          confidence: 0.80,
+          strategyArm: 'sports-flb-passive-maker',
+          thesis: '[RN1-FLB] pre-match favorite passive maker in 0.60-0.80 band',
+          triggerSource: 'ws-sports-flb-maker',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: makeBooks(0.60, 0.62), devilReviewer: throwingDevil },
+      );
+      expect(sportsShadow.entered).toBe(true);
+      if (sportsShadow.entered) {
+        expect(sportsShadow.mode).toBe('shadow');
+        expect(sportsShadow.sizeUsd).toBe(1);
+        expect(sportsShadow.effPrice).toBeGreaterThanOrEqual(0.60);
+        expect(sportsShadow.effPrice).toBeLessThanOrEqual(0.80);
+      }
+
+      // Strict-cross verification on sports-flb-passive-maker shadow ambush
+      const sportsTouch = await sweepAndFillMakerAmbushes(store, {
+        nowMs: now + 30_000,
+        quoteProbe: async (amb) => ({ bestAsk: amb.limit_price, lowestPrintSincePlacement: null }),
+      });
+      expect(sportsTouch.filter((t) => t.strategy === 'sports-flb-passive-maker')).toHaveLength(0);
+
+      const sportsCross = await sweepAndFillMakerAmbushes(store, {
+        nowMs: now + 40_000,
+        quoteProbe: async (amb) => ({ bestAsk: amb.limit_price - 0.01, lowestPrintSincePlacement: null }),
+      });
+      expect(sportsCross.filter((t) => t.strategy === 'sports-flb-passive-maker')).toHaveLength(1);
+
+      // Verify 4+ uncapped REA shadow positions in same theme do NOT starve standard shadow arms
+      for (let i = 0; i < 4; i++) {
+        store.record({
+          id: `rea-uncapped-${i}`,
+          marketId: `0xrea-sports-fill-${i}`,
+          side: 'YES',
+          sizeUsd: 1,
+          entryPrice: 0.65,
+          strategy: 'sports-flb-passive-maker',
+          source: 'quant-daemon-maker',
+          confidence: 0.74,
+          estProb: 0.69,
+          thesis: '[SHADOW][RN1-FLB] uncapped shadow position',
+          theme: 'sports',
+          takerFee: 0,
+          slippageBps: 0,
+          mode: 'shadow',
+          createdAt: now - 1000 * (i + 1),
+        });
+      }
+      const stdShadow = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xstd-shadow-sports-ok',
+          question: 'Will Liverpool win Premier League match vs Everton?',
+          description: 'Resolves YES if official Premier League full-time match result is a Liverpool victory.',
+          endDateIso: '2026-12-18T15:00:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.80,
+          confidence: 0.80,
+          strategyArm: 'overreaction-fade',
+          thesis: 'Standard shadow arm should not be starved by uncapped REA shadows',
+          triggerSource: 'qwen-news',
+        },
+        { now, batchBooksFetcher: makeBooks(0.56, 0.58) },
+      );
+      expect(stdShadow.entered).toBe(true);
     } finally {
       store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -176,7 +176,7 @@ async function main() {
   const outIdx = process.argv.indexOf('--out');
   const outPath = outIdx >= 0 ? process.argv[outIdx + 1] : null;
 
-  const rawMarkets = await fetchResolvedMarkets(800);
+  const rawMarkets = await fetchResolvedMarkets(1600);
   const candidates = [];
   for (const m of rawMarkets) {
     const prices = parseJsonArr(m.outcomePrices).map(Number);
@@ -191,7 +191,10 @@ async function main() {
     candidates.push({ id: String(m.id), question: String(m.question), cat, yesToken: tokens[0], yesWon, closedMs });
   }
 
-  const limited = candidates.slice(0, 240);
+  // Balance crypto + sports sampling so RN1 sports FLB reaches OOS N >= 30
+  const cryptoCands = candidates.filter((c) => c.cat !== 'sports').slice(0, 140);
+  const sportsCands = candidates.filter((c) => c.cat === 'sports').slice(0, 220);
+  const limited = [...cryptoCands, ...sportsCands];
   const histories = new Map();
   for (let i = 0; i < limited.length; i += 10) {
     const chunk = limited.slice(i, i + 10);

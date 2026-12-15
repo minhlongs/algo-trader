@@ -14,7 +14,10 @@ import {
   round4,
 } from './poly-realtime-streamer-quant';
 import { EARLY_WARNING_CLV_BPS } from './poly-realtime-streamer-risk-guards';
-import { evaluateCryptoCandleFavoriteSignal } from './poly-rea-fast-fail';
+import {
+  evaluateCryptoCandleFavoriteSignal,
+  evaluateSportsFlbSignal,
+} from './poly-rea-fast-fail';
 import type { TrackedMarket } from './poly-realtime-streamer-types';
 import { StreamerExecution } from './poly-realtime-streamer-engine-execution';
 
@@ -161,6 +164,14 @@ export class StreamerTick extends StreamerExecution {
     // 3b. Bot 4: mo-money REA Crypto Candle Favorite Maker (0ms, $1 uncapped shadow)
     if (tm.endDateIso && /(bitcoin|btc|ethereum|eth|solana|sol|xrp|doge).*(up or down)/i.test(tm.question)) {
       this.trackAsync(this.evaluateCryptoCandleBot(tm, now));
+    }
+
+    // 3c. Bot 5: RN1 REA Sports FLB Passive Maker (0ms, pre-match $0.60-$0.80, $1 uncapped shadow)
+    if (
+      tm.endDateIso &&
+      /\b(vs\.?|win on|premier league|serie a|la liga|ligue 1|nba|nfl|nhl|mlb|ufc|fc|champions league)\b/i.test(tm.question)
+    ) {
+      this.trackAsync(this.evaluateSportsFlbBot(tm, now));
     }
 
     // 4. Bot 3: 5m WS Shock Detector -> P1 Qwen Calibration
@@ -330,6 +341,56 @@ export class StreamerTick extends StreamerExecution {
         strategyArm: 'crypto-candle-favorite-maker',
         thesis: `[mo-money] ${candleDurationSec}s candle (${Math.round(remainingSec)}s left) ${side} fav passive limit=${sig.limitPrice.toFixed(2)} edge=${sig.edgeBps}bps`,
         triggerSource: 'ws-crypto-candle-maker',
+        hasPrimarySourceOracle: true,
+      },
+      now,
+    );
+  }
+
+  protected async evaluateSportsFlbBot(tm: TrackedMarket, now: number): Promise<void> {
+    if (!tm.endDateIso) return;
+    const endMs = Date.parse(tm.endDateIso);
+    if (!Number.isFinite(endMs)) return;
+    const hoursToExpiry = (endMs - now) / 3_600_000;
+    const yesBid = tm.yesBestBid;
+    const yesAsk = tm.yesBestAsk;
+    const noBid = tm.noBestBid;
+    const noAsk = tm.noBestAsk;
+    const yesMid = yesBid !== null && yesAsk !== null ? (yesBid + yesAsk) / 2 : null;
+    if (yesMid === null || !Number.isFinite(yesMid)) return;
+
+    const side: 'YES' | 'NO' = yesMid >= 0.50 ? 'YES' : 'NO';
+    const bestBid = side === 'YES' ? yesBid : noBid;
+    const bestAsk = side === 'YES' ? yesAsk : noAsk;
+    if (bestBid === null || bestAsk === null) return;
+
+    // Favorite-longshot bias (FLB) prior bump (+4.0% capped at 0.88) for pre-match $0.60-$0.80 favorites
+    const favMid = side === 'YES' ? yesMid : 1 - yesMid;
+    const fairProbSide = Math.min(0.88, favMid + 0.04);
+    const sig = evaluateSportsFlbSignal({
+      hoursToExpiry,
+      side,
+      bestBid,
+      bestAsk,
+      fairProbSide,
+      minEdge: 0.03,
+    });
+    if (!sig.enter) return;
+
+    const pYes = side === 'YES' ? fairProbSide : 1 - fairProbSide;
+    await this.fireEntryFromBot(
+      {
+        conditionId: tm.conditionId,
+        question: tm.question,
+        description: tm.description,
+        endDateIso: tm.endDateIso,
+        yesTokenId: tm.yesTokenId,
+        noTokenId: tm.noTokenId,
+        pYes,
+        confidence: 0.74,
+        strategyArm: 'sports-flb-passive-maker',
+        thesis: `[RN1-FLB] pre-match (${hoursToExpiry.toFixed(1)}h left) ${side} fav passive limit=${sig.limitPrice.toFixed(2)} edge=${sig.edgeBps}bps`,
+        triggerSource: 'ws-sports-flb-maker',
         hasPrimarySourceOracle: true,
       },
       now,
