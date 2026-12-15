@@ -13,10 +13,22 @@ function isInsideDir(targetPath, rootDir) {
   return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep);
 }
 
+function isGitMarker(dotGitPath) {
+  if (!fs.existsSync(dotGitPath)) return false;
+  try {
+    const stat = fs.statSync(dotGitPath);
+    if (stat.isFile()) return true; // git worktree / submodule pointer file
+    if (stat.isDirectory()) return fs.existsSync(path.join(dotGitPath, 'HEAD'));
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function findEnclosingGitRepo(filePath) {
   let current = path.dirname(path.resolve(filePath));
   while (true) {
-    if (fs.existsSync(path.join(current, '.git'))) {
+    if (isGitMarker(path.join(current, '.git'))) {
       return current;
     }
     const parent = path.dirname(current);

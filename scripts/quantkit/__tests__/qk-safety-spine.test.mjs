@@ -26,6 +26,7 @@ test('qk-secrets rejects 0644 file, rejects file inside .git repo, and accepts 0
 
     const gitDir = path.join(dir, 'fake-repo');
     fs.mkdirSync(path.join(gitDir, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(gitDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     const inGitFile = path.join(gitDir, 'api.key');
     fs.writeFileSync(inGitFile, 'inside-git-secret\n', { mode: 0o600 });
     fs.chmodSync(inGitFile, 0o600);
