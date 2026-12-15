@@ -15,13 +15,14 @@ import { sha256Hex } from './fleet-portal-crypto';
 const MANIFEST_KEY = 'fleet:manifest';
 const REVOKED_KV_KEY = 'fleet:revoked_jtis';
 const NODE_KEY_PREFIX = 'fleet:node:';
-const NODE_TTL_SEC = 86_400; // 24h
-const MAX_NODES = 500;
+const NODE_TTL_SEC = 86_400; // 24h (legacy KV fallback only)
+const MAX_NODES = 1000;
 const MAX_BODY_BYTES = 8192;
 const NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/;
 const VERSION_RE = /^(?!\.{1,2}$)[0-9A-Za-z][0-9A-Za-z._-]{0,31}$/;
-const TARBALL_URL_RE = /^https:\/\/github\.com\/minhlongs\/algo-trader\/releases\/download\/qk-v[0-9A-Za-z._-]+\/[A-Za-z0-9._-]+\.tar\.gz$/;
+const TARBALL_URL_RE = /^https:\/\/(?:github\.com\/minhlongs\/algo-trader\/releases\/download\/qk-v[0-9A-Za-z._-]+|(?:dl\.)?quantkit\.us(?:\/releases)?\/v[0-9A-Za-z._-]+|quantkit-fleet\.minhlong-rice\.workers\.dev\/releases\/v[0-9A-Za-z._-]+)\/[A-Za-z0-9._-]+\.tar\.gz$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const VALID_COMMANDS = new Set(['pause', 'resume', 'kill']);
 
 export interface FleetManifest {
   version: string;
@@ -50,10 +51,11 @@ export interface FleetNodeHeartbeat {
   p0Count: number;
   daemonUpdatedAtMs: number | null;
   reportedAtMs: number;
+  desiredCmd?: string | null;
 }
 
 const DEFAULT_MANIFEST: FleetManifest = {
-  version: '1.2.0',
+  version: '1.4.0',
   channel: 'stable',
   tarballUrl: null,
   sha256: null,
@@ -114,7 +116,7 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
   }
 }
 
-export async function handleFleetManifestGet(env: Env): Promise<Response> {
+async function loadManifestWithRevocations(env: Env): Promise<FleetManifest & { revokedJtis: string[] }> {
   const [raw, revokedRaw] = await Promise.all([env.CACHE.get(MANIFEST_KEY), env.CACHE.get(REVOKED_KV_KEY)]);
   let revokedJtis: string[] = [];
   try {
@@ -123,10 +125,15 @@ export async function handleFleetManifestGet(env: Env): Promise<Response> {
   } catch { /* ignore */ }
   try {
     const manifest = raw ? (JSON.parse(raw) as FleetManifest) : DEFAULT_MANIFEST;
-    return jsonResponse({ ok: true, manifest: { ...manifest, revokedJtis } }, 200, { 'Cache-Control': 'public, max-age=60' });
+    return { ...manifest, revokedJtis };
   } catch {
-    return jsonResponse({ ok: true, manifest: { ...DEFAULT_MANIFEST, revokedJtis } }, 200, { 'Cache-Control': 'public, max-age=60' });
+    return { ...DEFAULT_MANIFEST, revokedJtis };
   }
+}
+
+export async function handleFleetManifestGet(env: Env): Promise<Response> {
+  const manifest = await loadManifestWithRevocations(env);
+  return jsonResponse({ ok: true, manifest }, 200, { 'Cache-Control': 'public, max-age=60' });
 }
 
 export async function handleFleetManifestPut(request: Request, env: Env): Promise<Response> {
@@ -157,6 +164,60 @@ export async function handleFleetManifestPut(request: Request, env: Env): Promis
   return jsonResponse({ ok: true, manifest }, 200);
 }
 
+interface LicenseTokenRow {
+  node_id: string;
+  revoked_at_ms: number | null;
+  expires_at_ms: number;
+}
+
+interface FleetNodeDbRow {
+  node_id: string;
+  version: string;
+  os: string;
+  mode: string;
+  equity_usd: number | null;
+  bankroll_usd: number | null;
+  realized_pnl_usd: number;
+  open_mtm_usd: number;
+  open_trades: number;
+  tracked_markets: number;
+  resolved_n: number;
+  brier: number | null;
+  avg_clv_bps: number | null;
+  p0_count: number;
+  daemon_updated_at_ms: number | null;
+  desired_cmd: string | null;
+  reported_at_ms: number;
+}
+
+async function resolvePerNodeAuth(
+  bearer: string,
+  env: Env,
+): Promise<{ nodeId: string } | { error: string; status: number }> {
+  const tokenHash = await sha256Hex(bearer);
+  const nowMs = Date.now();
+  if (env.FLEET_DB) {
+    const lic = await env.FLEET_DB.prepare(
+      `SELECT node_id, revoked_at_ms, expires_at_ms FROM fleet_licenses WHERE ingest_token_hash = ? LIMIT 1`,
+    ).bind(tokenHash).first<LicenseTokenRow>();
+    if (lic) {
+      if (lic.revoked_at_ms !== null) return { error: 'token_revoked', status: 401 };
+      if (nowMs > lic.expires_at_ms + 7 * 86_400_000) return { error: 'token_expired', status: 401 };
+      return { nodeId: lic.node_id };
+    }
+  }
+  const rawBound = await env.CACHE.get(`fleet:token:${tokenHash}`);
+  if (!rawBound) return { error: 'unauthorized', status: 401 };
+  try {
+    const rec = JSON.parse(rawBound) as { nodeId?: string; expSec?: number };
+    if (typeof rec.expSec === 'number' && Math.floor(nowMs / 1000) > rec.expSec) {
+      return { error: 'token_expired', status: 401 };
+    }
+    if (typeof rec.nodeId === 'string' && rec.nodeId) return { nodeId: rec.nodeId };
+  } catch { /* fallthrough */ }
+  return { error: 'unauthorized', status: 401 };
+}
+
 export async function handleFleetHeartbeatPost(request: Request, env: Env): Promise<Response> {
   const sharedSecret = String(env.FLEET_INGEST_TOKEN ?? '').trim();
   if (!sharedSecret && !env.FLEET_DB) {
@@ -169,18 +230,9 @@ export async function handleFleetHeartbeatPost(request: Request, env: Env): Prom
   const isSharedValid = Boolean(sharedSecret) && constantTimeEquals(bearer, sharedSecret);
   let boundNodeId: string | null = null;
   if (!isSharedValid) {
-    const rawBound = await env.CACHE.get(`fleet:token:${await sha256Hex(bearer)}`);
-    if (!rawBound) return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
-    try {
-      const rec = JSON.parse(rawBound) as { nodeId?: string; expSec?: number };
-      if (typeof rec.expSec === 'number' && Math.floor(Date.now() / 1000) > rec.expSec) {
-        return jsonResponse({ ok: false, error: 'token_expired' }, 401);
-      }
-      boundNodeId = typeof rec.nodeId === 'string' ? rec.nodeId : null;
-    } catch {
-      return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
-    }
-    if (!boundNodeId) return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
+    const resolved = await resolvePerNodeAuth(bearer, env);
+    if ('error' in resolved) return jsonResponse({ ok: false, error: resolved.error }, resolved.status);
+    boundNodeId = resolved.nodeId;
   }
 
   const body = await readJsonBody(request);
@@ -212,13 +264,63 @@ export async function handleFleetHeartbeatPost(request: Request, env: Env): Prom
     daemonUpdatedAtMs: numOrNull(body.daemonUpdatedAtMs),
     reportedAtMs: nowMs,
   };
-  await env.CACHE.put(`${NODE_KEY_PREFIX}${nodeId}`, JSON.stringify(heartbeat), { expirationTtl: NODE_TTL_SEC });
-  return jsonResponse({ ok: true, nodeId, reportedAtMs: nowMs }, 200);
+
+  let command: string | null = null;
+  if (env.FLEET_DB) {
+    const row = await env.FLEET_DB.prepare(
+      `INSERT INTO fleet_nodes (
+         node_id, version, os, mode, equity_usd, bankroll_usd, realized_pnl_usd, open_mtm_usd,
+         open_trades, tracked_markets, resolved_n, brier, avg_clv_bps, p0_count, daemon_updated_at_ms, reported_at_ms
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(node_id) DO UPDATE SET
+         version = excluded.version, os = excluded.os, mode = excluded.mode,
+         equity_usd = excluded.equity_usd, bankroll_usd = excluded.bankroll_usd,
+         realized_pnl_usd = excluded.realized_pnl_usd, open_mtm_usd = excluded.open_mtm_usd,
+         open_trades = excluded.open_trades, tracked_markets = excluded.tracked_markets,
+         resolved_n = excluded.resolved_n, brier = excluded.brier, avg_clv_bps = excluded.avg_clv_bps,
+         p0_count = excluded.p0_count, daemon_updated_at_ms = excluded.daemon_updated_at_ms,
+         reported_at_ms = excluded.reported_at_ms
+       RETURNING desired_cmd, desired_cmd_at_ms`,
+    ).bind(
+      heartbeat.nodeId, heartbeat.version, heartbeat.os, heartbeat.mode,
+      heartbeat.equityUsd, heartbeat.bankrollUsd, heartbeat.realizedPnlUsd, heartbeat.openMtmUsd,
+      heartbeat.openTrades, heartbeat.trackedMarkets, heartbeat.resolvedN,
+      heartbeat.brier, heartbeat.avgClvBps, heartbeat.p0Count, heartbeat.daemonUpdatedAtMs, heartbeat.reportedAtMs,
+    ).first<{ desired_cmd: string | null; desired_cmd_at_ms: number | null }>();
+    command = row?.desired_cmd ?? null;
+    if (command && typeof row?.desired_cmd_at_ms === 'number') {
+      await env.FLEET_DB.prepare(
+        `UPDATE fleet_nodes SET desired_cmd = NULL WHERE node_id = ? AND desired_cmd = ? AND desired_cmd_at_ms = ?`,
+      ).bind(heartbeat.nodeId, command, row.desired_cmd_at_ms).run();
+    }
+  } else {
+    await env.CACHE.put(`${NODE_KEY_PREFIX}${nodeId}`, JSON.stringify(heartbeat), { expirationTtl: NODE_TTL_SEC });
+  }
+
+  const manifest = await loadManifestWithRevocations(env);
+  return jsonResponse({ ok: true, nodeId, reportedAtMs: nowMs, manifest, command }, 200);
 }
 
 export async function handleFleetNodesGet(request: Request, env: Env): Promise<Response> {
   const authErr = checkBearerAuth(request, env.FLEET_ADMIN_TOKEN, 'fleet_admin_token');
   if (authErr) return authErr;
+
+  if (env.FLEET_DB) {
+    const res = await env.FLEET_DB.prepare(
+      `SELECT node_id, version, os, mode, equity_usd, bankroll_usd, realized_pnl_usd, open_mtm_usd,
+              open_trades, tracked_markets, resolved_n, brier, avg_clv_bps, p0_count, daemon_updated_at_ms,
+              desired_cmd, reported_at_ms
+       FROM fleet_nodes ORDER BY reported_at_ms DESC LIMIT ?`,
+    ).bind(MAX_NODES).all<FleetNodeDbRow>();
+    const nodes: FleetNodeHeartbeat[] = (res.results ?? []).map((r) => ({
+      nodeId: r.node_id, version: r.version, os: r.os, mode: r.mode,
+      equityUsd: r.equity_usd, bankrollUsd: r.bankroll_usd, realizedPnlUsd: r.realized_pnl_usd,
+      openMtmUsd: r.open_mtm_usd, openTrades: r.open_trades, trackedMarkets: r.tracked_markets,
+      resolvedN: r.resolved_n, brier: r.brier, avgClvBps: r.avg_clv_bps, p0Count: r.p0_count,
+      daemonUpdatedAtMs: r.daemon_updated_at_ms, desiredCmd: r.desired_cmd, reportedAtMs: r.reported_at_ms,
+    }));
+    return jsonResponse({ ok: true, count: nodes.length, updatedAtMs: Date.now(), nodes }, 200);
+  }
 
   const listed = await env.CACHE.list({ prefix: NODE_KEY_PREFIX, limit: MAX_NODES });
   const rawNodes = await Promise.all(listed.keys.map((k) => env.CACHE.get(k.name)));
@@ -228,10 +330,26 @@ export async function handleFleetNodesGet(request: Request, env: Env): Promise<R
     try {
       const parsed = JSON.parse(item) as FleetNodeHeartbeat;
       if (parsed && typeof parsed.nodeId === 'string') nodes.push(parsed);
-    } catch {
-      // Skip malformed entry
-    }
+    } catch { /* Skip malformed entry */ }
   }
   nodes.sort((a, b) => (b.reportedAtMs ?? 0) - (a.reportedAtMs ?? 0));
   return jsonResponse({ ok: true, count: nodes.length, updatedAtMs: Date.now(), nodes }, 200);
+}
+
+export async function handleAdminNodeCommandPost(request: Request, env: Env, nodeId: string): Promise<Response> {
+  const authErr = checkBearerAuth(request, env.FLEET_ADMIN_TOKEN, 'fleet_admin_token');
+  if (authErr) return authErr;
+  if (!env.FLEET_DB) return jsonResponse({ ok: false, error: 'fleet_db_unconfigured' }, 503);
+  if (!NODE_ID_RE.test(nodeId)) return jsonResponse({ ok: false, error: 'invalid_node_id' }, 400);
+
+  const body = await readJsonBody(request);
+  const cmd = String(body?.command ?? '').trim().toLowerCase();
+  if (!VALID_COMMANDS.has(cmd)) return jsonResponse({ ok: false, error: 'invalid_command' }, 400);
+
+  const nowMs = Date.now();
+  const updated = await env.FLEET_DB.prepare(
+    `UPDATE fleet_nodes SET desired_cmd = ?, desired_cmd_at_ms = ? WHERE node_id = ? RETURNING node_id`,
+  ).bind(cmd, nowMs, nodeId).first<{ node_id: string }>();
+  if (!updated) return jsonResponse({ ok: false, error: 'node_not_found' }, 404);
+  return jsonResponse({ ok: true, nodeId, command: cmd, updatedAtMs: nowMs }, 200);
 }

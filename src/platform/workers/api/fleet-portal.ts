@@ -2,11 +2,10 @@
  * fleet-portal.ts — RaaS Self-Serve Web Key Portal, Atomic D1 Coupons, Ed25519 Claim & Revocation API.
  *
  * Routes:
- *   POST /v1/portal/redeem    — IP rate-limited atomic coupon redemption -> 15-min single-use Claim Code
+ *   POST /v1/portal/redeem    — D1 IP rate-limited atomic coupon redemption -> 15-min single-use Claim Code
  *   POST /v1/license/claim    — Exchange Claim Code + machineHash -> Ed25519 license (kid: 2026-q4-web) + per-node ingestToken
  *   POST /v1/admin/coupons    — Admin create/update coupon (FLEET_ADMIN_TOKEN)
  *   POST /v1/admin/revoke     — Admin revoke license jti & sync KV revocation list (FLEET_ADMIN_TOKEN)
- *   POST /v1/webhooks/billing — SePay / Polar paid RaaS webhook -> mints 7-day Claim Code (BILLING_WEBHOOK_SECRET)
  */
 
 import type { Env } from '../edge-proxy-types';
@@ -22,9 +21,8 @@ import {
 
 const WEB_ISSUER_KID = '2026-q4-web';
 const CLAIM_TTL_MS = 15 * 60_000;
-const BILLING_CLAIM_TTL_MS = 7 * 86_400_000;
 const RATE_LIMIT_MAX = 10;
-const RATE_LIMIT_WINDOW_SEC = 600;
+const RATE_LIMIT_WINDOW_MS = 600_000;
 const MAX_BODY_BYTES = 8192;
 const COUPON_RE = /^[A-Z0-9_-]{3,32}$/;
 const MACHINE_HASH_RE = /^[a-f0-9]{16,64}$/;
@@ -82,12 +80,23 @@ async function readBody(request: Request): Promise<Record<string, unknown> | nul
   } catch { return null; }
 }
 
-async function checkIpRateLimit(request: Request, env: Env, bucket: string): Promise<boolean> {
+export async function checkIpRateLimit(request: Request, env: Env, bucket: string): Promise<boolean> {
   const ip = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'unknown';
   const key = `rl:${bucket}:${await sha256Hex(ip)}`;
+  const nowMs = Date.now();
+  if (env.FLEET_DB) {
+    const row = await env.FLEET_DB.prepare(
+      `INSERT INTO fleet_rate_limits (bucket_key, hits, reset_at_ms) VALUES (?, 1, ?)
+       ON CONFLICT(bucket_key) DO UPDATE SET
+         hits = CASE WHEN fleet_rate_limits.reset_at_ms <= ? THEN 1 ELSE fleet_rate_limits.hits + 1 END,
+         reset_at_ms = CASE WHEN fleet_rate_limits.reset_at_ms <= ? THEN ? ELSE fleet_rate_limits.reset_at_ms END
+       RETURNING hits`,
+    ).bind(key, nowMs + RATE_LIMIT_WINDOW_MS, nowMs, nowMs, nowMs + RATE_LIMIT_WINDOW_MS).first<{ hits: number }>();
+    if (row && typeof row.hits === 'number') return row.hits <= RATE_LIMIT_MAX;
+  }
   const cur = Number((await env.CACHE.get(key)) ?? '0');
   if (Number.isFinite(cur) && cur >= RATE_LIMIT_MAX) return false;
-  await env.CACHE.put(key, String((Number.isFinite(cur) ? cur : 0) + 1), { expirationTtl: RATE_LIMIT_WINDOW_SEC });
+  await env.CACHE.put(key, String((Number.isFinite(cur) ? cur : 0) + 1), { expirationTtl: Math.ceil(RATE_LIMIT_WINDOW_MS / 1000) });
   return true;
 }
 
@@ -138,7 +147,7 @@ export async function handlePortalRedeemPost(request: Request, env: Env, origin:
      VALUES (?, ?, ?, ?, 'coupon', ?, ?, ?, ?, ?)`,
   ).bind(codeHash, email, nodeLabel, coupon.code, coupon.tier, coupon.kits_json, coupon.days, expiresAtMs, nowMs).run();
 
-  const installCmd = `curl -fsSL ${origin}/install.sh | sh -s -- --claim ${claimCode}`;
+  const installCmd = `curl -fsSL ${origin}/install.sh | sh -s -- --claim ${claimCode} --portal ${origin}`;
   return json({
     ok: true,
     couponCode: coupon.code,
@@ -191,17 +200,10 @@ export async function handleLicenseClaimPost(request: Request, env: Env, origin:
 
   const ingestToken = `qkn_${generateRandomHex(24)}`;
   const ingestTokenHash = await sha256Hex(ingestToken);
-  const tokenExpSec = expSec + 7 * 86_400;
   await env.FLEET_DB.prepare(
     `INSERT INTO fleet_licenses (jti, kid, sub, tier, kits_json, machine_hash, node_id, ingest_token_hash, issued_at_ms, expires_at_ms)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(jti, WEB_ISSUER_KID, claim.email, tier, JSON.stringify(kits), machineHash, nodeId, ingestTokenHash, nowMs, expSec * 1000).run();
-
-  await env.CACHE.put(
-    `fleet:token:${ingestTokenHash}`,
-    JSON.stringify({ nodeId, jti, expSec: tokenExpSec }),
-    { expiration: tokenExpSec },
-  );
 
   return json({
     ok: true,
@@ -280,42 +282,4 @@ export async function handleAdminRevokePost(request: Request, env: Env): Promise
   const revokedJtis = (revokedRows.results ?? []).map((r) => r.jti);
   await env.CACHE.put(REVOKED_KV_KEY, JSON.stringify(revokedJtis));
   return json({ ok: true, revokedJti: jti, totalRevoked: revokedJtis.length });
-}
-
-export async function handleBillingWebhookPost(request: Request, env: Env, origin: string): Promise<Response> {
-  const authErr = checkSecretHeader(
-    request.headers.get('X-Billing-Secret') ?? request.headers.get('Authorization'),
-    env.BILLING_WEBHOOK_SECRET,
-    'billing_webhook_secret',
-  );
-  if (authErr) return authErr;
-  if (!env.FLEET_DB) return json({ ok: false, error: 'fleet_db_unconfigured' }, 503);
-
-  const body = await readBody(request);
-  if (!body) return json({ ok: false, error: 'invalid_json' }, 400);
-  const email = String(body.email ?? '').trim().slice(0, 120);
-  if (email.length < 3) return json({ ok: false, error: 'invalid_email' }, 400);
-
-  const source = String(body.provider ?? 'sepay').trim().toLowerCase().slice(0, 24);
-  const tierRaw = String(body.tier ?? 'pro').trim().toLowerCase();
-  const tier = VALID_TIERS.has(tierRaw) ? tierRaw : 'pro';
-  const days = clampInt(body.days, 30, 1, 3650);
-  const nodeLabel = sanitizeNodeId(String(body.nodeLabel ?? email.split('@')[0] ?? ''), 'm1max-node');
-  const claimCode = generateClaimCode();
-  const codeHash = await sha256Hex(claimCode);
-  const nowMs = Date.now();
-  const expiresAtMs = nowMs + BILLING_CLAIM_TTL_MS;
-
-  await env.FLEET_DB.prepare(
-    `INSERT INTO fleet_claims (code_hash, email, node_label, coupon_code, source, tier, kits_json, days, expires_at_ms, created_at_ms)
-     VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
-  ).bind(codeHash, email, nodeLabel, source, tier, JSON.stringify(DEFAULT_KITS), days, expiresAtMs, nowMs).run();
-
-  return json({
-    ok: true,
-    source,
-    claimCode,
-    expiresAtMs,
-    installCmd: `curl -fsSL ${origin}/install.sh | sh -s -- --claim ${claimCode}`,
-  });
 }

@@ -15,9 +15,9 @@ import { applyCanaryOtaRelease, verifyFileSha256 } from '../polykit-metal/fleet-
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DEFAULT_API_URL = 'https://api.cashclaw.cc';
+const DEFAULT_API_URL = 'https://quantkit-fleet.minhlong-rice.workers.dev';
 const VERSION_RE = /^(?!\.{1,2}$)[0-9A-Za-z][0-9A-Za-z._-]{0,31}$/;
-const TARBALL_URL_RE = /^https:\/\/github\.com\/minhlongs\/algo-trader\/releases\/download\/qk-v[0-9A-Za-z._-]+\/[A-Za-z0-9._-]+\.tar\.gz$/;
+const TARBALL_URL_RE = /^https:\/\/(?:github\.com\/minhlongs\/algo-trader\/releases\/download\/qk-v[0-9A-Za-z._-]+|(?:dl\.)?quantkit\.us(?:\/releases)?\/v[0-9A-Za-z._-]+|quantkit-fleet\.minhlong-rice\.workers\.dev\/releases\/v[0-9A-Za-z._-]+)\/[A-Za-z0-9._-]+\.tar\.gz$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
 function readJsonSafe(filePath) {
@@ -102,17 +102,35 @@ export async function pushFleetHeartbeat({ env = process.env, fetchImpl = global
     body: JSON.stringify(payload),
   });
   const body = await res.json().catch(() => ({}));
+  if (res.ok && typeof body.command === 'string' && body.command) {
+    const home = env.HOME || os.homedir();
+    const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
+    const polyStateDir = env.POLYKIT_STATE_DIR || path.join(home, '.local', 'share', 'polykit-metal', 'state');
+    const pausePath = path.join(polyStateDir, 'quant-daemon.pause');
+    if (body.command === 'pause' && fs.existsSync(polyStateDir)) {
+      writeAtomic0600(pausePath, { pausedAt: new Date(nowMs).toISOString(), reason: 'REMOTE_FLEET_PAUSE', source: 'qk-fleet-agent' });
+    } else if (body.command === 'resume' && fs.existsSync(pausePath)) {
+      try { fs.unlinkSync(pausePath); } catch { /* ignore */ }
+    } else if (body.command === 'kill') {
+      const flagPath = env.QUANTKIT_KILL_ALL_FLAG || path.join(stateDir, 'KILL_ALL.flag');
+      writeAtomic0600(flagPath, { activatedAt: new Date(nowMs).toISOString(), reason: 'REMOTE_NODE_KILL', source: 'qk-fleet-agent' });
+      if (fs.existsSync(polyStateDir)) writeAtomic0600(pausePath, { pausedAt: new Date(nowMs).toISOString(), reason: 'REMOTE_NODE_KILL', source: 'qk-fleet-agent' });
+    }
+  }
   return { ok: res.ok, status: res.status, nodeId: payload.nodeId, response: body };
 }
 
-export async function pollFleetOta({ env = process.env, fetchImpl = globalThis.fetch, nowMs = Date.now() } = {}) {
+export async function pollFleetOta({ env = process.env, fetchImpl = globalThis.fetch, nowMs = Date.now(), manifestOverride = null } = {}) {
   const cfg = readFleetAgentConfig(env);
   const home = env.HOME || os.homedir();
   const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
   const polyStateDir = env.POLYKIT_STATE_DIR || path.join(home, '.local', 'share', 'polykit-metal', 'state');
-  const res = await fetchImpl(`${cfg.apiUrl}/v1/fleet/manifest`, { method: 'GET' });
-  if (!res.ok) return { ok: false, status: res.status, reason: 'manifest_fetch_failed' };
-  const manifest = (await res.json().catch(() => ({})))?.manifest || {};
+  let manifest = manifestOverride;
+  if (!manifest) {
+    const res = await fetchImpl(`${cfg.apiUrl}/v1/fleet/manifest`, { method: 'GET' });
+    if (!res.ok) return { ok: false, status: res.status, reason: 'manifest_fetch_failed' };
+    manifest = (await res.json().catch(() => ({})))?.manifest || {};
+  }
   if (Array.isArray(manifest.revokedJtis)) {
     const cleanRevoked = manifest.revokedJtis.filter((x) => typeof x === 'string' && x.length > 0 && x.length <= 64);
     writeAtomic0600(path.join(stateDir, 'revoked-jtis.json'), cleanRevoked);

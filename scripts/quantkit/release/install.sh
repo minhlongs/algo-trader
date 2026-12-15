@@ -1,10 +1,10 @@
 #!/bin/sh
-# QuantKit v1.3 ($0 Apple Dev) 1-Command Installer for macOS M1 Max & Linux.
-# Zero Homebrew / Zero sudo on macOS arm64: auto-provisions Node 22 LTS + llama-server + QuantKit + 3 Kits.
+# QuantKit v1.4 ($0 Apple Dev) 1-Command Installer for macOS M1 Max & Linux.
+# Zero Homebrew / Zero sudo on macOS arm64: auto-provisions Node 22 LTS + llama-server + QuantKit.app + 3 Kits.
 set -eu
 
 QUANTKIT_REPO="${QUANTKIT_REPO:-minhlongs/algo-trader}"
-QUANTKIT_VERSION="${QUANTKIT_VERSION:-1.3.0}"
+QUANTKIT_VERSION="${QUANTKIT_VERSION:-1.4.0}"
 QUANTKIT_NODE_VERSION="${QUANTKIT_NODE_VERSION:-22.14.0}"
 QUANTKIT_PORTAL_URL="${QUANTKIT_PORTAL_URL:-https://quantkit-fleet.minhlong-rice.workers.dev}"
 QUANTKIT_STATE_DIR="${QUANTKIT_STATE_DIR:-$HOME/.local/share/quantkit}"
@@ -117,12 +117,21 @@ if [ -n "${QUANTKIT_LOCAL_TARBALL:-}" ]; then
   cp "$QUANTKIT_LOCAL_SHA256" "$SHA_PATH"
 else
   command -v curl >/dev/null 2>&1 || fail "curl is required for remote installation"
-  BASE_URL="https://github.com/${QUANTKIT_REPO}/releases/download/qk-v${QUANTKIT_VERSION}"
-  TARBALL_URL="${QUANTKIT_TARBALL_URL:-${BASE_URL}/${TARBALL_NAME}}"
-  SHA_URL="${QUANTKIT_SHA256_URL:-${BASE_URL}/SHA256SUMS}"
-  printf '[quantkit-install] Downloading %s...\n' "$TARBALL_URL"
-  curl -fsSL "$TARBALL_URL" -o "$TARBALL_PATH" || fail "Failed to download tarball"
-  curl -fsSL "$SHA_URL" -o "$SHA_PATH" || fail "Failed to download SHA256SUMS"
+  R2_BASE_URL="${QUANTKIT_PORTAL_URL%/}/releases/v${QUANTKIT_VERSION}"
+  GH_BASE_URL="https://github.com/${QUANTKIT_REPO}/releases/download/qk-v${QUANTKIT_VERSION}"
+  if [ -n "${QUANTKIT_TARBALL_URL:-}" ]; then
+    TARBALL_URL="$QUANTKIT_TARBALL_URL"
+    SHA_URL="${QUANTKIT_SHA256_URL:-${GH_BASE_URL}/SHA256SUMS}"
+    printf '[quantkit-install] Downloading %s...\n' "$TARBALL_URL"
+    curl -fsSL "$TARBALL_URL" -o "$TARBALL_PATH" || fail "Failed to download tarball"
+    curl -fsSL "$SHA_URL" -o "$SHA_PATH" || fail "Failed to download SHA256SUMS"
+  else
+    printf '[quantkit-install] Downloading %s (R2 primary -> GitHub fallback)...\n' "$TARBALL_NAME"
+    if ! (curl -fsSL "${R2_BASE_URL}/${TARBALL_NAME}" -o "$TARBALL_PATH" && curl -fsSL "${R2_BASE_URL}/SHA256SUMS" -o "$SHA_PATH"); then
+      curl -fsSL "${GH_BASE_URL}/${TARBALL_NAME}" -o "$TARBALL_PATH" || fail "Failed to download tarball"
+      curl -fsSL "${GH_BASE_URL}/SHA256SUMS" -o "$SHA_PATH" || fail "Failed to download SHA256SUMS"
+    fi
+  fi
 fi
 
 # 3. Mandatory fail-closed SHA-256 verification
@@ -230,6 +239,11 @@ if [ "$BYOK_MODE" = "0" ] && [ -z "${CI:-}" ] && [ -z "${QUANTKIT_NO_LAUNCH:-}" 
                   find "$(dirname "$FOUND_LLAMA")" -maxdepth 1 -name '*.dylib' -exec cp {} "$LLAMA_DIR/" \; 2>/dev/null || true
                   find "$(dirname "$FOUND_LLAMA")" -maxdepth 1 -name '*.metal' -exec cp {} "$LLAMA_DIR/" \; 2>/dev/null || true
                   chmod 755 "${LLAMA_DIR}/llama-server"
+                  xattr -dr com.apple.quarantine "$LLAMA_DIR" 2>/dev/null || true
+                  for BIN_F in "${LLAMA_DIR}/llama-server" "${LLAMA_DIR}"/*.dylib; do
+                    [ -f "$BIN_F" ] || continue
+                    codesign --verify "$BIN_F" >/dev/null 2>&1 || codesign --force --sign - "$BIN_F" >/dev/null 2>&1 || true
+                  done
                 fi
               fi
             fi
@@ -240,6 +254,42 @@ if [ "$BYOK_MODE" = "0" ] && [ -z "${CI:-}" ] && [ -z "${QUANTKIT_NO_LAUNCH:-}" 
       "${QUANTKIT_BIN_DIR}/qk" poly daemon start || true
     fi
   fi
+fi
+
+# 8. Local-Synthesized /Applications/QuantKit.app ($0 Apple Dev — zero quarantine, zero Gatekeeper popup)
+if [ "$(uname -s)" = "Darwin" ] && [ -z "${CI:-}" ] && [ -z "${QUANTKIT_NO_APP:-}" ] && [ -z "${QUANTKIT_LOCAL_TARBALL:-}" ]; then
+  APP_DIR="/Applications/QuantKit.app"
+  if [ ! -w "/Applications" ]; then
+    mkdir -p "${HOME}/Applications"
+    APP_DIR="${HOME}/Applications/QuantKit.app"
+  fi
+  mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+  cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>QuantKit</string>
+  <key>CFBundleIdentifier</key><string>us.quantkit.warroom</string>
+  <key>CFBundleName</key><string>QuantKit</string>
+  <key>CFBundleDisplayName</key><string>QuantKit</string>
+  <key>CFBundleVersion</key><string>${QUANTKIT_VERSION}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+</dict></plist>
+PLIST
+  cat > "${APP_DIR}/Contents/Resources/launch-warroom.command" <<CMD
+#!/bin/sh
+export PATH="${QUANTKIT_BIN_DIR}:/usr/local/bin:/usr/bin:/bin"
+exec "${QUANTKIT_BIN_DIR}/qk"
+CMD
+  chmod 755 "${APP_DIR}/Contents/Resources/launch-warroom.command"
+  cat > "${APP_DIR}/Contents/MacOS/QuantKit" <<LAUNCHER
+#!/bin/sh
+exec /usr/bin/open -a Terminal "${APP_DIR}/Contents/Resources/launch-warroom.command"
+LAUNCHER
+  chmod 755 "${APP_DIR}/Contents/MacOS/QuantKit"
+  mdimport "$APP_DIR" >/dev/null 2>&1 || true
+  printf '[quantkit-install] App ready: %s (Spotlight -> "QuantKit")\n' "$APP_DIR"
 fi
 
 if [ -z "${CI:-}" ] && [ -z "${QUANTKIT_NO_LAUNCH:-}" ] && [ -z "${QUANTKIT_LOCAL_TARBALL:-}" ] && (true </dev/tty >/dev/tty) 2>/dev/null; then
