@@ -36,12 +36,12 @@ function assertSafeSqlitePath(filePath) {
   }
 }
 
-function listDbFilesInDir(dirPath) {
+function listDbFilesInDir(dirPath, extensions = ['.db', '.sqlite']) {
   if (!fs.existsSync(dirPath)) return [];
   try {
     return fs
       .readdirSync(dirPath)
-      .filter((f) => f.endsWith('.db'))
+      .filter((f) => extensions.some((ext) => f.endsWith(ext)))
       .sort()
       .map((f) => path.join(dirPath, f));
   } catch {
@@ -53,7 +53,14 @@ export function discoverSqliteDbs({ repoRoot, homeDir = os.homedir() } = {}) {
   const candidates = [];
   if (repoRoot) {
     candidates.push(path.join(repoRoot, 'data', 'paper-trades.db'));
+    candidates.push(path.join(repoRoot, 'data', 'poly-live-orders.db'));
     candidates.push(...listDbFilesInDir(path.join(repoRoot, '..', 'trade-bot', 'data')));
+    candidates.push(
+      ...listDbFilesInDir(
+        path.join(repoRoot, '..', 'trade-bot', '.wrangler', 'state', 'v3', 'd1', 'miniflare-D1DatabaseObject'),
+        ['.sqlite'],
+      ),
+    );
     candidates.push(path.join(repoRoot, '..', 'hyperforest_ai_fund', 'data', 'cross_venue_shadow', 'orders_wal.db'));
   }
   candidates.push(...listDbFilesInDir(path.join(homeDir, '.local', 'share', 'cashclaw-metal', 'state')));
@@ -91,9 +98,10 @@ export function runBackup({
       }
 
       let base = path.basename(srcDb);
+      const ext = path.extname(srcDb) || '.db';
       let idx = 1;
       while (usedNames.has(base)) {
-        base = `${path.basename(srcDb, '.db')}-${idx++}.db`;
+        base = `${path.basename(srcDb, ext)}-${idx++}${ext}`;
       }
       usedNames.add(base);
 

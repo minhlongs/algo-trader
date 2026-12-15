@@ -466,15 +466,20 @@ export class LiveClobPostOnlyAdapter {
     }
   }
 
-  private async triggerEmergencyHalt(reason: string): Promise<boolean> {
+  async emergencyCancelAll(reason: string): Promise<{ ok: boolean; cancelledCount: number }> {
     this.halted = true;
     this.haltReason = reason;
     this.cancelAllInvocations += 1;
     try {
       const res = await this.cancelAllTransport(reason);
-      return res.ok;
+      return { ok: res.ok, cancelledCount: res.cancelledCount ?? 0 };
     } catch {
-      return false;
+      return { ok: false, cancelledCount: 0 };
     }
+  }
+
+  private async triggerEmergencyHalt(reason: string): Promise<boolean> {
+    const res = await this.emergencyCancelAll(reason);
+    return res.ok;
   }
 }

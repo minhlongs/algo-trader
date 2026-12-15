@@ -11,6 +11,7 @@ import {
   LiveClobPostOnlyAdapter,
 } from '../poly-live-clob-post-only-adapter';
 import { PolyLiveOrdersStore } from '../poly-live-orders-store';
+import { createPolyDaemonExecutionRuntime } from '../poly-live-daemon-wiring';
 
 const tempDirs: string[] = [];
 
@@ -273,5 +274,47 @@ describe('PolyKit Pre-Live Execution Parity & Auto-Redeem', () => {
     const killedReport = await liveWorker.runOnce();
     expect(killedReport.skippedReason).toContain('GLOBAL_KILL_SWITCH_ACTIVE');
     expect(killedReport.redeemed).toBe(0);
+  });
+
+  it('5. createPolyDaemonExecutionRuntime defaults to paper/dryRun and wires live startup reconcile + emergencyCancelAll', async () => {
+    const dir = makeTempDir();
+    const killFlag = path.join(dir, 'KILL_ALL.flag');
+
+    const paperRt = createPolyDaemonExecutionRuntime({
+      repoRoot: dir,
+      executionMode: 'live',
+      liveTradingEnabled: false, // 2-lock forces paper
+      globalKillFlagPath: killFlag,
+      licenseCheck: () => ({ allowEntries: true, reason: 'ok' }),
+    });
+    expect(paperRt.mode).toBe('paper');
+    expect(paperRt.liveOrdersStore).toBeNull();
+    expect(await paperRt.reconcileStartup()).toBeNull();
+    const dryRedeem = await paperRt.runAutoRedeemPass();
+    expect(dryRedeem.dryRun).toBe(true);
+    paperRt.close();
+
+    const liveDbPath = path.join(dir, 'live-orders.db');
+    const liveRt = createPolyDaemonExecutionRuntime({
+      repoRoot: dir,
+      executionMode: 'live',
+      liveTradingEnabled: true,
+      globalKillFlagPath: killFlag,
+      liveOrdersDbPath: liveDbPath,
+      licenseCheck: () => ({ allowEntries: true, reason: 'ok' }),
+      fetchExchangeOpenOrders: async () => [],
+    });
+    try {
+      expect(liveRt.mode).toBe('live');
+      expect(liveRt.liveOrdersStore).not.toBeNull();
+      const rec = await liveRt.reconcileStartup();
+      expect(rec).not.toBeNull();
+      expect(rec?.ok).toBe(true);
+      expect(rec?.orphanedExchangeOrders).toEqual([]);
+      const cancelRes = await liveRt.emergencyCancelAll('test_halt');
+      expect(cancelRes.cancelledCount).toBe(0);
+    } finally {
+      liveRt.close();
+    }
   });
 });
