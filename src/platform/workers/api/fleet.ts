@@ -158,11 +158,14 @@ export async function handleFleetManifestPut(request: Request, env: Env): Promis
 }
 
 export async function handleFleetHeartbeatPost(request: Request, env: Env): Promise<Response> {
+  const sharedSecret = String(env.FLEET_INGEST_TOKEN ?? '').trim();
+  if (!sharedSecret && !env.FLEET_DB) {
+    return jsonResponse({ ok: false, error: 'fleet_ingest_token_unconfigured' }, 503);
+  }
   const match = /^Bearer\s+(.+)$/i.exec((request.headers.get('Authorization') ?? '').trim());
   const bearer = match ? match[1].trim() : '';
   if (!bearer) return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
 
-  const sharedSecret = String(env.FLEET_INGEST_TOKEN ?? '').trim();
   const isSharedValid = Boolean(sharedSecret) && constantTimeEquals(bearer, sharedSecret);
   let boundNodeId: string | null = null;
   if (!isSharedValid) {
