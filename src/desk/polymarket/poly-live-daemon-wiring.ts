@@ -191,9 +191,19 @@ export function createPolyDaemonExecutionRuntime(
       if (mode !== 'live' || !liveOrdersStore) {
         return null;
       }
+      if (!opts.fetchExchangeOpenOrders || !opts.fetchOnChainBalances) {
+        router.markStartupReconciled(false);
+        return {
+          ok: false,
+          reconciledOpenOrders: 0,
+          orphanedExchangeOrders: [],
+          positionDriftTokens: [],
+          reason: 'RECONCILE_FETCHERS_UNCONFIGURED',
+        };
+      }
       const result = await liveOrdersStore.reconcileOnStartup({
-        fetchExchangeOpenOrders: opts.fetchExchangeOpenOrders ?? (async () => []),
-        fetchOnChainBalances: opts.fetchOnChainBalances ?? (async () => ({})),
+        fetchExchangeOpenOrders: opts.fetchExchangeOpenOrders,
+        fetchOnChainBalances: opts.fetchOnChainBalances,
         localPositions: opts.localPositions ?? {},
       });
       router.markStartupReconciled(result.ok);

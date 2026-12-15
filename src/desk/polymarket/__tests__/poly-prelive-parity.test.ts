@@ -295,6 +295,22 @@ describe('PolyKit Pre-Live Execution Parity & Auto-Redeem', () => {
     paperRt.close();
 
     const liveDbPath = path.join(dir, 'live-orders.db');
+    const unconfiguredRt = createPolyDaemonExecutionRuntime({
+      repoRoot: dir,
+      executionMode: 'live',
+      liveTradingEnabled: true,
+      globalKillFlagPath: killFlag,
+      liveOrdersDbPath: liveDbPath,
+      licenseCheck: () => ({ allowEntries: true, reason: 'ok' }),
+    });
+    try {
+      const failClosedRec = await unconfiguredRt.reconcileStartup();
+      expect(failClosedRec?.ok).toBe(false);
+      expect(failClosedRec?.reason).toBe('RECONCILE_FETCHERS_UNCONFIGURED');
+    } finally {
+      unconfiguredRt.close();
+    }
+
     const liveRt = createPolyDaemonExecutionRuntime({
       repoRoot: dir,
       executionMode: 'live',
@@ -303,6 +319,7 @@ describe('PolyKit Pre-Live Execution Parity & Auto-Redeem', () => {
       liveOrdersDbPath: liveDbPath,
       licenseCheck: () => ({ allowEntries: true, reason: 'ok' }),
       fetchExchangeOpenOrders: async () => [],
+      fetchOnChainBalances: async () => ({}),
     });
     try {
       expect(liveRt.mode).toBe('live');
