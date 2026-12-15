@@ -11,9 +11,24 @@
 
 export const FAVORITE_ONLY_MIN_ENTRY_PRICE = 0.50;
 
+/** Quant-math directional arms locked strictly to >= 0.50 favorites (zero sub-0.50 longshots). */
+export const FAVORITE_ONLY_QUANT_ARMS: ReadonlySet<string> = new Set([
+  'barrier-vol-quant',
+  'crypto-candle-favorite-maker',
+  'sports-flb-passive-maker',
+]);
+
+/**
+ * All pure quant-math & hard-oracle arms exempt from synchronous LLM Devil Gate.
+ * Governed 100% by 0ms deterministic Binh Phap guards + <1ms SQLite uma_semantic_cache.
+ */
 export const QUANT_MATH_DEVIL_EXEMPT_ARMS: ReadonlySet<string> = new Set([
   'barrier-vol-quant',
   'crypto-candle-favorite-maker',
+  'sports-flb-passive-maker',
+  'negrisk-structural-arb',
+  'cross-venue-price-transfer',
+  'weather-metar',
 ]);
 
 export interface CryptoCandleFavoriteInput {

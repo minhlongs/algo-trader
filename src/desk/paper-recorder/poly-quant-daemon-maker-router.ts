@@ -43,8 +43,10 @@ import type {
 import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
 import {
   FAVORITE_ONLY_MIN_ENTRY_PRICE,
+  FAVORITE_ONLY_QUANT_ARMS,
   QUANT_MATH_DEVIL_EXEMPT_ARMS,
 } from './poly-rea-fast-fail';
+import { lookupUmaSemanticCache } from './poly-uma-semantic-cache';
 import type { SqlitePaperStore } from './sqlite-paper-store';
 
 /** Arms backed by hard external anchors or verified positive CLV eligible for active paper capital. */
@@ -149,6 +151,17 @@ export async function attemptMakerOnlyDaemonEntry(
     return { entered: false, reason: `UMA HIGH veto (${uma.flags.map((f) => f.code).join(',')})` };
   }
 
+  // <1ms SQLite lookup for offline Qwen 4 semantic UMA audit (cache miss enqueues non-blocking)
+  const semanticUma = lookupUmaSemanticCache(store.getDb(), {
+    conditionId: candidate.conditionId,
+    question: candidate.question,
+    description: candidate.description,
+    nowMs: now,
+  });
+  if (semanticUma.veto) {
+    return { entered: false, reason: semanticUma.reason };
+  }
+
   const mode = resolveDaemonEntryMode(armName, opts.activeAnchorArms ?? DEFAULT_ANCHOR_ACTIVE_ARMS);
   const cooldownKey = `${candidate.conditionId}:${mode}`;
   const prevCd = opts.cooldownMap?.get(cooldownKey);
@@ -204,7 +217,7 @@ export async function attemptMakerOnlyDaemonEntry(
   };
 
   let { pWin, limitPrice, netEdge } = computeLimitAndEdge(effectivePYes);
-  if (QUANT_MATH_DEVIL_EXEMPT_ARMS.has(armName) && limitPrice < FAVORITE_ONLY_MIN_ENTRY_PRICE) {
+  if (FAVORITE_ONLY_QUANT_ARMS.has(armName) && limitPrice < FAVORITE_ONLY_MIN_ENTRY_PRICE) {
     return {
       entered: false,
       reason: `favorite-only floor: ${armName} limit ${limitPrice.toFixed(3)} < ${FAVORITE_ONLY_MIN_ENTRY_PRICE.toFixed(2)}`,
@@ -335,8 +348,8 @@ export async function attemptMakerOnlyDaemonEntry(
     return { entered: false, reason: `cluster cap veto: ${clusterVerdict.reason}` };
   }
 
-  // Adversarial Devil's Advocate Veto — bypassed for pure quant-math arms (`barrier-vol-quant`, `crypto-candle-favorite-maker`)
-  // where 0ms deterministic guards + favorite-only floor + cluster cap govern execution without LLM latency/over-veto.
+  // Adversarial Devil's Advocate Veto — bypassed for pure quant-math & hard-oracle arms
+  // in QUANT_MATH_DEVIL_EXEMPT_ARMS (governed by 0ms deterministic Binh Phap guards + <1ms uma_semantic_cache).
   if (!QUANT_MATH_DEVIL_EXEMPT_ARMS.has(armName)) {
     const reviewer = opts.devilReviewer ?? runDevilReview;
     try {

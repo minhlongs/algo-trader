@@ -99,9 +99,11 @@ describe('Sprint 2 (90% -> 95%): Bayesian Shrinkage, Cluster Cap, Devil Veto & 7
 
   it('enforces Devil KILL/ERROR fail-closed, Devil CAUTION 0.5x haircut, and macro cluster exposure cap', async () => {
     const now = Date.parse('2026-12-14T12:00:00Z');
+    const nonExemptOpts = { activeAnchorArms: ['macro-consensus-arb'] };
 
-    // 1. Devil KILL vetoes active entry
-    const killed = await attemptMakerOnlyDaemonEntry(store, makeCandidate(), {
+    // 1. Devil KILL vetoes active entry (on non-exempt active arm)
+    const killed = await attemptMakerOnlyDaemonEntry(store, makeCandidate({ strategyArm: 'macro-consensus-arb' }), {
+      ...nonExemptOpts,
       now,
       batchBooksFetcher: makeBooks(),
       devilReviewer: async (o) => ({
@@ -116,7 +118,8 @@ describe('Sprint 2 (90% -> 95%): Bayesian Shrinkage, Cluster Cap, Devil Veto & 7
     if (!killed.entered) expect(killed.reason).toContain('Devil KILL');
 
     // 2. Devil ERROR fails closed
-    const errored = await attemptMakerOnlyDaemonEntry(store, makeCandidate(), {
+    const errored = await attemptMakerOnlyDaemonEntry(store, makeCandidate({ strategyArm: 'macro-consensus-arb' }), {
+      ...nonExemptOpts,
       now,
       batchBooksFetcher: makeBooks(),
       devilReviewer: async () => { throw new Error('timeout'); },
@@ -125,7 +128,8 @@ describe('Sprint 2 (90% -> 95%): Bayesian Shrinkage, Cluster Cap, Devil Veto & 7
     if (!errored.entered) expect(errored.reason).toContain('fail-closed');
 
     // 3. Devil CAUTION clamps one-way conservatively (cannot inflate pYes from 0.75 to 0.95) & applies 0.5x size haircut
-    const cautious = await attemptMakerOnlyDaemonEntry(store, makeCandidate({ conditionId: '0xcond-caution' }), {
+    const cautious = await attemptMakerOnlyDaemonEntry(store, makeCandidate({ conditionId: '0xcond-caution', strategyArm: 'macro-consensus-arb' }), {
+      ...nonExemptOpts,
       now,
       batchBooksFetcher: makeBooks(),
       devilReviewer: async (o) => ({

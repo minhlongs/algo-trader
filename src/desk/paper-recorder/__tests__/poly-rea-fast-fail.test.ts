@@ -187,7 +187,7 @@ describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe
       expect(sub50.entered).toBe(false);
       if (!sub50.entered) expect(sub50.reason).toContain('favorite-only floor');
 
-      // (b) barrier-vol-quant >= 0.50 bypasses LLM Devil Gate while weather-metar still fails closed
+      // (b) barrier-vol-quant & weather-metar bypass LLM Devil Gate while non-exempt active arms still fail closed
       const favOk = await attemptMakerOnlyDaemonEntry(
         store,
         {
@@ -209,7 +209,33 @@ describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe
       expect(favOk.entered).toBe(true);
       if (favOk.entered) expect(favOk.mode).toBe('active');
 
-      const weatherBlocked = await attemptMakerOnlyDaemonEntry(
+      const nonExemptBlocked = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xrea-nonexempt',
+          question: 'Will macro CPI print exceed consensus?',
+          description: 'Resolves YES if official BLS CPI YoY release exceeds 3.0 percent for December.',
+          endDateIso: '2026-12-18T00:00:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.78,
+          confidence: 0.85,
+          strategyArm: 'macro-consensus-arb',
+          thesis: 'Macro consensus model prices YES above ask',
+          triggerSource: 'qwen-news',
+          hasPrimarySourceOracle: true,
+        },
+        {
+          now,
+          activeAnchorArms: ['macro-consensus-arb'],
+          batchBooksFetcher: makeBooks(0.58, 0.60),
+          devilReviewer: throwingDevil,
+        },
+      );
+      expect(nonExemptBlocked.entered).toBe(false);
+
+      // weather-metar is now Devil-exempt (0ms pure quant/hard-oracle hot-path)
+      const weatherOk = await attemptMakerOnlyDaemonEntry(
         store,
         {
           conditionId: '0xrea-weather',
@@ -227,7 +253,7 @@ describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe
         },
         { now, batchBooksFetcher: makeBooks(0.58, 0.60), devilReviewer: throwingDevil },
       );
-      expect(weatherBlocked.entered).toBe(false);
+      expect(weatherOk.entered).toBe(true);
 
       // (c) crypto-candle-favorite-maker uses $1 uncapped shadow sizing
       const shadowDollar = await attemptMakerOnlyDaemonEntry(
@@ -253,6 +279,28 @@ describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe
         expect(shadowDollar.mode).toBe('shadow');
         expect(shadowDollar.sizeUsd).toBe(1);
       }
+      // (d) weather-metar (Devil-exempt, not favorite-only) can enter below 0.50 with valid oracle edge,
+      // while sports-flb-passive-maker (favorite-only) is blocked below 0.50
+      const sportsSub50 = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xrea-sports-sub50',
+          question: 'Will Arsenal win Premier League match on Sunday?',
+          description: 'Resolves YES if official Premier League full-time result is an Arsenal victory.',
+          endDateIso: '2026-12-18T00:00:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.42,
+          confidence: 0.85,
+          strategyArm: 'sports-flb-passive-maker',
+          thesis: 'Sports favorite-longshot bias model evaluates match line',
+          triggerSource: 'qwen-news',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: makeBooks(0.24, 0.26), devilReviewer: throwingDevil },
+      );
+      expect(sportsSub50.entered).toBe(false);
+      if (!sportsSub50.entered) expect(sportsSub50.reason).toContain('favorite-only floor');
     } finally {
       store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
