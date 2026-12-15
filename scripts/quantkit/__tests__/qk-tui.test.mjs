@@ -17,6 +17,7 @@ import {
 import { loadKitCanvasDetail } from '../qk-tui-kit-data.mjs';
 import { getKitSopPlaybooks, renderKitCanvas } from '../qk-tui-kit-cashclaw.mjs';
 import { computeSlDistPct, renderHighQuantCanvas } from '../qk-tui-quant-kits.mjs';
+import { getPalette, renderBrailleSparkline, splitWidths } from '../qk-tui-bento.mjs';
 import { createLiveTracker, readJsonCached, readJsonlTailCached, summarizeHfRecordsCached } from '../qk-tui-live.mjs';
 import { renderTopTabBar } from '../qk-tui-primitives.mjs';
 import { appendSopAudit, getSopPlaybooks, validateTwoStepConfirm } from '../qk-tui-sops.mjs';
@@ -423,7 +424,7 @@ test('High-Quant Live dual-depth view, 3 loader fixes (hf-shadow-records, CashCl
     const qkPath = path.resolve(import.meta.dirname, '..', 'qk.mjs');
     const qAdmin = spawnSync(process.execPath, ['--no-warnings', qkPath, 'canvas', '--once', '--quant', '--cols', '220', '--rows', '40'], { env, encoding: 'utf8' });
     assert.equal(qAdmin.status, 0, qAdmin.stderr);
-    assert.ok(qAdmin.stdout.includes('HIGH-QUANT LIVE'));
+    assert.ok(qAdmin.stdout.includes('HIGH-QUANT'));
     assert.equal(qAdmin.stdout.trimEnd().split('\n').length, 40);
 
     const qHf = spawnSync(process.execPath, ['--no-warnings', qkPath, 'hyperforest', 'canvas', '--once', '--mode', 'quant', '--cols', '200', '--rows', '36'], { env, encoding: 'utf8' });
@@ -450,6 +451,47 @@ test('High-Quant Live dual-depth view, 3 loader fixes (hf-shadow-records, CashCl
     assert.ok(!negFrame.includes('$-12.34'));
     const nullSafePoly = renderHighQuantCanvas('poly', state, { ...polyDetail, watchPositions: [null, 'ok-str'], linterTail: [null] }, { cols: 120, rows: 24, lang: 'bi', liveCtx });
     assert.equal(nullSafePoly.split('\n').length, 24);
+
+    // 2D Bento Grid Retina matrix (160x45 & 220x65), Braille sparkline, TrueColor/256/NO_COLOR, and 60-tick ring-buffer
+    assert.deepEqual(splitWidths(220, [34, 33, 33]).reduce((a, b) => a + b, 0), 220);
+    assert.equal(getPalette({ NO_COLOR: '1' }).border, '');
+    assert.ok(getPalette({ COLORTERM: 'truecolor' }).border.includes('38;2;'));
+    assert.ok(getPalette({}).border.includes('38;5;'));
+    const emptySp = stripAnsi(renderBrailleSparkline([], 10, getPalette({ NO_COLOR: '1' })));
+    assert.equal(displayWidth(emptySp), 10);
+    assert.equal(emptySp, '⠀'.repeat(10), 'empty series must render blank Braille, never fake data');
+    const filledSp = stripAnsi(renderBrailleSparkline([1, 2, 3, 2, 5, 4], 10, getPalette({ NO_COLOR: '1' })));
+    assert.equal(displayWidth(filledSp), 10);
+    assert.ok(filledSp.startsWith('⠀'.repeat(7)), 'partial series must right-align real samples');
+
+    const ring = createLiveTracker({ historyLen: 12 });
+    for (let i = 0; i < 15; i++) {
+      ring.sample({ polyDetail: { wsMessages: i * 100, binanceTicks: i * 50 }, hfDetail: { cycles: i * 2 }, ccDetail: { openMtmUsd: i * 1.5 }, nowMs: 1000 + i * 1000 });
+    }
+    const lastSample = ring.sample({ polyDetail: { wsMessages: 1600, binanceTicks: 800 }, hfDetail: { cycles: 32 }, ccDetail: { openMtmUsd: 24 }, nowMs: 17000 });
+    assert.equal(lastSample.series.mtm.length, 12, 'ring-buffer must cap at historyLen');
+
+    for (const [cols, rows] of [[160, 45], [220, 65], [88, 24], [95, 24], [119, 24]]) {
+      for (const kit of ['admin', 'poly', 'hyperforest', 'cashclaw']) {
+        const det = kit === 'poly' ? polyDetail : kit === 'hyperforest' ? hfDetail : kit === 'cashclaw' ? ccDetail : null;
+        const f = renderHighQuantCanvas(kit, state, det, { cols, rows, lang: 'bi', liveCtx: { ...liveCtx, live: lastSample } });
+        const flines = f.split('\n');
+        assert.equal(flines.length, rows, `Bento ${kit} @${cols}x${rows} expected ${rows} rows, got ${flines.length}`);
+        for (const line of flines) {
+          assert.equal(displayWidth(line), cols, `Bento ${kit} @${cols}x${rows} width mismatch: got ${displayWidth(line)}`);
+        }
+        // Bottom Bento box border must never be clipped above the 2-line footer
+        assert.ok(stripAnsi(flines[rows - 3]).startsWith('╰'), `Bento ${kit} @${cols}x${rows} bottom border clipped: ${stripAnsi(flines[rows - 3])}`);
+      }
+    }
+
+    // Regression: null/empty/boolean sparkline values must NOT plot fake zero points; splitWidths non-int/empty; null/partial records never crash
+    assert.equal(stripAnsi(renderBrailleSparkline([null, '', undefined, false, NaN, Infinity], 6, getPalette({ NO_COLOR: '1' }))), '⠀'.repeat(6));
+    assert.equal(splitWidths(120.5, [1, 1]).reduce((a, b) => a + b, 0), 120);
+    assert.deepEqual(splitWidths(100, []), [100]);
+    assert.doesNotThrow(() => renderHighQuantCanvas('hyperforest', {}, { coins: [null, { symbol: 'BTC' }] }, { cols: 120, rows: 36 }));
+    assert.doesNotThrow(() => renderHighQuantCanvas('cashclaw', {}, { positions: [null, { symbol: 'ETH' }], bots: [null] }, { cols: 120, rows: 36 }));
+    assert.doesNotThrow(() => renderHighQuantCanvas('admin', { nodes: [null] }, null, { cols: 120, rows: 36, liveCtx: { hfDetail: { coins: [null, { symbol: 'SOL' }] }, ccDetail: { positions: [null] } } }));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

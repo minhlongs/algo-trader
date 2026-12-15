@@ -90,7 +90,7 @@ export async function runQuantKitCanvas({
       frame = renderSopDrawer(state, { sopId: initialSop, kit: startKit, cols: getCols(), lang: activeLang });
     } else if (activeViewMode === 'quant') {
       const detail = startKit === 'poly' ? liveCtx.polyDetail : startKit === 'hyperforest' ? liveCtx.hfDetail : startKit === 'cashclaw' ? liveCtx.ccDetail : null;
-      frame = renderHighQuantCanvas(startKit, state, detail, { cols: getCols(), rows: getRows(), compact, lang: activeLang, liveCtx });
+      frame = renderHighQuantCanvas(startKit, state, detail, { cols: getCols(), rows: getRows(), compact, lang: activeLang, liveCtx, env });
     } else if (startKit !== 'admin') {
       const detail = startKit === 'poly' ? liveCtx.polyDetail : startKit === 'hyperforest' ? liveCtx.hfDetail : liveCtx.ccDetail;
       frame = renderKitCanvas(startKit, state, detail, { cols: getCols(), rows: getRows(), compact, lang: activeLang, liveCtx });
@@ -143,6 +143,7 @@ export async function runQuantKitCanvas({
         lang: activeLang,
         busyText,
         liveCtx,
+        env,
       });
     } else if (activeKit !== 'admin') {
       const detail = activeKit === 'poly' ? liveCtx.polyDetail : activeKit === 'hyperforest' ? liveCtx.hfDetail : liveCtx.ccDetail;
@@ -169,7 +170,8 @@ export async function runQuantKitCanvas({
       .split('\n')
       .map((l) => `${l}\x1b[K`)
       .join('\n');
-    process.stdout.write(`\x1b[H${cleared}\x1b[J`);
+    // DEC 2026 Synchronized Output eliminates macOS terminal tearing/flicker at 1Hz
+    process.stdout.write(`\x1b[?2026h\x1b[H${cleared}\x1b[J\x1b[?2026l`);
   };
 
   const runSingleStep = async (sopId, step) => {
@@ -235,7 +237,7 @@ export async function runQuantKitCanvas({
       process.off('SIGTERM', onSig);
       try { process.stdin.setRawMode(false); } catch { /* ignore */ }
       process.stdin.pause();
-      process.stdout.write('\x1b[?25h\x1b[?1049l');
+      process.stdout.write('\x1b[?2026l\x1b[?25h\x1b[?1049l');
       resolve(code);
     };
     const onSig = () => cleanup(0);

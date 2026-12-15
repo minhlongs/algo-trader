@@ -170,12 +170,20 @@ export function summarizeHfRecordsCached(filePath, tailLimit = 8) {
   }
 }
 
-export function createLiveTracker({ holdMs = 15_000, staleMs = 30_000 } = {}) {
+export function createLiveTracker({ holdMs = 15_000, staleMs = 30_000, historyLen = 60 } = {}) {
   const counters = new Map();
   let lastMtm = null;
   let lastMtmDelta = 0;
   let lastMtmChangedAt = 0;
   let tickSeq = 0;
+  const maxHist = Math.max(10, Number(historyLen) || 60);
+  const series = { mtm: [], wsRate: [], bnRate: [], hfRate: [] };
+  const pushSample = (arr, val) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return;
+    if (arr.length >= maxHist) arr.shift();
+    arr.push(n);
+  };
 
   function updateCounter(key, value, nowMs) {
     const v = Number(value) || 0;
@@ -216,6 +224,10 @@ export function createLiveTracker({ holdMs = 15_000, staleMs = 30_000 } = {}) {
       }
       lastMtm = curMtm;
       const mtmDeltaActive = nowMs - lastMtmChangedAt <= staleMs ? lastMtmDelta : 0;
+      pushSample(series.mtm, curMtm);
+      pushSample(series.wsRate, ws.ratePerSec);
+      pushSample(series.bnRate, bn.ratePerSec);
+      pushSample(series.hfRate, hfCyc.ratePerSec);
 
       return {
         tickSeq,
@@ -225,6 +237,12 @@ export function createLiveTracker({ holdMs = 15_000, staleMs = 30_000 } = {}) {
         qwen,
         hfCyc,
         mtmDelta: mtmDeltaActive,
+        series: {
+          mtm: series.mtm.slice(),
+          wsRate: series.wsRate.slice(),
+          bnRate: series.bnRate.slice(),
+          hfRate: series.hfRate.slice(),
+        },
       };
     },
   };
@@ -263,7 +281,7 @@ export function renderLiveTickerTape(state, { polyDetail, hfDetail, ccDetail, li
   const mtm = Number(ccDetail?.openMtmUsd ?? 0);
   const mtmColor = mtm >= 0 ? C.green : C.red;
   const mtmDelta = formatMoneyDelta(live?.mtmDelta);
-  const ccSeg = `CC ${mtmColor}${mtm >= 0 ? '+' : ''}$${mtm.toFixed(2)}${C.reset}${mtmDelta ? ` ${mtmDelta}` : ''}`;
+  const ccSeg = `CC ${mtmColor}${mtm >= 0 ? '+' : '-'}$${Math.abs(mtm).toFixed(2)}${C.reset}${mtmDelta ? ` ${mtmDelta}` : ''}`;
   const online = (state.nodes || []).filter((n) => n.ageLevel !== 'CRITICAL').length;
   const total = Math.max(1, (state.nodes || []).length);
   const parts = [hfSeg, polySeg, ccSeg, `M1 ${online}/${total}`];
