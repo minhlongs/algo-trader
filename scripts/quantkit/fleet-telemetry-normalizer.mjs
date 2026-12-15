@@ -125,6 +125,7 @@ function normalizePolyKit(nodeDir, meta, events) {
   const isP0LintCode = (code, sev) => {
     const c = String(code || '').trim().toUpperCase();
     const s = String(sev || '').trim().toUpperCase();
+    if (s === 'ADVISORY' || s === 'INFO' || s === 'WARN' || s === 'WARNING') return false;
     return /^L[12](?:_|$)/.test(c) || s === 'ERROR' || s === 'CRITICAL';
   };
   for (const row of readJsonlSafe(path.join(nodeDir, 'poly-quant-linter.jsonl'), 200)) {
