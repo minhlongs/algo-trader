@@ -174,11 +174,38 @@ export function loadCanvasState({
   const sopAuditPath = defaultSopAuditPath(env);
   const recentSopAudits = readRecentSopAudits(sopAuditPath, 10);
 
+  const triageRaw = readJsonCached(path.join(qkStateDir, 'triage-dispatch-state.json')) || {};
+  const dayMs = 24 * 3600 * 1000;
+  const issueTs = Array.isArray(triageRaw.issueTimestampsMs)
+    ? triageRaw.issueTimestampsMs.filter((t) => Number.isFinite(Number(t)) && nowMs - Number(t) < dayMs)
+    : [];
+  const triage = {
+    activeDispatches: triageRaw.dispatchedKeys && typeof triageRaw.dispatchedKeys === 'object'
+      ? Object.keys(triageRaw.dispatchedKeys).filter((k) => nowMs - Number(triageRaw.dispatchedKeys[k] || 0) < 6 * 3600 * 1000)
+      : [],
+    issues24h: issueTs.length,
+    staleStreaks: triageRaw.staleStreaks && typeof triageRaw.staleStreaks === 'object' ? triageRaw.staleStreaks : {},
+  };
+
+  const kitsDir = env.QUANTKIT_KITS_DIR || (repoRoot ? path.join(repoRoot, 'scripts', 'quantkit', 'kits') : null);
+  const kitManifests = [];
+  if (kitsDir && fs.existsSync(kitsDir)) {
+    try {
+      for (const f of fs.readdirSync(kitsDir).filter((n) => n.endsWith('.kit.json')).sort()) {
+        const m = readJsonCached(path.join(kitsDir, f));
+        if (m && typeof m === 'object' && m.id) kitManifests.push(m);
+      }
+      kitManifests.sort((a, b) => String(a.localPlane?.priorityLane || 'z').localeCompare(String(b.localPlane?.priorityLane || 'z')) || String(a.id).localeCompare(String(b.id)));
+    } catch { /* ignore */ }
+  }
+
   return {
     nowMs,
     repoRoot,
     isLive,
     entitledKits,
+    kitManifests,
+    triage,
     killAllActive,
     killReason: killPayload?.reason || null,
     dossier,

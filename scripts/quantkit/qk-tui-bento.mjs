@@ -174,7 +174,7 @@ export function fmtSignedUsd(n, digits = 2) {
   return `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(digits)}`;
 }
 
-export function buildBentoHeader(activeTab, tagText, timeStr, pulse, busyText, width, pal, norm, entitledKits) {
+export function buildBentoHeader(activeTab, tagText, timeStr, pulse, busyText, width, pal, norm, entitledKits, viewTag = '[v: HIGH-QUANT]') {
   const allowed = new Set(Array.isArray(entitledKits) && entitledKits.length > 0 ? entitledKits : ['poly', 'hyperforest', 'cashclaw']);
   const allTabs = [
     ...(allowed.size > 1 || activeTab === 'admin' ? [['admin', '[0] ADMIN']] : []),
@@ -183,7 +183,7 @@ export function buildBentoHeader(activeTab, tagText, timeStr, pulse, busyText, w
     ...(allowed.has('cashclaw') ? [['cashclaw', '[c] CASHCLAW']] : []),
   ];
   const tabs = allTabs.map(([id, lbl]) => (id === activeTab ? `${pal.accent}${pal.bold}* ${lbl} *${pal.reset}` : `${pal.muted}${lbl}${pal.reset}`)).join(` ${pal.border}│${pal.reset} `);
-  const right = `${tagText} ${pal.amber}${pal.bold}[v: HIGH-QUANT]${pal.reset} ${pulse} ${pal.muted}(${timeStr} · ${norm.toUpperCase()})${pal.reset}${busyText ? ` ${pal.amber}${busyText}${pal.reset}` : ''}`;
+  const right = `${tagText}${viewTag ? ` ${pal.amber}${pal.bold}${viewTag}${pal.reset}` : ''} ${pulse} ${pal.muted}(${timeStr} · ${norm.toUpperCase()})${pal.reset}${busyText ? ` ${pal.amber}${busyText}${pal.reset}` : ''}`;
   return renderBox('QUANTKIT SOLO TERMINAL', [`${tabs}   ${right}`], width, 3, pal);
 }
 

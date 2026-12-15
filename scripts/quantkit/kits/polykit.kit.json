@@ -15,5 +15,11 @@
     "cli": "scripts/polykit-metal/polykit-metal.mjs",
     "daemon": "scripts/polykit-metal/poly-quant-daemon.mjs",
     "hud": "scripts/polykit-metal/hud/poly-top-hud.mjs"
+  },
+  "doctrine": {
+    "role": "CHINH",
+    "unitLabel": "PolyKit",
+    "theater": "Polymarket CLOB",
+    "tabKey": "p"
   }
 }
