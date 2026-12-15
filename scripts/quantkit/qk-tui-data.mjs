@@ -125,6 +125,9 @@ export function loadCanvasState({
   const nodeSummaries = Array.isArray(dossier?.nodeSummaries) ? dossier.nodeSummaries : [];
   const p0Bugs = Array.isArray(dossier?.fastTrackBugsP0) ? dossier.fastTrackBugsP0 : [];
 
+  const remoteCache = readJsonCached(path.join(lakeDir, 'remote-nodes-cache.json'));
+  const remoteNodesRaw = Array.isArray(remoteCache?.nodes) ? remoteCache.nodes : [];
+
   const nodes = nodeSummaries.map((n) => {
     const age = formatSyncAge(n.exportedAtMs, nowMs, lang);
     const nodeBugs = p0Bugs.filter((b) => b.nodeId === n.nodeId).length;
@@ -156,6 +159,31 @@ export function loadCanvasState({
       ccDdPct: Number(ccTel?.mtmDdPct ?? 0),
     };
   });
+
+  // Merge cloud-reported nodes from remote-nodes-cache.json (zero network calls in 1Hz loop)
+  const knownIds = new Set(nodes.map((n) => n.nodeId));
+  for (const rn of remoteNodesRaw) {
+    if (!rn || typeof rn !== 'object' || !NODE_ID_RE.test(String(rn.nodeId || ''))) continue;
+    if (knownIds.has(rn.nodeId)) continue;
+    knownIds.add(rn.nodeId);
+    const age = formatSyncAge(rn.reportedAtMs ?? rn.daemonUpdatedAtMs ?? null, nowMs, lang);
+    nodes.push({
+      nodeId: rn.nodeId,
+      role: 'Cloud',
+      gitHeadSha: String(rn.version || 'unknown').replace(/[^\x20-\x7e]/g, '').slice(0, 32) || 'unknown',
+      exportedAtMs: rn.reportedAtMs ?? rn.daemonUpdatedAtMs ?? null,
+      ageText: age.text,
+      ageLevel: age.level,
+      poly: { resolvedN: Number(rn.resolvedN ?? 0), wins: 0, realizedPnlUsd: Number(rn.realizedPnlUsd ?? 0), brier: rn.brier ?? null, avgClvBps: rn.avgClvBps ?? null },
+      p0Count: Number(rn.p0Count ?? 0),
+      hfCycles: 0,
+      hfRoundTrips: 0,
+      hfUnwindCount: 0,
+      hfRecordCount: 0,
+      hfOpenPairs: 0,
+      ccDdPct: 0,
+    });
+  }
 
   const totalPolyResolvedN = nodes.reduce((acc, n) => acc + (Number(n.poly?.resolvedN) || 0), 0);
   const totalPolyPnlUsd = Number(nodes.reduce((acc, n) => acc + (Number(n.poly?.realizedPnlUsd) || 0), 0).toFixed(2));

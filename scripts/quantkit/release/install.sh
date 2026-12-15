@@ -100,6 +100,12 @@ case ":${PATH:-}:" in
     ;;
 esac
 
+for SHADOW_QK in /opt/homebrew/bin/qk /usr/local/bin/qk; do
+  if [ -e "$SHADOW_QK" ] && [ "$SHADOW_QK" != "${QUANTKIT_BIN_DIR}/qk" ]; then
+    printf '[quantkit-install] WARNING: %s may shadow %s in PATH. Run `brew uninstall qk` or prepend %s to PATH.\n' "$SHADOW_QK" "${QUANTKIT_BIN_DIR}/qk" "$QUANTKIT_BIN_DIR" >&2
+  fi
+done
+
 if [ -z "${CI:-}" ] && [ -z "${QUANTKIT_NO_LAUNCH:-}" ] && [ -z "${QUANTKIT_LOCAL_TARBALL:-}" ] && (true </dev/tty >/dev/tty) 2>/dev/null; then
   printf '[quantkit-install] Launching QuantKit Smart Setup & War Room...\n'
   cleanup

@@ -152,7 +152,10 @@ export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, com
   const linter = (Array.isArray(d.linterTail) ? d.linterTail : []).filter((e) => e && typeof e === 'object');
   const mCols = isMed ? splitWidths(width, [50, 50]) : [width];
   const spW = Math.max(8, mCols[0] - 24);
-  const hudStr = d.hudEquityUsd !== null && d.hudEquityUsd !== undefined ? `$${fmtN(d.hudEquityUsd)} ${pal[trust.hud.colorKey]}[${trust.hud.label} ${trust.hud.age}]${pal.reset}` : 'n/a';
+  const eqVal = d.equityUsd ?? d.hudEquityUsd;
+  const eqTrust = d.equitySource === 'daemon' ? trust.poly : trust.hud;
+  const eqStr = eqVal !== null && eqVal !== undefined ? `$${fmtN(eqVal)} ${pal[eqTrust.colorKey]}[${eqTrust.label} ${eqTrust.age}]${pal.reset}` : `${pal.muted}awaiting daemon${pal.reset}`;
+  const engineStr = d.sessionSeq !== null && d.sessionSeq !== undefined ? `#${d.sessionSeq} ${d.lastMode || 'idle'}→${d.recommendedNextMode || 'hold'} │ zero=${d.consecutiveZeroTradeTurns ?? 0}` : `${d.mode || 'maker-only'} │ ${d.daemonVersion ? `v${d.daemonVersion}` : (d.epochLabel || 'default')} │ MTM ${fmtSignedUsd(d.blotter?.openTotalMtmUsd ?? d.openMtmUsd ?? 0, 2)}`;
   const leftBody = [
     `${pal.muted}PID/EPOCH${pal.reset} ${pal.text}${d.pid ?? 'off'} │ ${d.epochLabel || 'default'} │ ${pal[trust.poly.colorKey]}[${trust.poly.label} ${trust.poly.age}]${pal.reset}`,
     `${pal.muted}WS STREAM${pal.reset} ${pal.text}${fmtK(d.wsMessages).padStart(7)}${pal.reset} ${renderBrailleSparkline(series.wsRate, spW, pal, 'accent')}`,
@@ -164,8 +167,8 @@ export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, com
     `${pal.muted}REALIZED ${pal.reset} ${pal.text}${pal.bold}$${fmtN(poly.realizedPnlUsd ?? 0)}${pal.reset} ${pal.muted}(N=${poly.resolvedN ?? 0}/30 · P0=${poly.p0Count ?? 0})${pal.reset}`,
     `${pal.muted}BRIER/CLV${pal.reset} ${pal.text}${poly.brier !== null && poly.brier !== undefined ? fmtN(poly.brier, 4) : 'n/a'}${pal.reset} ${pal.muted}(<0.20) │ CLV ${poly.avgClvBps !== null && poly.avgClvBps !== undefined ? `${fmtN(poly.avgClvBps, 1)}bp` : 'n/a'}${pal.reset}`,
     `${pal.muted}LIVE GATE${pal.reset} ${renderBar(poly.resolvedN ?? 0, 30, Math.max(8, (mCols[1] || width) - 26), pal)} ${poly.resolvedN ?? 0}/30`,
-    `${pal.muted}HANDOFF  ${pal.reset} ${pal.text}#${d.sessionSeq ?? 'n/a'} ${d.lastMode || 'idle'}→${d.recommendedNextMode || 'hold'} │ zeroStreak=${d.consecutiveZeroTradeTurns ?? 0}${pal.reset}`,
-    `${pal.muted}HUD EQ   ${pal.reset} ${pal.text}${hudStr}${pal.reset}`,
+    `${pal.muted}ENGINE   ${pal.reset} ${pal.text}${engineStr}${pal.reset}`,
+    `${pal.muted}EQUITY   ${pal.reset} ${pal.text}${eqStr}${pal.reset}`,
   ];
   if (isMed) lines.push(...joinHorizontal([renderBox('1. POLY DAEMON & STREAM (60s BRAILLE)', leftBody, mCols[0], topH, pal), renderBox('2. CALIBRATION & LIVE GATE', rightBody, mCols[1], topH, pal)]));
   else lines.push(...renderBox('1. POLYKIT HIGH-QUANT', [...leftBody.slice(0, 3), ...rightBody.slice(0, 2)], width, topH, pal));
@@ -188,11 +191,8 @@ export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, com
   const leftBotBox = hasBlotter
     ? renderBox(`3. ORDER BLOTTER [o:${orderFilter.toUpperCase()} · ${blotter.openTotal} OPEN · ${blotter.closedTotal} CLOSED]`, renderTable(oCols, blotter.rows, bCols[0] - 4, botH - 2, pal), bCols[0], botH, pal)
     : renderBox(`3. WATCH POSITIONS (${watch.length} · ${d.openTrades ?? 0} open awaiting poly-blotter.json)`, renderTable(wCols, wRows, bCols[0] - 4, botH - 2, pal), bCols[0], botH, pal);
-  if (isMed) {
-    lines.push(...joinHorizontal([leftBotBox, renderBox(`4. QUANT-LINTER TAIL (${linter.length})`, renderTable(lCols, lRows, bCols[1] - 4, botH - 2, pal), bCols[1], botH, pal)]));
-  } else {
-    lines.push(...leftBotBox);
-  }
+  if (isMed) lines.push(...joinHorizontal([leftBotBox, renderBox(`4. QUANT-LINTER TAIL (${linter.length})`, renderTable(lCols, lRows, bCols[1] - 4, botH - 2, pal), bCols[1], botH, pal)]));
+  else lines.push(...leftBotBox);
   lines.push(fitLine(` ${pal.text}${pal.bold}POLY SOPs: [1] Health  [2] Stop/Kill (2-step)  [3] Live Gate  [4] R&D Dossier  [5] Backup DB${pal.reset}`, width));
   lines.push(fitLine(` ${pal.muted}${t(norm, 'ctrlBar')}${pal.reset}`, width));
   return finalizeBentoRows(lines, width, rows);

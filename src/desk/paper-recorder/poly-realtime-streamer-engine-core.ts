@@ -114,6 +114,32 @@ export class StreamerCore {
   protected timers: ReturnType<typeof setInterval>[] = [];
   protected reconnectPolyTimer: ReturnType<typeof setTimeout> | null = null;
   protected reconnectBinanceTimer: ReturnType<typeof setTimeout> | null = null;
+  private cachedStoreStats: { totalPnl: number; resolvedCount: number; fetchedAtMs: number } = {
+    totalPnl: 0,
+    resolvedCount: 0,
+    fetchedAtMs: 0,
+  };
+  private readonly runtimeVersion: string = this.resolveRuntimeVersion();
+
+  private resolveRuntimeVersion(): string {
+    const envVer = process.env.QUANTKIT_VERSION?.trim();
+    if (envVer) return envVer;
+    try {
+      const verPath = path.resolve(process.cwd(), 'VERSION');
+      if (fs.existsSync(verPath)) {
+        const v = fs.readFileSync(verPath, 'utf8').trim();
+        if (v) return v;
+      }
+      const pkgPath = path.resolve(process.cwd(), 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+        if (typeof parsed.version === 'string' && parsed.version.trim()) return parsed.version.trim();
+      }
+    } catch {
+      // Non-fatal version lookup
+    }
+    return 'dev';
+  }
 
   constructor(store: SqlitePaperStore, opts: PolyStreamerOptions = {}) {
     this.store = store;
@@ -216,27 +242,22 @@ export class StreamerCore {
     try {
       const dir = path.dirname(this.heartbeatFile);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const payload = {
-        pid: process.pid,
-        updatedAt: new Date(now).toISOString(),
-        updatedAtMs: now,
-        mode: this.makerOnly ? 'maker-only-daemon' : 'streamer',
-        paused: this.isPaused(),
-        disableMtmStopLoss: this.disableMtmStopLoss,
-        llmUrl: this.llmUrl,
-        llmModel: this.llmModel,
-        trackedMarkets: this.marketsByCondition.size,
-        openTrades: this.openTrades.size,
-        wsMessages: this.wsMessagesCount,
-        binanceTicks: this.binanceTicksCount,
-        qwenCalibrations: this.qwenCalibrationsCount,
-        sniperEntries: this.sniperEntriesCount,
-      };
-      const tmp = `${this.heartbeatFile}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-      fs.renameSync(tmp, this.heartbeatFile);
 
-      // Atomic zero-lock order blotter snapshot for 1Hz QuantKit TUI (top 50 open + 20 recent closed)
+      // Refresh cached SQLite summary at most every 10s so 1Hz heartbeat stays near-zero overhead
+      if (now - this.cachedStoreStats.fetchedAtMs >= 10_000) {
+        try {
+          const st = this.store.stats();
+          this.cachedStoreStats = {
+            totalPnl: Number.isFinite(st.totalPnl) ? st.totalPnl : 0,
+            resolvedCount: Number.isFinite(st.closed) ? st.closed : 0,
+            fetchedAtMs: now,
+          };
+        } catch {
+          // Keep last-good cached stats on transient read error
+        }
+      }
+
+      // Compute open MTM and top-50 blotter snapshot once for both heartbeat & blotter JSON
       let openTotalMtmUsd = 0;
       const openList = Array.from(this.openTrades.values()).map((tr) => {
         const mtm = tr.mtm_pnl !== null && tr.mtm_pnl !== undefined && Number.isFinite(Number(tr.mtm_pnl)) ? Number(tr.mtm_pnl) : 0;
@@ -255,6 +276,38 @@ export class StreamerCore {
         };
       });
       openList.sort((a, b) => Math.abs(b.mtmUsd) - Math.abs(a.mtmUsd) || b.createdAtMs - a.createdAtMs);
+
+      const bankrollUsd = Number(this.bankrollUsd.toFixed(2));
+      const realizedPnlUsd = Number(this.cachedStoreStats.totalPnl.toFixed(2));
+      const openMtmUsd = Number(openTotalMtmUsd.toFixed(2));
+      const equityUsd = Number((bankrollUsd + realizedPnlUsd + openMtmUsd).toFixed(2));
+
+      const payload = {
+        pid: process.pid,
+        updatedAt: new Date(now).toISOString(),
+        updatedAtMs: now,
+        runtimeVersion: this.runtimeVersion,
+        mode: this.makerOnly ? 'maker-only-daemon' : 'streamer',
+        paused: this.isPaused(),
+        disableMtmStopLoss: this.disableMtmStopLoss,
+        llmUrl: this.llmUrl,
+        llmModel: this.llmModel,
+        trackedMarkets: this.marketsByCondition.size,
+        openTrades: this.openTrades.size,
+        bankrollUsd,
+        realizedPnlUsd,
+        openMtmUsd,
+        equityUsd,
+        resolvedN: this.cachedStoreStats.resolvedCount,
+        wsMessages: this.wsMessagesCount,
+        binanceTicks: this.binanceTicksCount,
+        qwenCalibrations: this.qwenCalibrationsCount,
+        sniperEntries: this.sniperEntriesCount,
+      };
+      const tmp = `${this.heartbeatFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+      fs.renameSync(tmp, this.heartbeatFile);
+
       const blotterFile = path.join(dir, 'poly-blotter.json');
       const blotterTmp = `${blotterFile}.${process.pid}.tmp`;
       const blotterPayload = {

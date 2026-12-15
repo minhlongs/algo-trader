@@ -20,6 +20,10 @@ export interface _InternalEnv {
   /** Required to create a checkout invoice; absent means paid upgrade cannot proceed. */
   NOWPAYMENTS_API_KEY?: string;
   METRIC_PASSWORD?: string;
+  /** Shared bearer token for 100-node outbound HTTPS fleet heartbeat ingestion. */
+  FLEET_INGEST_TOKEN?: string;
+  /** Admin bearer token for reading /v1/fleet/nodes and updating /v1/fleet/manifest. */
+  FLEET_ADMIN_TOKEN?: string;
 }
 
 /**
