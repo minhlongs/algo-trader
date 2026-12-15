@@ -87,7 +87,32 @@ export function truncateAnsi(str, maxWidth) {
 }
 
 export function clampCols(cols) {
-  return Math.max(40, Math.min(160, Number(cols) || 120));
+  return Math.max(40, Math.min(400, Number(cols) || 120));
+}
+
+export function renderViewModeBadge(viewMode = 'non-quant') {
+  return viewMode === 'quant'
+    ? `${C.bold}${C.yellow}[VIEW [v]: HIGH-QUANT LIVE]${C.reset}`
+    : `${C.dim}[VIEW [v]: NON-QUANT]${C.reset}`;
+}
+
+export function fitFrameToRows(lines, width, rows) {
+  const targetRows = Math.floor(Number(rows));
+  if (!Number.isFinite(targetRows) || targetRows < 10) return lines;
+  if (lines.length === targetRows) return lines;
+  const footerKeep = Math.min(4, Math.floor(targetRows / 3));
+  const headerKeep = Math.min(4, targetRows - footerKeep);
+  if (lines.length > targetRows) {
+    const bodyBudget = Math.max(0, targetRows - headerKeep - footerKeep);
+    const head = lines.slice(0, headerKeep);
+    const body = lines.slice(headerKeep, headerKeep + bodyBudget);
+    const foot = lines.slice(lines.length - footerKeep);
+    return [...head, ...body, ...foot];
+  }
+  const padCount = targetRows - lines.length;
+  const insertAt = Math.max(headerKeep, lines.length - footerKeep);
+  const filler = Array.from({ length: padCount }, () => boxRow('', width));
+  return [...lines.slice(0, insertAt), ...filler, ...lines.slice(insertAt)];
 }
 
 export function fitLine(text, width) {

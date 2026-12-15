@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { loadCanvasState } from './qk-tui-data.mjs';
 import { loadCashClawDetail, loadHyperForestDetail, loadPolyKitDetail } from './qk-tui-kit-data.mjs';
 import { getKitSopPlaybooks, renderKitCanvas } from './qk-tui-kit-cashclaw.mjs';
+import { renderHighQuantCanvas } from './qk-tui-quant-kits.mjs';
 import { normalizeLang } from './qk-tui-glossary.mjs';
 import { createLiveTracker } from './qk-tui-live.mjs';
 import {
@@ -58,13 +59,17 @@ export async function runQuantKitCanvas({
   once = false,
   compact = false,
   lang = 'bi',
+  viewMode = 'non-quant',
   initialSop = null,
   initialKit = null,
   cols,
+  rows,
   env = process.env,
 } = {}) {
   let activeLang = normalizeLang(lang);
+  let activeViewMode = viewMode === 'quant' ? 'quant' : 'non-quant';
   const getCols = () => Number(cols) || process.stdout.columns || 120;
+  const getRows = () => (rows !== undefined && rows !== null && rows !== '' && Number.isFinite(Number(rows)) ? Math.floor(Number(rows)) : process.stdout.isTTY ? process.stdout.rows || 36 : undefined);
   const tracker = createLiveTracker();
 
   const buildLiveBundle = (curLang) => {
@@ -83,11 +88,14 @@ export async function runQuantKitCanvas({
     let frame = '';
     if (initialSop) {
       frame = renderSopDrawer(state, { sopId: initialSop, kit: startKit, cols: getCols(), lang: activeLang });
+    } else if (activeViewMode === 'quant') {
+      const detail = startKit === 'poly' ? liveCtx.polyDetail : startKit === 'hyperforest' ? liveCtx.hfDetail : startKit === 'cashclaw' ? liveCtx.ccDetail : null;
+      frame = renderHighQuantCanvas(startKit, state, detail, { cols: getCols(), rows: getRows(), compact, lang: activeLang, liveCtx });
     } else if (startKit !== 'admin') {
       const detail = startKit === 'poly' ? liveCtx.polyDetail : startKit === 'hyperforest' ? liveCtx.hfDetail : liveCtx.ccDetail;
-      frame = renderKitCanvas(startKit, state, detail, { cols: getCols(), compact, lang: activeLang, liveCtx });
+      frame = renderKitCanvas(startKit, state, detail, { cols: getCols(), rows: getRows(), compact, lang: activeLang, liveCtx });
     } else {
-      frame = renderMainCanvas(state, { cols: getCols(), compact, lang: activeLang, liveCtx });
+      frame = renderMainCanvas(state, { cols: getCols(), rows: getRows(), compact, lang: activeLang, liveCtx });
     }
     process.stdout.write(`${frame}\n`);
     return 0;
@@ -126,10 +134,21 @@ export async function runQuantKitCanvas({
         lang: activeLang,
         busyText,
       });
+    } else if (activeViewMode === 'quant') {
+      const detail = activeKit === 'poly' ? liveCtx.polyDetail : activeKit === 'hyperforest' ? liveCtx.hfDetail : activeKit === 'cashclaw' ? liveCtx.ccDetail : null;
+      frame = renderHighQuantCanvas(activeKit, state, detail, {
+        cols: getCols(),
+        rows: getRows(),
+        compact,
+        lang: activeLang,
+        busyText,
+        liveCtx,
+      });
     } else if (activeKit !== 'admin') {
       const detail = activeKit === 'poly' ? liveCtx.polyDetail : activeKit === 'hyperforest' ? liveCtx.hfDetail : liveCtx.ccDetail;
       frame = renderKitCanvas(activeKit, state, detail, {
         cols: getCols(),
+        rows: getRows(),
         compact,
         lang: activeLang,
         busyText,
@@ -138,6 +157,7 @@ export async function runQuantKitCanvas({
     } else {
       frame = renderMainCanvas(state, {
         cols: getCols(),
+        rows: getRows(),
         compact,
         lang: activeLang,
         selectedCard,
@@ -259,6 +279,12 @@ export async function runQuantKitCanvas({
       if (ch === 'q' || ch === 'Q') return cleanup(0);
       if (ch === 'l' || ch === 'L') {
         activeLang = LANG_CYCLE[(LANG_CYCLE.indexOf(activeLang) + 1) % LANG_CYCLE.length];
+        draw();
+        return;
+      }
+      if (ch === 'v' || ch === 'V') {
+        activeViewMode = activeViewMode === 'quant' ? 'non-quant' : 'quant';
+        if (view === 'detail') view = 'main';
         draw();
         return;
       }

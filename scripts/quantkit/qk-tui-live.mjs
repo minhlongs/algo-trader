@@ -8,6 +8,8 @@ import { boxRow, C } from './qk-tui-primitives.mjs';
 
 const jsonCache = new Map();
 const jsonlCountCache = new Map();
+const jsonlTailCache = new Map();
+const hfSummaryCache = new Map();
 
 export function readJsonCached(filePath) {
   if (!filePath) return null;
@@ -51,7 +53,7 @@ export function countJsonlClosedRoundTripsCached(filePath) {
     for (const line of lines) {
       try {
         const row = JSON.parse(line);
-        const ev = String(row.event || row.event_type || row.status || '').toUpperCase();
+        const ev = String(row.event || row.event_type || row.action || row.status || '').toUpperCase();
         const rawPnl = row.net_pnl_usd ?? row.pnl_usd;
         const hasFinitePnl =
           rawPnl !== null &&
@@ -59,7 +61,9 @@ export function countJsonlClosedRoundTripsCached(filePath) {
           rawPnl !== '' &&
           typeof rawPnl !== 'boolean' &&
           Number.isFinite(Number(rawPnl));
-        if (ev.includes('CLOSE') || ev.includes('EXIT') || hasFinitePnl) count += 1;
+        if (row.is_round_trip === true || ev.includes('CLOSE') || ev.includes('EXIT') || (ev !== 'OPEN' && hasFinitePnl)) {
+          count += 1;
+        }
       } catch {
         // skip malformed line
       }
@@ -68,6 +72,101 @@ export function countJsonlClosedRoundTripsCached(filePath) {
     return count;
   } catch {
     return prev ? prev.count : 0;
+  }
+}
+
+export function readJsonlTailCached(filePath, limit = 10) {
+  if (!filePath) return [];
+  const cap = Math.max(1, Number(limit) || 10);
+  const cacheKey = `${filePath}::${cap}`;
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    jsonlTailCache.delete(cacheKey);
+    return [];
+  }
+  const prev = jsonlTailCache.get(cacheKey);
+  if (prev && prev.mtimeMs === stat.mtimeMs && prev.size === stat.size) {
+    return prev.rows;
+  }
+  try {
+    const lines = fs.readFileSync(filePath, 'utf8').trim().split('\n').filter(Boolean);
+    const rows = [];
+    for (const line of lines.slice(-cap)) {
+      try {
+        const row = JSON.parse(line);
+        if (row && typeof row === 'object' && !Array.isArray(row)) rows.push(row);
+      } catch {
+        // skip partial line
+      }
+    }
+    jsonlTailCache.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, rows });
+    return rows;
+  } catch {
+    return prev ? prev.rows : [];
+  }
+}
+
+export function summarizeHfRecordsCached(filePath, tailLimit = 8) {
+  const empty = { totalRecords: 0, closedRoundTrips: 0, emergencyUnwinds: 0, deltaAlerts: 0, cumNetPnlUsd: 0, maxResidual: 0, tail: [] };
+  if (!filePath) return empty;
+  const cap = Math.max(1, Number(tailLimit) || 8);
+  const cacheKey = `${filePath}::${cap}`;
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    hfSummaryCache.delete(cacheKey);
+    return empty;
+  }
+  const prev = hfSummaryCache.get(cacheKey);
+  if (prev && prev.mtimeMs === stat.mtimeMs && prev.size === stat.size) {
+    return prev.summary;
+  }
+  try {
+    const lines = fs.readFileSync(filePath, 'utf8').trim().split('\n').filter(Boolean);
+    let totalRecords = 0;
+    let closedRoundTrips = 0;
+    let emergencyUnwinds = 0;
+    let deltaAlerts = 0;
+    let cumNetPnlUsd = 0;
+    let maxResidual = 0;
+    const tail = [];
+    for (const line of lines) {
+      try {
+        const row = JSON.parse(line);
+        if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+        totalRecords += 1;
+        const ev = String(row.action || row.event || row.event_type || row.status || '').toUpperCase();
+        if (row.is_round_trip === true || ev.includes('CLOSE') || ev.includes('EXIT')) closedRoundTrips += 1;
+        if (row.emergency_unwind === true) emergencyUnwinds += 1;
+        if (row.delta_alert === true) deltaAlerts += 1;
+        const rawPnl = row.net_pnl_usd ?? row.pnl_usd;
+        if (rawPnl !== null && rawPnl !== undefined && rawPnl !== '' && typeof rawPnl !== 'boolean' && Number.isFinite(Number(rawPnl))) {
+          cumNetPnlUsd += Number(rawPnl);
+        }
+        const resid = Math.abs(Number(row.double_entry_residual) || 0);
+        if (resid > maxResidual) maxResidual = resid;
+        if (tail.length >= cap) tail.shift();
+        tail.push(row);
+      } catch {
+        // skip partial line
+      }
+    }
+    const summary = {
+      totalRecords,
+      closedRoundTrips,
+      emergencyUnwinds,
+      deltaAlerts,
+      cumNetPnlUsd: Number(cumNetPnlUsd.toFixed(4)),
+      maxResidual,
+      tail,
+    };
+    hfSummaryCache.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, summary });
+    return summary;
+  } catch {
+    return prev ? prev.summary : empty;
   }
 }
 

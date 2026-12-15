@@ -213,10 +213,14 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     const compact = subArgs.includes('--compact');
     const langRaw = (getFlagValue(subArgs, '--lang') || 'bi').toLowerCase();
     const lang = langRaw === 'en' || langRaw === 'vi' || langRaw === 'bi' ? langRaw : 'bi';
+    const modeRaw = (getFlagValue(subArgs, '--mode') || '').toLowerCase();
+    const viewMode = subArgs.includes('--quant') || modeRaw === 'quant' || modeRaw === 'high-quant' ? 'quant' : 'non-quant';
     const sopRaw = getFlagValue(subArgs, '--sop');
     const initialSop = sopRaw && /^[1-5]$/.test(sopRaw) ? Number(sopRaw) : null;
     const colsRaw = getFlagValue(subArgs, '--cols');
     const cols = colsRaw && Number.isFinite(Number(colsRaw)) ? Number(colsRaw) : undefined;
+    const rowsRaw = getFlagValue(subArgs, '--rows');
+    const rows = rowsRaw && Number.isFinite(Number(rowsRaw)) ? Number(rowsRaw) : undefined;
     const kitFlag = getFlagValue(subArgs, '--kit');
     const initialKit = forcedKit || (kitFlag ? kitFlag.toLowerCase() : null);
     return await runQuantKitCanvas({
@@ -224,9 +228,11 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       once,
       compact,
       lang,
+      viewMode,
       initialSop,
       initialKit,
       cols,
+      rows,
       env,
     });
   };
@@ -693,8 +699,8 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
 
   outResult({ usage: 'qk <canvas|tui|auth|kit|poly|cashclaw|hyperforest|fleet|rd|kill-all|revive-all|alert|backup|secrets|doctor> [--json]' }, asJson, [
     'QuantKit CLI (qk) — Multi-Kit Solo High Quant Platform',
-    '  qk canvas | tui [--kit admin|poly|hyperforest|cashclaw] [--once] [--compact] [--lang bi|vi|en] [--sop 1-5] [--cols N]',
-    '  qk poly|hyperforest|cashclaw canvas [--once] [--compact] [--lang bi|vi|en] [--sop 1-5] [--cols N]',
+    '  qk canvas | tui [--kit admin|poly|hyperforest|cashclaw] [--mode non-quant|quant|--quant] [--once] [--compact] [--lang bi|vi|en] [--sop 1-5] [--cols N] [--rows N]',
+    '  qk poly|hyperforest|cashclaw canvas [--mode non-quant|quant|--quant] [--once] [--compact] [--lang bi|vi|en] [--sop 1-5] [--cols N] [--rows N]',
     '  qk auth activate <key-or-file> [--json]',
     '  qk auth status [--kit <id>] [--json]',
     '  qk auth machine-id [--json]',

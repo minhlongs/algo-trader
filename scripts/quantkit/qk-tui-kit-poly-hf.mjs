@@ -9,9 +9,11 @@ import {
   C,
   clampCols,
   colorLevel,
+  fitFrameToRows,
   midRule,
   renderSideBySide,
   renderTopTabBar,
+  renderViewModeBadge,
   splitRule,
   topRule,
 } from './qk-tui-primitives.mjs';
@@ -24,7 +26,7 @@ function fmtCount(n) {
   return String(num);
 }
 
-export function renderPolyCanvas(state, detail, { cols = 120, compact = false, lang = 'bi', busyText = '', liveCtx = {} } = {}) {
+export function renderPolyCanvas(state, detail, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {} } = {}) {
   const norm = normalizeLang(lang);
   const width = clampCols(cols);
   const useCompact = compact || width < 100;
@@ -34,7 +36,7 @@ export function renderPolyCanvas(state, detail, { cols = 120, compact = false, l
   const live = liveCtx.live || {};
   const pulse = live.pulse || `${C.green}● LIVE 1s${C.reset}`;
   const level = state.killAllActive ? 'CRITICAL' : poly.p0Count > 0 ? 'WARN' : 'SAFE';
-  const badge = `${state.isLive ? `${C.bgRed}${C.bold}${C.white}[LIVE]${C.reset}` : `${C.cyan}${C.bold}[${t(norm, 'modePaper')}]${C.reset}`} ${colorLevel(level, `[${t(norm, level === 'CRITICAL' ? 'statusCritical' : level === 'WARN' ? 'statusWarn' : 'statusSafe')}]`)} ${pulse}`;
+  const badge = `${state.isLive ? `${C.bgRed}${C.bold}${C.white}[LIVE]${C.reset}` : `${C.cyan}${C.bold}[${t(norm, 'modePaper')}]${C.reset}`} ${colorLevel(level, `[${t(norm, level === 'CRITICAL' ? 'statusCritical' : level === 'WARN' ? 'statusWarn' : 'statusSafe')}]`)} ${renderViewModeBadge('non-quant')} ${pulse}`;
   const timeStr = new Date(state.nowMs || Date.now()).toTimeString().slice(0, 8);
 
   const lines = [
@@ -98,10 +100,10 @@ export function renderPolyCanvas(state, detail, { cols = 120, compact = false, l
   lines.push(boxRow(`${C.bold}${isEn ? 'POLY SOPs: [1] Poly Health  [2] Stop/Kill (2-step)  [3] Live Gate  [4] R&D Dossier  [5] Backup DB' : 'SOP POLY: [1] Sức khỏe Poly  [2] Tạm dừng/Cắt cầu dao (2 bước)  [3] Cổng Live  [4] Báo cáo R&D  [5] Sao lưu'}${C.reset}`, width));
   lines.push(boxRow(`${C.dim}${t(norm, 'ctrlBar')}${C.reset}`, width));
   lines.push(botRule(width));
-  return lines.join('\n');
+  return fitFrameToRows(lines, width, rows).join('\n');
 }
 
-export function renderHyperForestCanvas(state, detail, { cols = 120, compact = false, lang = 'bi', busyText = '', liveCtx = {} } = {}) {
+export function renderHyperForestCanvas(state, detail, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {} } = {}) {
   const norm = normalizeLang(lang);
   const width = clampCols(cols);
   const useCompact = compact || width < 100;
@@ -114,7 +116,7 @@ export function renderHyperForestCanvas(state, detail, { cols = 120, compact = f
   const coins = Array.isArray(d.coins) ? d.coins : [];
   const allVenuesOk = coins.length > 0 && coins.every((c) => c.binance && c.bybit && c.hyperliquid);
   const level = state.killAllActive || d.killFlag || hf.p0Count > 0 ? 'CRITICAL' : !allVenuesOk && coins.length > 0 ? 'WARN' : 'SAFE';
-  const badge = `${C.cyan}${C.bold}[SHADOW $0]${C.reset} ${colorLevel(level, `[${t(norm, level === 'CRITICAL' ? 'statusCritical' : level === 'WARN' ? 'statusWarn' : 'statusSafe')}]`)} ${pulse}`;
+  const badge = `${C.cyan}${C.bold}[SHADOW $0]${C.reset} ${colorLevel(level, `[${t(norm, level === 'CRITICAL' ? 'statusCritical' : level === 'WARN' ? 'statusWarn' : 'statusSafe')}]`)} ${renderViewModeBadge('non-quant')} ${pulse}`;
   const timeStr = new Date(state.nowMs || Date.now()).toTimeString().slice(0, 8);
 
   const lines = [
@@ -185,5 +187,5 @@ export function renderHyperForestCanvas(state, detail, { cols = 120, compact = f
   lines.push(boxRow(`${C.bold}${isEn ? 'HF SOPs: [1] 3-Venue Status  [2] Kill HF (2-step)  [3] Promote Check  [4] Near-Miss R&D  [5] Backup WAL' : 'SOP HF: [1] Kiểm tra 3 sàn  [2] Cắt cầu dao HF (2 bước)  [3] Kiểm tra Promote  [4] Near-Miss R&D  [5] Sao lưu'}${C.reset}`, width));
   lines.push(boxRow(`${C.dim}${t(norm, 'ctrlBar')}${C.reset}`, width));
   lines.push(botRule(width));
-  return lines.join('\n');
+  return fitFrameToRows(lines, width, rows).join('\n');
 }
