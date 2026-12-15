@@ -11,6 +11,7 @@ import { fetchLiquidBinaryMarkets, type GammaBinaryMarket } from './qwen-batch-r
 import { inferMarketTheme } from './poly-desk-inspector';
 import {
   isCryptoCandleMarketQuestion,
+  isQwenGpuExcludedMarketQuestion,
   isSportsFlbMarketQuestion,
   resolveBinaryTokenIds,
 } from './poly-rea-fast-fail';
@@ -195,9 +196,10 @@ export class StreamerUniverse extends StreamerCore {
         ? gammaMarkets.filter((m) => matchesMarketShard(m.conditionId, this.shardIndex, this.shardTotal))
         : gammaMarkets;
     const ordered = [...sharded].sort((a, b) => compareUniverseStarvationPriority(a, b, now, starvation));
-    // Partition core markets first so high-volume sports moneylines never evict core Qwen/barrier slots.
+    // Partition core markets first so high-volume sports moneylines and O/U/Spread props
+    // never evict core Qwen/barrier slots or waste Qwen GPU cycles.
     const coreSelection = ordered
-      .filter((m) => !isSportsFlbMarketQuestion(m.question) && !isCryptoCandleMarketQuestion(m.question))
+      .filter((m) => !isQwenGpuExcludedMarketQuestion(m.question))
       .slice(0, this.maxMarkets);
     const selectedIds = new Set(coreSelection.map((m) => m.conditionId));
 
@@ -257,7 +259,7 @@ export class StreamerUniverse extends StreamerCore {
       const isCandle = isCryptoCandleMarketQuestion(tm.question);
       if (isSports) sportsFlbCount += 1;
       if (isCandle) cryptoCandleCount += 1;
-      if (tm.barrierSpec || isSports || isCandle || !this.passesCalibrationVolumeGate(tm, now, starvation)) continue;
+      if (tm.barrierSpec || isQwenGpuExcludedMarketQuestion(tm.question) || !this.passesCalibrationVolumeGate(tm, now, starvation)) continue;
       const fv = this.fairValues.get(tm.conditionId.trim().toLowerCase());
       if (!fv || fv.expires_at <= now + 3 * 60_000) {
         this.enqueueBrainTask({ conditionId: tm.conditionId, priority: 3, reason: 'initial-or-ttl-refresh', queuedAt: now });
@@ -267,6 +269,12 @@ export class StreamerUniverse extends StreamerCore {
     this.logInfo(
       `[UNIVERSE] Synced trackedMarkets=${this.marketsByCondition.size}, tokens=${this.tokenToMarket.size}, barrierBots=${Array.from(this.marketsByCondition.values()).filter((m) => m.barrierSpec !== null).length}, sportsFlb=${sportsFlbCount}, cryptoCandles=${cryptoCandleCount}, brainQueue=${this.brainQueue.length}${starvation ? ', starvationMode=deep' : ''}`,
     );
+    this.onUniverseSynced(now);
+  }
+
+  /** Overridden by StreamerTick to run an initial 0ms Bot 5 sweep on newly synced sports markets. */
+  protected onUniverseSynced(_now: number): void {
+    // no-op in base layer
   }
 
   /**

@@ -43,17 +43,29 @@ export const SPORTS_FLB_MIN_HOURS_PRE_MATCH = 0.5;
 
 const SPORTS_FLB_INCLUDE_RE =
   /(?:^|\s)vs\.?(?:\s|$)|\b(win on|premier league|serie a|la liga|ligue 1|nba|nfl|nhl|mlb|ufc|fc|champions league)\b/i;
-const SPORTS_FLB_EXCLUDE_PROP_RE = /\b(o\/u|over\/under|total goals|total points|handicap|spread)\b/i;
+const SPORTS_PROP_CORE_RE = /\b(o\/u|over\/under|total goals|total points|handicap)\b/i;
+const SPORTS_SPREAD_RE = /(?:^|\s)spread\s*:|\bspread\b\s*(?:\([+-]?\d+(?:\.\d+)?\)|[+-]\d+(?:\.\d+)?)/i;
 const CRYPTO_CANDLE_RE = /(bitcoin|btc|ethereum|eth|solana|sol|xrp|doge).*(up or down)/i;
+
+/** Classifier for sports O/U, spread, and handicap prop markets (excluded from both Bot 5 FLB and Qwen GPU calibration). */
+export function isSportsPropMarketQuestion(question: string): boolean {
+  if (SPORTS_PROP_CORE_RE.test(question) || SPORTS_SPREAD_RE.test(question)) return true;
+  return SPORTS_FLB_INCLUDE_RE.test(question) && /\bspread\b/i.test(question);
+}
 
 /** Shared classifier for pre-match sports moneyline / match-winner markets (Bot 5 RN1 FLB). */
 export function isSportsFlbMarketQuestion(question: string): boolean {
-  return SPORTS_FLB_INCLUDE_RE.test(question) && !SPORTS_FLB_EXCLUDE_PROP_RE.test(question);
+  return SPORTS_FLB_INCLUDE_RE.test(question) && !isSportsPropMarketQuestion(question);
 }
 
 /** Shared classifier for 5m/15m/1h crypto Up/Down candle markets (Bot 4 mo-money). */
 export function isCryptoCandleMarketQuestion(question: string): boolean {
   return CRYPTO_CANDLE_RE.test(question);
+}
+
+/** True for any market excluded from Qwen 4 GPU calibration (0ms REA arms + sports O/U/Spread props). */
+export function isQwenGpuExcludedMarketQuestion(question: string): boolean {
+  return isSportsFlbMarketQuestion(question) || isCryptoCandleMarketQuestion(question) || isSportsPropMarketQuestion(question);
 }
 
 /**
