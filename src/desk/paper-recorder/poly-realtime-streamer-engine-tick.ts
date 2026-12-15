@@ -185,6 +185,7 @@ export class StreamerTick extends StreamerExecution {
 
   protected async evaluateBarrierBot(tm: TrackedMarket, now: number): Promise<void> {
     if (!tm.barrierSpec) return;
+    if (this.isBinanceSpotStale(now)) return;
     if (!isEligibleBarrierTenor(tm.barrierSpec.hoursLeft).eligible) return;
     const spot = this.spotPrices[tm.barrierSpec.asset];
     const sig = this.sigma1m[tm.barrierSpec.asset];

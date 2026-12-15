@@ -360,6 +360,30 @@ export function makeAmbushMaintenanceProbe(
   };
 }
 
+export function cancelPrunedArmAmbushes(store: SqlitePaperStore, strategyArm?: string): number {
+  const db = new DatabaseSync(store.dbPath);
+  try {
+    db.exec('PRAGMA busy_timeout = 3000;');
+    ensureAmbushTable(db);
+    if (strategyArm) {
+      const res = db
+        .prepare(
+          "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE status = 'resting' AND mode = 'active' AND strategy_arm = ?",
+        )
+        .run(strategyArm);
+      return Number(res.changes ?? 0);
+    }
+    const res = db
+      .prepare(
+        "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE status = 'resting' AND mode = 'active' AND strategy_arm IN (SELECT name FROM poly_strategies WHERE status = 'pruned')",
+      )
+      .run();
+    return Number(res.changes ?? 0);
+  } finally {
+    db.close();
+  }
+}
+
 export async function sweepAndFillMakerAmbushes(
   store: SqlitePaperStore,
   opts: {
@@ -386,6 +410,15 @@ export async function sweepAndFillMakerAmbushes(
 
   const filled: PaperTradeRow[] = [];
   for (const amb of resting) {
+    // Fail-closed: if a strategy arm was pruned after the resting ambush was placed,
+    // immediately cancel the resting active ambush instead of filling it.
+    if ((amb.mode ?? 'active') === 'active') {
+      const strat = store.getStrategy(amb.strategy_arm);
+      if (strat?.status === 'pruned') {
+        cancelRestingAmbush(store, amb.id);
+        continue;
+      }
+    }
     let current = amb;
     if (opts.maintenanceProbe) {
       let maint: MakerMaintenanceReport | null = null;

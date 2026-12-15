@@ -42,12 +42,38 @@ export class StreamerWs extends StreamerTick {
     }
   }
 
+  protected override triggerBinanceReconnect(): void {
+    if (this.stopped) return;
+    if (this.reconnectBinanceTimer) {
+      clearTimeout(this.reconnectBinanceTimer);
+      this.reconnectBinanceTimer = null;
+    }
+    const staleWs = this.binanceWs;
+    this.binanceWs = null;
+    if (staleWs) {
+      try {
+        if (typeof staleWs.terminate === 'function') {
+          staleWs.terminate();
+        } else {
+          staleWs.close();
+        }
+      } catch {
+        // Ignore termination error on dead socket
+      }
+    }
+    this.lastBinanceTickAt = Date.now();
+    this.connectBinanceWs();
+  }
+
   protected connectBinanceWs(): void {
     if (this.stopped) return;
     try {
       const ws = new WebSocket(BINANCE_WS_URL);
       this.binanceWs = ws;
       ws.on('open', () => {
+        if (this.lastBinanceTickAt === 0) {
+          this.lastBinanceTickAt = Date.now();
+        }
         this.logInfo('[WS:BINANCE] Connected to live BTC/ETH/SOL bookTicker stream');
       });
       ws.on('message', (raw) => {
@@ -57,11 +83,13 @@ export class StreamerWs extends StreamerTick {
         this.logWarn('[WS:BINANCE] Socket error', { err: err.message });
       });
       ws.on('close', () => {
-        if (this.stopped) return;
+        if (this.stopped || this.binanceWs !== ws) return;
+        this.binanceStale = true;
         this.logWarn('[WS:BINANCE] Disconnected — reconnecting in 3s');
         this.reconnectBinanceTimer = setTimeout(() => this.connectBinanceWs(), 3_000);
       });
     } catch {
+      this.binanceStale = true;
       this.reconnectBinanceTimer = setTimeout(() => this.connectBinanceWs(), 5_000);
     }
   }
@@ -149,6 +177,8 @@ export class StreamerWs extends StreamerTick {
 
       this.spotPrices[key] = mid;
       this.binanceTicksCount++;
+      this.lastBinanceTickAt = now;
+      this.binanceStale = false;
 
       if (now - this.lastBarrierSpotSweepAt < 1_000) return;
       const prev = this.lastBarrierSpot[key];

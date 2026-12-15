@@ -47,6 +47,12 @@ export interface PolyStreamerOptions {
   pauseFile?: string;
   /** Optional injectable Devil's Advocate reviewer for deterministic testing (defaults to `runDevilReview`). */
   devilReviewer?: (opts: RunDevilReviewOpts) => Promise<RunDevilReviewResult>;
+  /** Optional deterministic market shard index (0..shardTotal-1); falls back to POLYKIT_SHARD_INDEX. */
+  shardIndex?: number;
+  /** Optional total market shard count (>= 1); falls back to POLYKIT_SHARD_TOTAL. */
+  shardTotal?: number;
+  /** Max silence window (ms) before Binance WS watchdog forces terminate/reconnect (default 30_000). */
+  binanceWatchdogMs?: number;
 }
 
 export type WatchTriggerEvent =

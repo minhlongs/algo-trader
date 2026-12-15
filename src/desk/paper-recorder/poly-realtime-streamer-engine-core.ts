@@ -50,6 +50,9 @@ export class StreamerCore {
   protected readonly heartbeatFile?: string;
   protected readonly pauseFile?: string;
   protected readonly devilReviewer?: PolyStreamerOptions['devilReviewer'];
+  protected readonly shardIndex: number;
+  protected readonly shardTotal: number;
+  protected readonly binanceWatchdogMs: number;
   protected readonly pendingAsyncOps = new Set<Promise<unknown>>();
   protected onWatchEvent?: (ev: {
     trigger: WatchTriggerEvent;
@@ -90,6 +93,8 @@ export class StreamerCore {
 
   protected wsMessagesCount = 0;
   protected binanceTicksCount = 0;
+  protected lastBinanceTickAt = 0;
+  protected binanceStale = false;
   protected sniperEntriesCount = 0;
   protected barrierEntriesCount = 0;
   protected qwenCalibrationsCount = 0;
@@ -123,6 +128,41 @@ export class StreamerCore {
     this.heartbeatFile = opts.heartbeatFile;
     this.pauseFile = opts.pauseFile;
     this.devilReviewer = opts.devilReviewer;
+    const rawShardTotal = opts.shardTotal ?? Number(process.env.POLYKIT_SHARD_TOTAL ?? '1');
+    const rawShardIndex = opts.shardIndex ?? Number(process.env.POLYKIT_SHARD_INDEX ?? '0');
+    const validTotal = Number.isInteger(rawShardTotal) && rawShardTotal >= 1 ? rawShardTotal : 1;
+    const validIndex =
+      Number.isInteger(rawShardIndex) && rawShardIndex >= 0 && rawShardIndex < validTotal ? rawShardIndex : 0;
+    this.shardTotal = validTotal;
+    this.shardIndex = validIndex;
+    const rawWatchdog = opts.binanceWatchdogMs ?? 30_000;
+    this.binanceWatchdogMs = Number.isFinite(rawWatchdog) && rawWatchdog >= 1_000 ? rawWatchdog : 30_000;
+  }
+
+  /** Fail-closed guard: true when Binance spot stream is disconnected or silent past watchdog threshold. */
+  public isBinanceSpotStale(now = Date.now()): boolean {
+    if (this.disableBinanceWs) return false;
+    if (this.binanceStale) return true;
+    return this.lastBinanceTickAt > 0 && now - this.lastBinanceTickAt > this.binanceWatchdogMs;
+  }
+
+  /** Overridden in StreamerWs to force-terminate and reconnect a frozen Binance socket. */
+  protected triggerBinanceReconnect(): void {
+    // Subclass hook
+  }
+
+  /** Watchdog invoked every heartbeat cycle to catch silent Binance WS freezes. */
+  public checkBinanceWatchdog(now = Date.now()): boolean {
+    if (this.disableBinanceWs || this.stopped) return false;
+    if (this.lastBinanceTickAt <= 0) return false;
+    const ageMs = now - this.lastBinanceTickAt;
+    if (ageMs <= this.binanceWatchdogMs) return false;
+    this.binanceStale = true;
+    this.logWarn(
+      `[WS:BINANCE] Watchdog stale (${Math.round(ageMs / 1000)}s > ${Math.round(this.binanceWatchdogMs / 1000)}s) — forcing terminate & reconnect`,
+    );
+    this.triggerBinanceReconnect();
+    return true;
   }
 
   protected isPaused(): boolean {
@@ -299,12 +339,14 @@ export class StreamerCore {
   }
 
   protected logHeartbeat(): void {
+    this.checkBinanceWatchdog();
     const activeOpen = Array.from(this.openTrades.values()).filter((t) => (t.mode ?? 'active') === 'active');
     const mtmSum = activeOpen.reduce((acc, t) => acc + (t.mtm_pnl ?? 0), 0);
     const stats = this.store.stats();
-    const spots = `BTC=$${this.spotPrices.BTC || '-'} ETH=$${this.spotPrices.ETH || '-'} SOL=$${this.spotPrices.SOL || '-'}`;
+    const spots = `BTC=$${this.spotPrices.BTC || '-'} ETH=$${this.spotPrices.ETH || '-'} SOL=$${this.spotPrices.SOL || '-'}${this.binanceStale ? ' [STALE]' : ''}`;
+    const shardTag = this.shardTotal > 1 ? ` shard=${this.shardIndex}/${this.shardTotal}` : '';
     logger.info(
-      `[STREAM:HEARTBEAT] wsMsgs=${this.wsMessagesCount} binanceTicks=${this.binanceTicksCount} | markets=${this.marketsByCondition.size} fairValues=${this.fairValues.size} qwenQueue=${this.brainQueue.length} | entries(sniper=${this.sniperEntriesCount},barrier=${this.barrierEntriesCount},qwenCal=${this.qwenCalibrationsCount},exits=${this.earlyExitsCount}) | active=${activeOpen.length}/${this.maxOpenPositions} mtm=${mtmSum >= 0 ? '+' : ''}$${mtmSum.toFixed(2)} realized=${stats.totalPnl >= 0 ? '+' : ''}$${stats.totalPnl.toFixed(2)} | ${spots}`,
+      `[STREAM:HEARTBEAT] wsMsgs=${this.wsMessagesCount} binanceTicks=${this.binanceTicksCount}${shardTag} | markets=${this.marketsByCondition.size} fairValues=${this.fairValues.size} qwenQueue=${this.brainQueue.length} | entries(sniper=${this.sniperEntriesCount},barrier=${this.barrierEntriesCount},qwenCal=${this.qwenCalibrationsCount},exits=${this.earlyExitsCount}) | active=${activeOpen.length}/${this.maxOpenPositions} mtm=${mtmSum >= 0 ? '+' : ''}$${mtmSum.toFixed(2)} realized=${stats.totalPnl >= 0 ? '+' : ''}$${stats.totalPnl.toFixed(2)} | ${spots}`,
     );
   }
 }
