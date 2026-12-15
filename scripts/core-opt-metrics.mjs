@@ -1261,6 +1261,8 @@ export async function measureCore(cwd, opts = {}) {
   const alpha = evaluateAlphaRdBacklog(cwd, postmortem, opts);
 
   let fleetDossier = null;
+  let fleetP0Score = 0;
+  const fleetP0Findings = [];
   try {
     const fleetDossierPath =
       opts.fleetDossierPath ||
@@ -1268,12 +1270,39 @@ export async function measureCore(cwd, opts = {}) {
       path.join(os.homedir(), '.local', 'share', 'quantkit', 'fleet-telemetry', 'dossiers', 'latest-research-dossier.json');
     if (fs.existsSync(fleetDossierPath)) {
       const parsed = JSON.parse(fs.readFileSync(fleetDossierPath, 'utf8'));
+      const rawP0 = Array.isArray(parsed.fastTrackBugsP0) ? parsed.fastTrackBugsP0 : [];
+      const seenP0 = new Set();
+      for (const b of rawP0) {
+        if (!b || typeof b !== 'object') continue;
+        const dKey = String(b.dedupKey || `${b.kit || 'kit'}:${b.eventType || 'BUG_P0'}:${b.instrument || 'unknown'}`);
+        if (seenP0.has(dKey)) continue;
+        seenP0.add(dKey);
+        const evId = String(b.eventId || dKey).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 24);
+        fleetP0Findings.push({
+          id: `PM-P0-${evId}`,
+          weight: 100,
+          severity: 'BUG_P0',
+          agent: 'debugger',
+          dedupKey: dKey,
+          kit: String(b.kit || 'unknown'),
+          nodeId: String(b.nodeId || 'unknown'),
+          eventType: String(b.eventType || 'BUG_P0'),
+          rootCauseTag: String(b.rootCauseTag || 'EXECUTION_BUG'),
+          title: `Fleet P0 Execution Bug: ${b.kit || 'kit'}/${b.nodeId || 'node'} ${b.eventType || 'BUG_P0'} (${b.instrument || 'unknown'})`,
+          evidence: `latest-research-dossier.json fastTrackBugsP0 dedupKey=${dKey} rootCause=${b.rootCauseTag || 'EXECUTION_BUG'}.`,
+        });
+      }
+      if (fleetP0Findings.length > 0 && Array.isArray(postmortem?.findings)) {
+        fleetP0Score = fleetP0Findings.length * 100;
+        postmortem.findings = [...fleetP0Findings, ...postmortem.findings];
+        postmortem.postmortemScore = (postmortem.postmortemScore || 0) + fleetP0Score;
+      }
       fleetDossier = {
         available: true,
         path: fleetDossierPath,
         generatedAt: parsed.generatedAt ?? null,
         nodes: Array.isArray(parsed.nodeSummaries) ? parsed.nodeSummaries.length : 0,
-        fastTrackBugsP0: Array.isArray(parsed.fastTrackBugsP0) ? parsed.fastTrackBugsP0.length : 0,
+        fastTrackBugsP0: rawP0.length,
         statDriftClusters: Array.isArray(parsed.statDriftClusters) ? parsed.statDriftClusters.length : 0,
         nearMissClusters: Array.isArray(parsed.nearMissClusters) ? parsed.nearMissClusters.length : 0,
       };
@@ -1282,7 +1311,7 @@ export async function measureCore(cwd, opts = {}) {
     fleetDossier = null;
   }
 
-  // Scope debtScore strictly to PolyKit Post-Mortem + Alpha R&D + PolyKit ESLint errors/warnings
+  // Scope debtScore strictly to Fleet P0 + PolyKit Post-Mortem + Alpha R&D + PolyKit ESLint errors/warnings
   const eslintDebtScore = eslintErrors * 1000 + eslintWarnings;
   const debtScore = postmortem.postmortemScore + alpha.alphaScore + eslintDebtScore;
 
@@ -1291,6 +1320,7 @@ export async function measureCore(cwd, opts = {}) {
     measuredAt: new Date().toISOString(),
     filesScanned: results.length,
     debtScore,
+    fleetP0Score,
     postmortemScore: postmortem.postmortemScore,
     alphaScore: alpha.alphaScore,
     eslintDebtScore,

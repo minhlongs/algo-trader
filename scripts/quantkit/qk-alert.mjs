@@ -9,6 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 export const ALERT_EVENTS = Object.freeze([
+  'BUG_P0',
   'DAEMON_CRASH',
   'KILL_SWITCH',
   'RECONCILE_DRIFT',
@@ -81,6 +82,7 @@ function writeAlertState(stateFile, state) {
 export async function sendAlert({
   event,
   message = '',
+  dedupKey = null,
   isTest = false,
   cooldownSec = 300,
   stateDir,
@@ -102,13 +104,16 @@ export async function sendAlert({
 
   const bypassCooldown = isTest || event === 'KILL_SWITCH';
   const state = readAlertState(stateFile);
-  const lastMs = Number(state[event] || 0);
+  const safeKey = dedupKey ? sanitizeText(dedupKey).slice(0, 120) : null;
+  const stateKey = safeKey ? `${event}:${safeKey}` : event;
+  const lastMs = Number(state[stateKey] || 0);
 
   if (!bypassCooldown && lastMs > 0 && nowMs - lastMs < cooldownSec * 1000) {
     return {
       ok: true,
       deduplicated: true,
       event,
+      dedupKey: safeKey,
       telegramSent: false,
       telegramStatus: 'deduplicated',
       osascriptSent: false,
@@ -116,13 +121,14 @@ export async function sendAlert({
     };
   }
 
-  state[event] = nowMs;
+  state[stateKey] = nowMs;
   writeAlertState(stateFile, state);
 
   const safeMsg = sanitizeText(message || `${event} triggered`);
   const record = {
     ts: new Date(nowMs).toISOString(),
     event,
+    dedupKey: safeKey,
     message: safeMsg,
     isTest: Boolean(isTest),
     host: os.hostname(),
