@@ -105,7 +105,7 @@ describe('Sprint 1 (80% -> 90%): P1 Starvation Fix, Real Maker Ambush Sweep, 3 E
     expect(sanitizeBrainStrategyArm('catalyst-news-lag', [], now)).toBe('overreaction-fade');
     expect(sanitizeBrainStrategyArm('catalyst-news-lag', staleHeadline, now)).toBe('overreaction-fade');
     expect(sanitizeBrainStrategyArm('catalyst-news-lag', freshHeadline, now)).toBe('catalyst-news-lag');
-    expect(sanitizeBrainStrategyArm('barrier-vol-quant', [], now)).toBe('barrier-vol-quant');
+    expect(sanitizeBrainStrategyArm('barrier-vol-quant', [], now)).toBe('macro-consensus-arb');
   });
 
   it('fills resting 0%-fee Maker Ambush when live quoteProbe bestAsk crosses limit_price', async () => {

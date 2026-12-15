@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 /**
- * rea-poly-replay.mjs — Stage 1 REA Historical Walk-Forward Replay + 200-run Placebo Test for PolyKit.
+ * rea-poly-replay.mjs — Stage 1 REA Historical Walk-Forward Replay + 200-run Bernoulli Placebo Test for PolyKit.
  *
- * Fetches REAL resolved Polymarket markets (Gamma API + CLOB /prices-history) and evaluates:
+ * Fetches REAL resolved Polymarket markets (Gamma API + Data API v2 /v2/prices-history) and evaluates
+ * BOTH Book A (Taker with 1% fee) and Book B (Strict-Cross Maker ONLY on fills where subsequent price <= limit - 0.01):
  *   1. `mo-money` REA (`crypto-candle-favorite-maker`): crypto Up/Down >= $0.50 late-window passive maker
- *   2. `barrier-vol-quant >= 0.50` vs `< 0.50` (auto-TP 95c vs hold-to-expiry)
- *   3. `RN1` REA (`sports-flb-passive-maker`): sports favorites in $0.60-$0.80 band
+ *   2. `barrier-vol-quant >= 0.50` hold-to-expiry vs zero-look-ahead `auto-tp-95c` (post-fill only)
+ *   3. `CONTROL < 0.50` longshot (expected KILL)
+ *   4. `RN1` REA (`sports-flb-passive-maker`): sports favorites in $0.60-$0.80 band
  *
  * Strict anti-overfit gates (Kongming REA standard):
  *   - Chronological 60% IS / 40% OOS split
- *   - Strict-Cross Maker fill check (subsequent price <= limit - 0.01)
- *   - 200-run deterministic seeded permutation placebo test (p-value <= 0.05 required)
+ *   - Strict-Cross Maker fills ONLY when subsequent price <= limit - 0.01 (never prices unfilled maker bids)
+ *   - Zero look-ahead in `auto-tp-95c` (checks >= 0.95 strictly AFTER the fill bar index)
+ *   - 200-run Monte Carlo Bernoulli(entryPrice_i) null placebo (eliminates Jensen's inequality bias; null mean ~0%)
  *   - GO_STAGE_2 requires: OOS N >= 20, OOS t-stat >= 2.0, Placebo p <= 0.05, OOS ROI > 0%
  */
 
@@ -20,6 +23,7 @@ import path from 'node:path';
 const GAMMA_BASE = 'https://gamma-api.polymarket.com';
 const DATA_API_BASE = 'https://data-api.polymarket.com';
 const PLACEBO_RUNS = 200;
+const TAKER_FEE_RATE = 0.01;
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -58,22 +62,22 @@ function calcStats(returns) {
   };
 }
 
-function runPlaceboTest(oosEvents, actualMeanRoi, seed = 42) {
+/**
+ * True null-hypothesis Monte Carlo placebo for binary prediction markets:
+ * simulates independent Bernoulli(entryPrice_i) outcomes so null expected ROI = 0%
+ * (eliminates Jensen's inequality distortion from shuffling outcomes across heterogeneous entry prices).
+ */
+function runBernoulliPlaceboTest(oosEvents, actualMeanRoi, seed = 42) {
   if (oosEvents.length < 10) return { runs: PLACEBO_RUNS, pValue: 1, placeboMeanRoi: 0 };
   const rng = mulberry32(seed);
-  const outcomes = oosEvents.map((e) => e.won);
   let geCount = 0;
   let sumMeans = 0;
   for (let run = 0; run < PLACEBO_RUNS; run++) {
-    const shuffled = [...outcomes];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      const tmp = shuffled[i]; shuffled[i] = shuffled[j]; shuffled[j] = tmp;
-    }
     let pnlSum = 0;
     for (let i = 0; i < oosEvents.length; i++) {
       const e = oosEvents[i];
-      pnlSum += shuffled[i] ? (e.exitPrice / e.entryPrice - 1) : -1;
+      const nullWon = rng() < e.entryPrice;
+      pnlSum += nullWon ? (e.exitPrice / e.entryPrice - 1) : -1;
     }
     const m = pnlSum / oosEvents.length;
     sumMeans += m;
@@ -136,19 +140,18 @@ function classifyMarket(q) {
   return 'other';
 }
 
-function evaluateStrategySlice(name, trades) {
-  const sorted = [...trades].sort((a, b) => a.closedMs - b.closedMs);
-  const splitIdx = Math.floor(sorted.length * 0.6);
-  const isTrades = sorted.slice(0, splitIdx);
-  const oosTrades = sorted.slice(splitIdx);
+function evaluateStrategySlice(name, quotedTrades, makerOnly = true) {
+  const sortedQuoted = [...quotedTrades].sort((a, b) => a.closedMs - b.closedMs);
+  const executed = makerOnly ? sortedQuoted.filter((t) => t.strictCrossFilled) : sortedQuoted;
+  const splitIdx = Math.floor(executed.length * 0.6);
+  const isTrades = executed.slice(0, splitIdx);
+  const oosTrades = executed.slice(splitIdx);
 
-  const isRet = isTrades.map((t) => t.pnl);
-  const oosRet = oosTrades.map((t) => t.pnl);
-  const isStats = calcStats(isRet);
-  const oosStats = calcStats(oosRet);
-  const placebo = runPlaceboTest(oosTrades, oosStats.meanRoi / 100, 42);
-  const strictFillRate = sorted.length > 0
-    ? Number((sorted.filter((t) => t.strictCrossFilled).length / sorted.length).toFixed(3))
+  const isStats = calcStats(isTrades.map((t) => t.pnl));
+  const oosStats = calcStats(oosTrades.map((t) => t.pnl));
+  const placebo = runBernoulliPlaceboTest(oosTrades, oosStats.meanRoi / 100, 42);
+  const strictFillRate = sortedQuoted.length > 0
+    ? Number((sortedQuoted.filter((t) => t.strictCrossFilled).length / sortedQuoted.length).toFixed(3))
     : 0;
 
   let verdict = 'INSUFFICIENT_SAMPLE';
@@ -157,7 +160,16 @@ function evaluateStrategySlice(name, trades) {
       ? 'GO_STAGE_2'
       : 'KILL_STAGE_1';
   }
-  return { name, totalN: sorted.length, strictFillRate, inSample: isStats, outOfSample: oosStats, placebo, verdict };
+  return {
+    name,
+    quotedN: sortedQuoted.length,
+    filledN: executed.length,
+    strictFillRate,
+    inSample: isStats,
+    outOfSample: oosStats,
+    placebo,
+    verdict,
+  };
 }
 
 async function main() {
@@ -179,7 +191,6 @@ async function main() {
     candidates.push({ id: String(m.id), question: String(m.question), cat, yesToken: tokens[0], yesWon, closedMs });
   }
 
-  // Fetch price histories with bounded concurrency (max 10 concurrent)
   const limited = candidates.slice(0, 240);
   const histories = new Map();
   for (let i = 0; i < limited.length; i += 10) {
@@ -188,71 +199,111 @@ async function main() {
     for (const [id, h] of res) if (h.length >= 4) histories.set(id, h);
   }
 
-  const moMoneyFav = [];
-  const barrierFavHold = [];
-  const barrierFavTp95 = [];
-  const barrierLongshot = [];
-  const rn1SportsFlb = [];
+  const moMoneyMaker = [];
+  const moMoneyTaker = [];
+  const barrierFavHoldMaker = [];
+  const barrierFavTp95Maker = [];
+  const barrierLongshotTaker = [];
+  const rn1SportsFlbMaker = [];
 
   for (const c of limited) {
     const hist = histories.get(c.id);
     if (!hist || hist.length < 4) continue;
-    // Sample late-window observation (~75% through market life, strictly before resolution)
     const obsIdx = Math.max(1, Math.floor(hist.length * 0.72));
     const obs = hist[obsIdx];
     const post = hist.slice(obsIdx + 1);
     if (post.length === 0) continue;
 
-    // Pick favorite side (>= 0.50) and longshot side (< 0.50)
     const favIsYes = obs.p >= 0.50;
     const favPrice = favIsYes ? obs.p : 1 - obs.p;
     const favWon = favIsYes ? c.yesWon : !c.yesWon;
     const postFavPrices = post.map((pt) => (favIsYes ? pt.p : 1 - pt.p));
-    const minPostFav = Math.min(...postFavPrices);
-    const maxPostFav = Math.max(...postFavPrices);
     const limitFav = Math.max(0.50, Math.round((favPrice - 0.01) * 100) / 100);
-    const strictFilledFav = minPostFav <= limitFav - 0.01 + 1e-9;
+    // Strict-cross fill index: first bar AFTER quote where price <= limitFav - 0.01
+    const fillIdx = postFavPrices.findIndex((p) => p <= limitFav - 0.01 + 1e-9);
+    const strictFilledFav = fillIdx >= 0;
+    // Zero look-ahead TP95: only inspect bars strictly AFTER fillIdx
+    const postFillPrices = strictFilledFav ? postFavPrices.slice(fillIdx + 1) : [];
+    const hitTp95AfterFill = postFillPrices.some((p) => p >= 0.95);
 
     if (c.cat === 'crypto_candle' && favPrice >= 0.50 && favPrice <= 0.92) {
-      const entry = strictFilledFav ? limitFav : favPrice;
-      const pnl = favWon ? (1 / entry - 1) : -1;
-      moMoneyFav.push({ closedMs: c.closedMs, entryPrice: entry, exitPrice: 1, won: favWon, pnl, strictCrossFilled: strictFilledFav });
+      moMoneyMaker.push({
+        closedMs: c.closedMs,
+        entryPrice: limitFav,
+        exitPrice: 1,
+        won: favWon,
+        pnl: favWon ? (1 / limitFav - 1) : -1,
+        strictCrossFilled: strictFilledFav,
+      });
+      const takerEntry = Math.min(0.995, favPrice * (1 + TAKER_FEE_RATE));
+      moMoneyTaker.push({
+        closedMs: c.closedMs,
+        entryPrice: takerEntry,
+        exitPrice: 1,
+        won: favWon,
+        pnl: favWon ? (1 / takerEntry - 1) : -1,
+        strictCrossFilled: true,
+      });
     }
 
     if ((c.cat === 'crypto_barrier' || c.cat === 'crypto_candle') && favPrice >= 0.50 && favPrice <= 0.90) {
-      const entry = limitFav;
-      const pnlHold = favWon ? (1 / entry - 1) : -1;
-      barrierFavHold.push({ closedMs: c.closedMs, entryPrice: entry, exitPrice: 1, won: favWon, pnl: pnlHold, strictCrossFilled: strictFilledFav });
-      const hitTp95 = maxPostFav >= 0.95;
-      const exitP = hitTp95 ? 0.95 : (favWon ? 1 : 0);
-      const pnlTp = exitP > 0 ? (exitP / entry - 1) : -1;
-      barrierFavTp95.push({ closedMs: c.closedMs, entryPrice: entry, exitPrice: hitTp95 ? 0.95 : 1, won: hitTp95 || favWon, pnl: pnlTp, strictCrossFilled: strictFilledFav });
+      barrierFavHoldMaker.push({
+        closedMs: c.closedMs,
+        entryPrice: limitFav,
+        exitPrice: 1,
+        won: favWon,
+        pnl: favWon ? (1 / limitFav - 1) : -1,
+        strictCrossFilled: strictFilledFav,
+      });
+      const exitP = hitTp95AfterFill ? 0.95 : (favWon ? 1 : 0);
+      barrierFavTp95Maker.push({
+        closedMs: c.closedMs,
+        entryPrice: limitFav,
+        exitPrice: hitTp95AfterFill ? 0.95 : 1,
+        won: hitTp95AfterFill || favWon,
+        pnl: exitP > 0 ? (exitP / limitFav - 1) : -1,
+        strictCrossFilled: strictFilledFav,
+      });
 
-      // Control group: opposite sub-0.50 longshot side
-      const lsPrice = Math.max(0.02, 1 - favPrice);
+      const lsEntry = Math.min(0.995, Math.max(0.02, (1 - favPrice) * (1 + TAKER_FEE_RATE)));
       const lsWon = !favWon;
-      barrierLongshot.push({ closedMs: c.closedMs, entryPrice: lsPrice, exitPrice: 1, won: lsWon, pnl: lsWon ? (1 / lsPrice - 1) : -1, strictCrossFilled: true });
+      barrierLongshotTaker.push({
+        closedMs: c.closedMs,
+        entryPrice: lsEntry,
+        exitPrice: 1,
+        won: lsWon,
+        pnl: lsWon ? (1 / lsEntry - 1) : -1,
+        strictCrossFilled: true,
+      });
     }
 
     if (c.cat === 'sports' && favPrice >= 0.60 && favPrice <= 0.80) {
       const entry = Math.max(0.60, limitFav);
-      const pnl = favWon ? (1 / entry - 1) : -1;
-      rn1SportsFlb.push({ closedMs: c.closedMs, entryPrice: entry, exitPrice: 1, won: favWon, pnl, strictCrossFilled: strictFilledFav });
+      const sportFillIdx = postFavPrices.findIndex((p) => p <= entry - 0.01 + 1e-9);
+      rn1SportsFlbMaker.push({
+        closedMs: c.closedMs,
+        entryPrice: entry,
+        exitPrice: 1,
+        won: favWon,
+        pnl: favWon ? (1 / entry - 1) : -1,
+        strictCrossFilled: sportFillIdx >= 0,
+      });
     }
   }
 
   const report = {
     generatedAt: new Date().toISOString(),
-    source: 'Polymarket Public Gamma + Data API v2 /v2/prices-history (REAL resolved markets)',
+    source: 'Polymarket Public Gamma + Data API v2 /v2/prices-history (REAL resolved markets; strict-cross maker & Bernoulli null placebo)',
     fetchedResolvedMarkets: rawMarkets.length,
     matchedCandidates: candidates.length,
     historiesFetched: histories.size,
     strategies: [
-      evaluateStrategySlice('mo-money: crypto-candle-favorite-maker (>=0.50)', moMoneyFav),
-      evaluateStrategySlice('barrier-vol-quant: favorite (>=0.50) hold-to-expiry', barrierFavHold),
-      evaluateStrategySlice('barrier-vol-quant: favorite (>=0.50) auto-tp-95c', barrierFavTp95),
-      evaluateStrategySlice('CONTROL: sub-0.50 longshot (expected KILL)', barrierLongshot),
-      evaluateStrategySlice('RN1: sports-flb-passive-maker (0.60-0.80)', rn1SportsFlb),
+      evaluateStrategySlice('mo-money Book B (Strict-Cross Maker >=0.50)', moMoneyMaker, true),
+      evaluateStrategySlice('mo-money Book A (Taker 1% fee >=0.50)', moMoneyTaker, false),
+      evaluateStrategySlice('barrier-vol-quant Book B (Strict-Cross Maker >=0.50 hold)', barrierFavHoldMaker, true),
+      evaluateStrategySlice('barrier-vol-quant Book B (Strict-Cross Maker >=0.50 post-fill TP95)', barrierFavTp95Maker, true),
+      evaluateStrategySlice('CONTROL Book A (sub-0.50 longshot Taker — expected KILL)', barrierLongshotTaker, false),
+      evaluateStrategySlice('RN1 Book B (sports-flb Strict-Cross Maker 0.60-0.80)', rn1SportsFlbMaker, true),
     ],
   };
 

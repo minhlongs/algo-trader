@@ -123,8 +123,11 @@ import { executeKyChinhBasket } from '../paper-recorder/poly-binh-phap-basket';
 import type { BasketLegInput } from '../paper-recorder/poly-binh-phap-types';
 import {
   evaluateSoloGraduationGates,
+  evaluateSingleArmGoLiveGate,
   formatSoloPostMortemTable,
+  normalizeEventDedupeKey,
 } from '../paper-recorder/poly-solo-graduation-gates';
+import { evaluateQwenDistillRoiGate } from '../paper-recorder/poly-qwen-distill-gate';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -2785,6 +2788,51 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
       const db = new DatabaseSync(dbPath, { readOnly: true });
       try {
         const report = evaluateSoloGraduationGates(db, { sinceMs, codeSha });
+        const settledSql = sinceMs !== undefined
+          ? "SELECT id, market_id, strategy, resolution_source, pnl, size_usd, clv_bps, created_at FROM paper_trades_v3 WHERE resolved_outcome IN ('YES', 'NO') AND created_at >= ?"
+          : "SELECT id, market_id, strategy, resolution_source, pnl, size_usd, clv_bps, created_at FROM paper_trades_v3 WHERE resolved_outcome IN ('YES', 'NO')";
+        const settledRows = (sinceMs !== undefined ? db.prepare(settledSql).all(sinceMs) : db.prepare(settledSql).all()) as Array<{
+          id: string; market_id: string; strategy: string; resolution_source: string | null;
+          pnl: number | null; size_usd: number; clv_bps: number | null; created_at: number;
+        }>;
+        const uniqueSettled = new Set(settledRows.map((r) => normalizeEventDedupeKey(r)));
+        const byArm = new Map<string, typeof settledRows>();
+        for (const r of settledRows) {
+          const arm = (r.strategy || 'unknown').toLowerCase();
+          const list = byArm.get(arm) ?? [];
+          list.push(r);
+          byArm.set(arm, list);
+        }
+        const reaSingleArmGates = Object.fromEntries(
+          [...byArm.entries()].map(([arm, rows]) => [
+            arm,
+            evaluateSingleArmGoLiveGate(
+              rows.map((r) => {
+                const safeMs = Number.isFinite(r.created_at) && r.created_at > 0 ? r.created_at : 0;
+                return {
+                  eventId: normalizeEventDedupeKey(r),
+                  dayKey: new Date(safeMs).toISOString().slice(0, 10),
+                  pnlUsd: Number(r.pnl ?? 0),
+                  stakeUsd: Number(r.size_usd ?? 1),
+                  clvBps: Number(r.clv_bps ?? 0),
+                  makerQuoted: false,
+                  makerStrictFilled: false,
+                };
+              }),
+            ),
+          ]),
+        );
+        const qwenDistillGate = evaluateQwenDistillRoiGate({
+          umaCleanSettledAudited: 0,
+          umaFalsePositives: 0,
+          umaTrueTrapsCaught: 0,
+          slowHorizonSettledN: 0,
+          slowHorizonDistilledBrier: null,
+          slowHorizonMarketBrier: null,
+          slowHorizonMeanClvBps: null,
+          totalUniqueSettledEvents: uniqueSettled.size,
+        });
+        const fullPayload = { ...report, reaSingleArmGates, qwenDistillGate };
         if (opts.out) {
           let outPath: string;
           try {
@@ -2799,15 +2847,18 @@ export function registerPaperLedgerCommands(ledgerCmd: Command): void {
             0o600,
           );
           try {
-            fs.writeFileSync(fd, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+            fs.writeFileSync(fd, `${JSON.stringify(fullPayload, null, 2)}\n`, 'utf8');
           } finally {
             fs.closeSync(fd);
           }
         }
         if (opts.json) {
-          process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+          process.stdout.write(`${JSON.stringify(fullPayload, null, 2)}\n`);
         } else {
           process.stdout.write(formatSoloPostMortemTable(report));
+          process.stdout.write(
+            `Qwen4 MLX LoRA Readiness: ${qwenDistillGate.readyForMlxLora ? 'READY' : `BLOCKED (need ${qwenDistillGate.settledNeededForMlxLora} more unique settled events)`}\n`,
+          );
         }
       } finally {
         db.close();

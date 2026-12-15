@@ -348,9 +348,13 @@ export async function attemptMakerOnlyDaemonEntry(
     return { entered: false, reason: `cluster cap veto: ${clusterVerdict.reason}` };
   }
 
-  // Adversarial Devil's Advocate Veto — bypassed for pure quant-math & hard-oracle arms
-  // in QUANT_MATH_DEVIL_EXEMPT_ARMS (governed by 0ms deterministic Binh Phap guards + <1ms uma_semantic_cache).
-  if (!QUANT_MATH_DEVIL_EXEMPT_ARMS.has(armName)) {
+  // Adversarial Devil's Advocate Veto — bypassed ONLY for pure quant-math & hard-oracle arms
+  // from verified quant/oracle trigger sources (blocks LLM-spoofed barrier-vol-quant from bypassing Devil).
+  const isTrustedQuantSource =
+    candidate.triggerSource === 'ws-barrier-quant' ||
+    candidate.triggerSource === 'ws-crypto-candle-maker' ||
+    candidate.hasPrimarySourceOracle === true;
+  if (!(QUANT_MATH_DEVIL_EXEMPT_ARMS.has(armName) && isTrustedQuantSource)) {
     const reviewer = opts.devilReviewer ?? runDevilReview;
     try {
       const devilRes = await reviewer({

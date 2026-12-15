@@ -36,6 +36,7 @@ const finiteOrNull = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) ? v : null;
 
 const EXTERNAL_ANCHOR_ONLY_ARMS = new Set([
+  'barrier-vol-quant',
   'cross-venue-price-transfer',
   'negrisk-structural-arb',
   'weather-metar',
@@ -138,8 +139,8 @@ export class StreamerBrain extends StreamerWs {
     const systemPrompt = [
       'You are the continuous real-time Polymarket calibration brain (Paper Mode).',
       'Think concisely (<350 words) and respond ONLY with valid JSON:',
-      '{"probability": <float 0.02..0.98>, "confidence": <float 0.0..1.0>, "strategyArm": "<one of the 5 arm names>", "reasoning": "<catalyst + main risk in <=160 chars>"}',
-      'Use strategyArm ONLY from: catalyst-news-lag (ONLY if fresh <6h breaking news), barrier-vol-quant, endgame-bond, overreaction-fade, macro-consensus-arb. NEVER output cross-venue-price-transfer, negrisk-structural-arb, or weather-metar.',
+      '{"probability": <float 0.02..0.98>, "confidence": <float 0.0..1.0>, "strategyArm": "<one of the 4 LLM arm names>", "reasoning": "<catalyst + main risk in <=160 chars>"}',
+      'Use strategyArm ONLY from: catalyst-news-lag (ONLY if fresh <6h breaking news), endgame-bond, overreaction-fade, macro-consensus-arb. NEVER output barrier-vol-quant, cross-venue-price-transfer, negrisk-structural-arb, or weather-metar.',
     ].join('\n');
 
     const userPrompt = [
