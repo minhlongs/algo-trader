@@ -14,6 +14,7 @@ import {
   round4,
 } from './poly-realtime-streamer-quant';
 import { EARLY_WARNING_CLV_BPS } from './poly-realtime-streamer-risk-guards';
+import { evaluateCryptoCandleFavoriteSignal } from './poly-rea-fast-fail';
 import type { TrackedMarket } from './poly-realtime-streamer-types';
 import { StreamerExecution } from './poly-realtime-streamer-engine-execution';
 
@@ -157,6 +158,11 @@ export class StreamerTick extends StreamerExecution {
       this.trackAsync(this.evaluateBarrierBot(tm, now));
     }
 
+    // 3b. Bot 4: mo-money REA Crypto Candle Favorite Maker (0ms, $1 uncapped shadow)
+    if (tm.endDateIso && /(bitcoin|btc|ethereum|eth|solana|sol|xrp|doge).*(up or down)/i.test(tm.question)) {
+      this.trackAsync(this.evaluateCryptoCandleBot(tm, now));
+    }
+
     // 4. Bot 3: 5m WS Shock Detector -> P1 Qwen Calibration
     if (tm.midHistory.length >= 2 && tm.lastMid !== null) {
       const oldest = tm.midHistory[0];
@@ -272,6 +278,59 @@ export class StreamerTick extends StreamerExecution {
         strategyArm: 'barrier-vol-quant',
         thesis: `${tm.barrierSpec.asset} spot=$${spot} sigma1m=${(sig * 100).toFixed(3)}% barrier=${tm.barrierSpec.strike} ${tm.barrierSpec.direction} (${tm.barrierSpec.hoursLeft.toFixed(1)}h left); risk: volatility regime jump`,
         triggerSource: 'ws-barrier-quant',
+      },
+      now,
+    );
+  }
+
+  protected async evaluateCryptoCandleBot(tm: TrackedMarket, now: number): Promise<void> {
+    if (!tm.endDateIso) return;
+    const endMs = Date.parse(tm.endDateIso);
+    if (!Number.isFinite(endMs)) return;
+    const remainingSec = (endMs - now) / 1000;
+    const qLower = tm.question.toLowerCase();
+    const candleDurationSec: 300 | 900 | 3600 =
+      /\b5\s*m(in)?\b/.test(qLower) ? 300 : /\b15\s*m(in)?\b/.test(qLower) ? 900 : 3600;
+    const yesBid = tm.yesBestBid;
+    const yesAsk = tm.yesBestAsk;
+    const noBid = tm.noBestBid;
+    const noAsk = tm.noBestAsk;
+    const yesMid = yesBid !== null && yesAsk !== null ? (yesBid + yesAsk) / 2 : null;
+    if (yesMid === null || !Number.isFinite(yesMid)) return;
+
+    const side: 'YES' | 'NO' = yesMid >= 0.50 ? 'YES' : 'NO';
+    const bestBid = side === 'YES' ? yesBid : noBid;
+    const bestAsk = side === 'YES' ? yesAsk : noAsk;
+    if (bestBid === null || bestAsk === null) return;
+    // Slight favorite-longshot bias fair prob bump (+3.5% capped at 0.96) for late-window passive maker test
+    const favMid = side === 'YES' ? yesMid : 1 - yesMid;
+    const fairProbSide = Math.min(0.96, favMid + 0.035);
+    const sig = evaluateCryptoCandleFavoriteSignal({
+      candleDurationSec,
+      remainingSec,
+      side,
+      bestBid,
+      bestAsk,
+      fairProbSide,
+      minEdge: 0.03,
+    });
+    if (!sig.enter) return;
+
+    const pYes = side === 'YES' ? fairProbSide : 1 - fairProbSide;
+    await this.fireEntryFromBot(
+      {
+        conditionId: tm.conditionId,
+        question: tm.question,
+        description: tm.description,
+        endDateIso: tm.endDateIso,
+        yesTokenId: tm.yesTokenId,
+        noTokenId: tm.noTokenId,
+        pYes,
+        confidence: 0.72,
+        strategyArm: 'crypto-candle-favorite-maker',
+        thesis: `[mo-money] ${candleDurationSec}s candle (${Math.round(remainingSec)}s left) ${side} fav passive limit=${sig.limitPrice.toFixed(2)} edge=${sig.edgeBps}bps`,
+        triggerSource: 'ws-crypto-candle-maker',
+        hasPrimarySourceOracle: true,
       },
       now,
     );

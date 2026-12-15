@@ -10,6 +10,8 @@
  *   node --import tsx scripts/qwen4-uma-cache-worker.mjs --db data/paper-trades.db --limit 10
  */
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -75,13 +77,24 @@ async function auditOneWithQwen(llmUrl, model, apiKey, item) {
   return parseUmaAuditJson(text);
 }
 
+function readApiKeySilent() {
+  if (process.env.POLYKIT_API_KEY) return process.env.POLYKIT_API_KEY.trim();
+  const dataHome = process.env.POLYKIT_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'polykit-metal');
+  const keyFile = path.resolve(process.env.POLYKIT_API_KEY_FILE || path.join(dataHome, 'api-key.secret'));
+  try {
+    return fs.existsSync(keyFile) ? fs.readFileSync(keyFile, 'utf8').trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 async function main() {
   const defaultDb = process.env.POLY_PAPER_DB || process.env.PAPER_TRADES_DB || path.join(process.cwd(), 'data', 'paper-trades.db');
   const dbPath = getArg('--db', defaultDb);
   const limit = Math.max(1, Math.min(50, Number(getArg('--limit', '10')) || 10));
   const llmUrl = getArg('--llm-url', process.env.POLYKIT_DAEMON_LLM_URL || 'http://127.0.0.1:8090/v1');
   const model = getArg('--model', process.env.POLYKIT_DAEMON_LLM_MODEL || 'Qwen4-35B-A3B');
-  const apiKey = process.env.POLYKIT_API_KEY || '';
+  const apiKey = readApiKeySilent();
 
   if (!isLoopbackUrl(llmUrl)) {
     throw new Error(`Refusing non-loopback llmUrl: ${llmUrl}`);

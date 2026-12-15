@@ -8,7 +8,7 @@
  *   - 100% Paper Mode (`LIVE_TRADING_ENABLED=false`)
  *   - 100% Maker-Only default (`makerOnly: true`, 0%-fee resting Maker Ambushes)
  *   - Hold-to-resolution / TP-only (`disableMtmStopLoss: true`, zero MTM whipsaw stop-losses)
- *   - Anchor-arm active gating (`cross-venue-price-transfer`, `catalyst-news-lag`,
+ *   - Anchor-arm active gating (`barrier-vol-quant`, `cross-venue-price-transfer`,
  *     `negrisk-structural-arb`, `weather-metar`; all other arms stay shadow-only)
  */
 
@@ -24,8 +24,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const DEFAULT_ANCHOR_ARMS = Object.freeze([
+  'barrier-vol-quant',
   'cross-venue-price-transfer',
-  'catalyst-news-lag',
   'negrisk-structural-arb',
   'weather-metar',
 ]);

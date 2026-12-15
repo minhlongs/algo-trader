@@ -201,9 +201,16 @@ export function placeMakerAmbush(
       throw new Error(`Portfolio or theme="${normTheme}" cap reached (open+resting=${open.length + otherResting.length}/20, theme=${themeOpen}/2)`);
     }
   } else {
-    const themeOpen = open.filter((t) => (t.theme ?? '').toLowerCase() === normTheme).length + otherResting.filter((r) => r.theme === normTheme).length;
-    if (open.length + otherResting.length >= 40 || themeOpen >= 4) {
-      throw new Error(`Shadow portfolio or theme="${normTheme}" cap reached (open+resting=${open.length + otherResting.length}/40, theme=${themeOpen}/4)`);
+    const isUncappedReaShadow = input.strategyArm.trim().toLowerCase() === 'crypto-candle-favorite-maker';
+    if (!isUncappedReaShadow) {
+      const cappedOpen = open.filter((t) => (t.strategy ?? '').toLowerCase() !== 'crypto-candle-favorite-maker');
+      const cappedResting = otherResting.filter((r) => (r.strategy_arm ?? '').toLowerCase() !== 'crypto-candle-favorite-maker');
+      const themeOpen =
+        cappedOpen.filter((t) => (t.theme ?? '').toLowerCase() === normTheme).length +
+        cappedResting.filter((r) => r.theme === normTheme).length;
+      if (cappedOpen.length + cappedResting.length >= 40 || themeOpen >= 4) {
+        throw new Error(`Shadow portfolio or theme="${normTheme}" cap reached (open+resting=${cappedOpen.length + cappedResting.length}/40, theme=${themeOpen}/4)`);
+      }
     }
   }
 
@@ -463,11 +470,16 @@ export async function sweepAndFillMakerAmbushes(
         continue;
       }
     }
-    const crossedByAsk = quote.bestAsk !== null && quote.bestAsk > 0 && quote.bestAsk <= current.limit_price + 1e-6;
+    const requireStrictCross =
+      amb.mode === 'shadow' && amb.strategy_arm.trim().toLowerCase() === 'crypto-candle-favorite-maker';
+    const fillThreshold = requireStrictCross
+      ? current.limit_price - AMBUSH_TICK_SIZE + 1e-6
+      : current.limit_price + 1e-6;
+    const crossedByAsk = quote.bestAsk !== null && quote.bestAsk > 0 && quote.bestAsk <= fillThreshold;
     const crossedByPrint =
       quote.lowestPrintSincePlacement !== null &&
       quote.lowestPrintSincePlacement > 0 &&
-      quote.lowestPrintSincePlacement <= current.limit_price + 1e-6;
+      quote.lowestPrintSincePlacement <= fillThreshold;
     if (!crossedByAsk && !crossedByPrint) continue;
 
     const ambMode: 'active' | 'shadow' = amb.mode === 'shadow' ? 'shadow' : 'active';
@@ -486,9 +498,10 @@ export async function sweepAndFillMakerAmbushes(
     if (ambMode === 'active') {
       const themeCount = sc.openByTheme[amb.theme]?.count ?? 0;
       if (posture.mode === 'AN_BINH' || open.length >= 20 || themeCount >= 2) continue;
-    } else {
-      const themeCount = open.filter((t) => (t.theme ?? '').toLowerCase() === amb.theme.toLowerCase()).length;
-      if (open.length >= 40 || themeCount >= 4) continue;
+    } else if (!requireStrictCross) {
+      const cappedOpen = open.filter((t) => (t.strategy ?? '').toLowerCase() !== 'crypto-candle-favorite-maker');
+      const themeCount = cappedOpen.filter((t) => (t.theme ?? '').toLowerCase() === amb.theme.toLowerCase()).length;
+      if (cappedOpen.length >= 40 || themeCount >= 4) continue;
     }
 
     const tradeId = `paper-${now}-${Math.random().toString(36).slice(2, 7)}`;

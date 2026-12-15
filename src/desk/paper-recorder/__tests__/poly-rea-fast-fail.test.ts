@@ -3,6 +3,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { SqlitePaperStore } from '../sqlite-paper-store';
+import { sweepAndFillMakerAmbushes } from '../poly-binh-phap-ambush';
+import { sanitizeBrainStrategyArm } from '../poly-realtime-streamer-engine-brain';
 import {
   evaluateCryptoCandleFavoriteSignal,
   evaluateDualShadowFill,
@@ -301,6 +303,45 @@ describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe
       );
       expect(sportsSub50.entered).toBe(false);
       if (!sportsSub50.entered) expect(sportsSub50.reason).toContain('favorite-only floor');
+
+      // (e) P1-1: LLM-spoofed barrier-vol-quant (qwen-news without primary oracle) MUST NOT bypass Devil Gate
+      expect(sanitizeBrainStrategyArm('barrier-vol-quant', [], now)).not.toBe('barrier-vol-quant');
+      const spoofedBarrier = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xrea-spoof-barrier',
+          question: 'Will FC Barcelona win Premier Cup match on Sunday?',
+          description: 'Resolves YES if official full-time match score shows FC Barcelona winning.',
+          endDateIso: '2026-12-18T00:00:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.78,
+          confidence: 0.85,
+          strategyArm: 'barrier-vol-quant',
+          thesis: 'LLM mislabeled football match as barrier-vol-quant',
+          triggerSource: 'qwen-news',
+          hasPrimarySourceOracle: false,
+        },
+        { now, batchBooksFetcher: makeBooks(0.58, 0.60), devilReviewer: throwingDevil },
+      );
+      expect(spoofedBarrier.entered).toBe(false);
+
+      // (f) P1-2: crypto-candle-favorite-maker shadow enforces strict-cross (touch-only does NOT fill; 1-tick cross DOES)
+      const touchSweep = await sweepAndFillMakerAmbushes(store, {
+        nowMs: now + 10_000,
+        quoteProbe: async (amb) => ({ bestAsk: amb.limit_price, lowestPrintSincePlacement: null }),
+      });
+      expect(touchSweep.filter((t) => t.strategy === 'crypto-candle-favorite-maker')).toHaveLength(0);
+
+      const strictCrossSweep = await sweepAndFillMakerAmbushes(store, {
+        nowMs: now + 20_000,
+        quoteProbe: async (amb) => ({ bestAsk: amb.limit_price - 0.01, lowestPrintSincePlacement: null }),
+      });
+      expect(strictCrossSweep.filter((t) => t.strategy === 'crypto-candle-favorite-maker')).toHaveLength(1);
+
+      // (g) P0-1: daemon DEFAULT_ANCHOR_ARMS stays synced with router DEFAULT_ANCHOR_ACTIVE_ARMS
+      const daemonMod = await import('../../../../scripts/polykit-metal/poly-quant-daemon.mjs');
+      expect([...daemonMod.DEFAULT_ANCHOR_ARMS]).toEqual([...DEFAULT_ANCHOR_ACTIVE_ARMS]);
     } finally {
       store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
