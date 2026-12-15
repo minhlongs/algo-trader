@@ -181,10 +181,8 @@ export async function handleLicenseClaimPost(request: Request, env: Env, origin:
   const iatSec = Math.floor(nowMs / 1000);
   const expSec = iatSec + Math.max(1, Math.trunc(claim.days || 365)) * 86_400;
   const rawBase = sanitizeNodeId(String(body.nodeId ?? claim.node_label ?? ''), 'node');
-  const machSuffix = machineHash.slice(0, 6);
-  const nodeId = rawBase.endsWith(`-${machSuffix}`)
-    ? rawBase
-    : sanitizeNodeId(`${rawBase.slice(0, 40)}-${machSuffix}`, `node-${machSuffix}`);
+  const idSuffix = jti.slice(-6);
+  const nodeId = sanitizeNodeId(`${rawBase.slice(0, 40)}-${idSuffix}`, `node-${idSuffix}`);
 
   const licenseToken = await signEd25519LicenseWebCrypto(
     { v: 1, kid: WEB_ISSUER_KID, jti, sub: claim.email, tier, kits, seats: 1, machineHash, iat: iatSec, exp: expSec, graceDays: 7 },
@@ -275,9 +273,10 @@ export async function handleAdminRevokePost(request: Request, env: Env): Promise
   if (!row) return json({ ok: false, error: 'jti_not_found' }, 404);
 
   await env.CACHE.delete(`fleet:token:${row.ingest_token_hash}`);
+  const graceCutoffMs = nowMs - 7 * 86_400_000;
   const revokedRows = await env.FLEET_DB.prepare(
     `SELECT jti FROM fleet_licenses WHERE revoked_at_ms IS NOT NULL AND expires_at_ms > ? ORDER BY revoked_at_ms DESC`,
-  ).bind(nowMs).all<{ jti: string }>();
+  ).bind(graceCutoffMs).all<{ jti: string }>();
   const revokedJtis = (revokedRows.results ?? []).map((r) => r.jti);
   await env.CACHE.put(REVOKED_KV_KEY, JSON.stringify(revokedJtis));
   return json({ ok: true, revokedJti: jti, totalRevoked: revokedJtis.length });

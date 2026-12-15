@@ -240,8 +240,8 @@ describe('QuantKit RaaS Web Key Portal (D1 Atomic Coupons + Ed25519 Claim + Per-
     );
     expect(replayRes.status).toBe(404);
 
-    // 4. Per-node ingestToken is namespaced by machineHash suffix (prevents nodeId hijack), fails 403 if spoofing another node
-    expect(claimJson.fleet.nodeId).toBe('mytho-m1max-a1b2c3');
+    // 4. Per-node ingestToken is namespaced by server-generated jti suffix (prevents nodeId hijack), fails 403 if spoofing another node
+    expect(claimJson.fleet.nodeId).toBe(`mytho-m1max-${claimJson.jti.slice(-6)}`);
     const hbOk = await handleFleetHeartbeatPost(
       new Request(`${origin}/v1/fleet/heartbeat`, {
         method: 'POST',
