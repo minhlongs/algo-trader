@@ -1,0 +1,275 @@
+/**
+ * fleet-telemetry-normalizer.mjs — Tier 1 Deterministic 3-Kit Telemetry Normalizer.
+ *
+ * Reads read-only snapshots from `~/.local/share/quantkit/fleet-telemetry/nodes/<nodeId>/`
+ * and normalizes PolyKit, HyperForestKit, and CashClawKit failure & near-miss telemetry into
+ * the Unified Event Schema with cross-node `dedupKey` support.
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+function hashEventId(parts) {
+  return crypto.createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 16);
+}
+
+function readJsonSafe(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function readJsonlSafe(filePath, maxLines = 2000) {
+  if (!fs.existsSync(filePath)) return [];
+  try {
+    const lines = fs.readFileSync(filePath, 'utf8').trim().split('\n').filter(Boolean);
+    const tail = lines.slice(-maxLines);
+    const rows = [];
+    for (const line of tail) {
+      try {
+        rows.push(JSON.parse(line));
+      } catch {
+        // skip malformed line
+      }
+    }
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+function normalizePolyKit(nodeDir, meta, events) {
+  const dbPath = path.join(nodeDir, 'paper-trades.db');
+  const summary = { resolvedN: 0, wins: 0, realizedPnlUsd: 0, brierSum: 0, brierN: 0, clvSum: 0, clvN: 0 };
+
+  if (fs.existsSync(dbPath)) {
+    let db = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const rows = db
+        .prepare(
+          `SELECT id, market_id, strategy, side, mode, entry_price, est_prob, notional_usd,
+                  pnl, resolved_outcome, clv_bps, closed_at, opened_at
+             FROM paper_trades_v3
+            WHERE status = 'closed'
+            ORDER BY COALESCE(closed_at, opened_at) DESC
+            LIMIT 500`,
+        )
+        .all();
+
+      for (const r of rows) {
+        const pnl = Number(r.pnl ?? 0);
+        const mode = String(r.mode || 'active').toLowerCase();
+        const strategyArm = String(r.strategy || 'unknown');
+        const marketId = String(r.market_id || r.id || 'unknown');
+        const side = String(r.side || 'YES').toUpperCase();
+        const tsMs = Number(r.closed_at || r.opened_at || meta.exportedAtMs || Date.now());
+        const clvBps = r.clv_bps !== null && r.clv_bps !== undefined ? Number(r.clv_bps) : null;
+        const estProb = r.est_prob !== null && r.est_prob !== undefined ? Number(r.est_prob) : null;
+        const outcome = r.resolved_outcome !== null && r.resolved_outcome !== undefined ? Number(r.resolved_outcome) : null;
+
+        if (mode === 'active') {
+          summary.resolvedN += 1;
+          summary.realizedPnlUsd += pnl;
+          if (pnl > 0) summary.wins += 1;
+          if (estProb !== null && (outcome === 0 || outcome === 1)) {
+            summary.brierSum += (estProb - outcome) ** 2;
+            summary.brierN += 1;
+          }
+          if (clvBps !== null && Number.isFinite(clvBps)) {
+            summary.clvSum += clvBps;
+            summary.clvN += 1;
+          }
+        }
+
+        // Emit ALL closed trades (wins AND losses) so STAT_DRIFT CI95 tests true expectancy without selection bias
+        const eventType = 'TRADE_CLOSED';
+        events.push({
+          schemaVersion: '1.0',
+          eventId: hashEventId([meta.nodeId, 'polykit', String(r.id), eventType]),
+          tsMs,
+          nodeId: meta.nodeId,
+          gitHeadSha: meta.gitHeadSha,
+          kit: 'polykit',
+          mode,
+          eventType,
+          severity: 'STAT_DRIFT',
+          instrument: marketId,
+          strategyArm,
+          regimeBucket: 'POLY_MARKET',
+          metrics: {
+            pnlUsd: Number(pnl.toFixed(4)),
+            notionalUsd: Number(r.notional_usd ?? 0),
+            clvBps,
+            estProb,
+            entryPrice: r.entry_price !== null ? Number(r.entry_price) : null,
+            resolvedOutcome: outcome,
+          },
+          rootCauseTag: clvBps !== null && clvBps < -50 ? 'CALIBRATION_DRIFT' : pnl < 0 ? 'UNCLASSIFIED' : 'WIN',
+          dedupKey: `polykit:${marketId}:${strategyArm}:${side}`,
+          rawRef: { table: 'paper_trades_v3', id: String(r.id) },
+        });
+      }
+    } catch {
+      // Non-fatal: schema mismatch or empty DB
+    } finally {
+      try { db?.close(); } catch { /* ignore */ }
+    }
+  }
+
+  for (const row of readJsonlSafe(path.join(nodeDir, 'poly-quant-linter.jsonl'), 200)) {
+    const level = String(row.level || row.code || 'L1');
+    if (level === 'L1' || level === 'L2') {
+      events.push({
+        schemaVersion: '1.0',
+        eventId: hashEventId([meta.nodeId, 'polykit', 'linter', String(row.tsMs || row.ts || ''), level]),
+        tsMs: Number(row.tsMs || meta.exportedAtMs || Date.now()),
+        nodeId: meta.nodeId,
+        gitHeadSha: meta.gitHeadSha,
+        kit: 'polykit',
+        mode: 'active',
+        eventType: 'LINTER_VIOLATION',
+        severity: 'BUG_P0',
+        instrument: String(row.marketId || 'unknown'),
+        strategyArm: String(row.strategy || 'poly-linter'),
+        regimeBucket: level,
+        metrics: { pnlUsd: 0 },
+        rootCauseTag: 'EXECUTION_BUG',
+        dedupKey: `polykit:linter:${level}:${row.marketId || 'global'}`,
+        rawRef: { file: 'poly-quant-linter.jsonl', level },
+      });
+    }
+  }
+
+  return {
+    resolvedN: summary.resolvedN,
+    wins: summary.wins,
+    realizedPnlUsd: Number(summary.realizedPnlUsd.toFixed(2)),
+    brier: summary.brierN > 0 ? Number((summary.brierSum / summary.brierN).toFixed(4)) : null,
+    avgClvBps: summary.clvN > 0 ? Number((summary.clvSum / summary.clvN).toFixed(2)) : null,
+  };
+}
+
+function normalizeHyperForest(nodeDir, meta, events) {
+  for (const r of readJsonlSafe(path.join(nodeDir, 'hf-shadow-records.jsonl'), 500)) {
+    const pnl = Number(r.net_pnl_usd ?? r.pnl_usd ?? 0);
+    const residual = Number(r.double_entry_residual ?? 0);
+    const isBug = Boolean(r.emergency_unwind) || Boolean(r.delta_alert) || Math.abs(residual) > 1e-6;
+    const isClosedTrade = r.action === 'CLOSE' || r.net_pnl_usd !== undefined || r.pnl_usd !== undefined;
+    if (!isBug && !isClosedTrade) continue;
+
+    const sym = String(r.symbol || 'UNKNOWN');
+    const arm = String(r.signal_type || r.strategy || 'lead_lag_maker');
+    const eventType = isBug ? 'EXECUTION_FAULT' : 'TRADE_CLOSED';
+    events.push({
+      schemaVersion: '1.0',
+      eventId: hashEventId([meta.nodeId, 'hyperforestkit', String(r.seq || r.ts_ms || ''), sym, eventType]),
+      tsMs: Number(r.ts_ms || meta.exportedAtMs || Date.now()),
+      nodeId: meta.nodeId,
+      gitHeadSha: meta.gitHeadSha,
+      kit: 'hyperforestkit',
+      mode: 'shadow',
+      eventType,
+      severity: isBug ? 'BUG_P0' : 'STAT_DRIFT',
+      instrument: sym,
+      strategyArm: arm,
+      regimeBucket: String(r.regime || 'CROSS_VENUE'),
+      metrics: { pnlUsd: Number(pnl.toFixed(4)), residual },
+      rootCauseTag: isBug ? 'EXECUTION_BUG' : pnl < 0 ? 'UNCLASSIFIED' : 'WIN',
+      dedupKey: `hyperforestkit:${meta.nodeId}:${sym}:${arm}:${String(r.ts_ms || r.seq || '')}`,
+      rawRef: { file: 'hf-shadow-records.jsonl', seq: r.seq ?? null },
+    });
+  }
+
+  const state = readJsonSafe(path.join(nodeDir, 'hf-shadow-state.json'));
+  if (state && typeof state.max_observed_edge_bps_by_symbol === 'object') {
+    for (const [sym, edgeBps] of Object.entries(state.max_observed_edge_bps_by_symbol)) {
+      const edge = Number(edgeBps);
+      const veto = state.last_veto_reason_by_symbol?.[sym] || '';
+      if (Number.isFinite(edge) && edge >= 8 && veto) {
+        events.push({
+          schemaVersion: '1.0',
+          eventId: hashEventId([meta.nodeId, 'hyperforestkit', 'veto', sym, String(state.heartbeat_ts_ms || '')]),
+          tsMs: Number(state.heartbeat_ts_ms || meta.exportedAtMs || Date.now()),
+          nodeId: meta.nodeId,
+          gitHeadSha: meta.gitHeadSha,
+          kit: 'hyperforestkit',
+          mode: 'shadow',
+          eventType: 'HIGH_EDGE_VETO',
+          severity: 'NEAR_MISS',
+          instrument: sym,
+          strategyArm: 'lead_lag_maker',
+          regimeBucket: String(veto),
+          metrics: { pnlUsd: 0, observedEdgeBps: edge },
+          rootCauseTag: 'LIQUIDITY_VETO',
+          dedupKey: `hyperforestkit:veto:${sym}:${veto}`,
+          rawRef: { file: 'hf-shadow-state.json', veto },
+        });
+      }
+    }
+  }
+}
+
+function normalizeCashClaw(nodeDir, meta, events) {
+  const tel = readJsonSafe(path.join(nodeDir, 'cc-binh-phap-telemetry.json'));
+  if (tel && Number(tel.mtmDdPct ?? 0) >= 3) {
+    const terrain = String(tel.terrain || 'UNKNOWN');
+    events.push({
+      schemaVersion: '1.0',
+      eventId: hashEventId([meta.nodeId, 'cashclawkit', 'dd', String(tel.updatedAtMs || meta.exportedAtMs || '')]),
+      tsMs: Number(tel.updatedAtMs || meta.exportedAtMs || Date.now()),
+      nodeId: meta.nodeId,
+      gitHeadSha: meta.gitHeadSha,
+      kit: 'cashclawkit',
+      mode: 'shadow',
+      eventType: 'SL_WHIPSAW',
+      severity: 'STAT_DRIFT',
+      instrument: 'CEX_PORTFOLIO',
+      strategyArm: String(tel.posture || 'cashclaw-binh-phap'),
+      regimeBucket: terrain,
+      metrics: { pnlUsd: 0, mtmDdPct: Number(tel.mtmDdPct) },
+      rootCauseTag: 'REGIME_SHIFT',
+      dedupKey: `cashclawkit:dd:${meta.nodeId}:${terrain}`,
+      rawRef: { file: 'cc-binh-phap-telemetry.json' },
+    });
+  }
+}
+
+export function normalizeFleetTelemetry({ lakeDir, now = new Date() } = {}) {
+  const resolvedLake = path.resolve(lakeDir);
+  const nodesRoot = path.join(resolvedLake, 'nodes');
+  const events = [];
+  const nodeSummaries = [];
+
+  if (fs.existsSync(nodesRoot)) {
+    for (const entry of fs.readdirSync(nodesRoot).sort()) {
+      const nodeDir = path.join(nodesRoot, entry);
+      if (!fs.statSync(nodeDir).isDirectory()) continue;
+      const manifest = readJsonSafe(path.join(nodeDir, 'manifest.json')) || {};
+      const meta = {
+        nodeId: manifest.nodeId || entry,
+        gitHeadSha: manifest.gitHeadSha || 'unknown',
+        exportedAtMs: manifest.exportedAtMs || now.getTime(),
+      };
+      const poly = normalizePolyKit(nodeDir, meta, events);
+      normalizeHyperForest(nodeDir, meta, events);
+      normalizeCashClaw(nodeDir, meta, events);
+      nodeSummaries.push({ ...meta, poly });
+    }
+  }
+
+  const normDir = path.join(resolvedLake, 'normalized');
+  fs.mkdirSync(normDir, { recursive: true, mode: 0o700 });
+  const day = now.toISOString().slice(0, 10);
+  const outPath = path.join(normDir, `events-${day}.jsonl`);
+  const tmpPath = `${outPath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmpPath, events.map((e) => JSON.stringify(e)).join('\n') + (events.length ? '\n' : ''), { mode: 0o600 });
+  fs.renameSync(tmpPath, outPath);
+
+  return { events, nodeSummaries, normalizedPath: outPath };
+}
