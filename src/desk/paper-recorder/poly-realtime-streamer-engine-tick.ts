@@ -19,6 +19,7 @@ import {
   evaluateCryptoCandleFavoriteSignal,
   evaluateSportsFlbSignal,
   isCryptoCandleMarketQuestion,
+  isQwenGpuExcludedMarketQuestion,
   isSportsFlbMarketQuestion,
 } from './poly-rea-fast-fail';
 import type { TrackedMarket } from './poly-realtime-streamer-types';
@@ -177,9 +178,8 @@ export class StreamerTick extends StreamerExecution {
     }
 
     // 4. Bot 3: 5m WS Shock Detector -> P1 Qwen Calibration
-    // Skip 0ms pure quant-math REA markets (sports FLB / crypto candles) so rapid ticks never flood Qwen GPU.
-    const isReaOnlyMarket = isSportsFlbMarketQuestion(tm.question) || isCryptoCandleMarketQuestion(tm.question);
-    if (!isReaOnlyMarket && tm.midHistory.length >= 2 && tm.lastMid !== null) {
+    // Skip 0ms pure quant-math REA markets & sports props so rapid ticks never flood Qwen GPU.
+    if (!isQwenGpuExcludedMarketQuestion(tm.question) && tm.midHistory.length >= 2 && tm.lastMid !== null) {
       const oldest = tm.midHistory[0];
       const delta = tm.lastMid - oldest.mid;
       const lastShock = this.shockCooldown.get(tm.conditionId) ?? 0;
@@ -349,6 +349,16 @@ export class StreamerTick extends StreamerExecution {
       },
       now,
     );
+  }
+
+  protected override onUniverseSynced(now: number): void {
+    // Run an immediate 0ms Bot 5 sweep on tracked Sports FLB markets with a live Gamma book
+    // so Stage-2 shadow ambushes are placed without waiting passively for a WS price tick.
+    for (const tm of this.marketsByCondition.values()) {
+      if (tm.endDateIso && isSportsFlbMarketQuestion(tm.question)) {
+        this.trackAsync(this.evaluateSportsFlbBot(tm, now));
+      }
+    }
   }
 
   protected async evaluateSportsFlbBot(tm: TrackedMarket, now: number): Promise<void> {

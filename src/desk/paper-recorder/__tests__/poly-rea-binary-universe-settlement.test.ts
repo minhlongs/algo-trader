@@ -4,10 +4,13 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   isCryptoCandleMarketQuestion,
+  isQwenGpuExcludedMarketQuestion,
   isSportsFlbMarketQuestion,
+  isSportsPropMarketQuestion,
   resolveBinaryClobOutcome,
   resolveBinaryTokenIds,
 } from '../poly-rea-fast-fail';
+import { listMakerAmbushes } from '../poly-binh-phap-ambush';
 import { parseGammaMarkets } from '../qwen-batch-runner-gamma';
 import { PolyRealtimeStreamer } from '../poly-realtime-streamer-engine';
 import { SqlitePaperStore } from '../sqlite-paper-store';
@@ -181,6 +184,14 @@ describe('REA Binary Universe & Positional Settlement', () => {
     expect(isSportsFlbMarketQuestion('Will Arsenal win on Dec 20?')).toBe(true);
     expect(isSportsFlbMarketQuestion('Al Ahli vs. Al Ettifaq: O/U 3.5')).toBe(false);
     expect(isSportsFlbMarketQuestion('Lakers vs. Celtics Spread -5.5')).toBe(false);
+    expect(isSportsPropMarketQuestion('Spread: Spurs (-4.5)')).toBe(true);
+    expect(isSportsPropMarketQuestion('Nuggets vs. Trail Blazers: O/U 233.5')).toBe(true);
+    expect(isSportsPropMarketQuestion('Will the 2Y-10Y Treasury yield spread invert?')).toBe(false);
+    expect(isSportsPropMarketQuestion('Will H5N1 spread to human-to-human transmission?')).toBe(false);
+    expect(isQwenGpuExcludedMarketQuestion('Spread: Spurs (-4.5)')).toBe(true);
+    expect(isQwenGpuExcludedMarketQuestion('Nuggets vs. Trail Blazers: O/U 233.5')).toBe(true);
+    expect(isQwenGpuExcludedMarketQuestion('Will the 2Y-10Y Treasury yield spread invert?')).toBe(false);
+    expect(isQwenGpuExcludedMarketQuestion('Will Fed cut rates in January?')).toBe(false);
     expect(isCryptoCandleMarketQuestion('Bitcoin Up or Down 15m')).toBe(true);
     expect(isCryptoCandleMarketQuestion('Will Bitcoin reach $100k?')).toBe(false);
   });
@@ -192,7 +203,7 @@ describe('REA Binary Universe & Positional Settlement', () => {
     const makeMkt = (id: string, q: string, vol: number): GammaBinaryMarket => ({
       conditionId: id,
       question: q,
-      description: 'Test market',
+      description: 'Resolves based on the official league full-time match result published by the governing body.',
       yesPrice: 0.68,
       noPrice: 0.32,
       volume24hr: vol,
@@ -208,7 +219,21 @@ describe('REA Binary Universe & Positional Settlement', () => {
     try {
       const engine = new PolyRealtimeStreamer(store, {
         maxMarkets: 2,
+        makerOnly: true,
+        batchBooksFetcher: async (ids) => {
+          const map = new Map<string, { bids: Array<{ price: string; size: string }>; asks: Array<{ price: string; size: string }> }>();
+          for (const id of ids) {
+            const isYes = id.endsWith('-y');
+            map.set(id, {
+              bids: [{ price: isYes ? '0.67' : '0.31', size: '500' }],
+              asks: [{ price: isYes ? '0.68' : '0.33', size: '500' }],
+            });
+          }
+          return map;
+        },
         marketFetcher: async () => [
+          makeMkt('0xprop-spread', 'Spread: Spurs (-4.5)', 3_000_000), // Sports prop must NOT enter coreSelection or Qwen
+          makeMkt('0xprop-ou', 'Nuggets vs. Trail Blazers: O/U 233.5', 2_500_000), // O/U prop must NOT enter coreSelection or Qwen
           makeMkt('0xsports-huge', 'Spurs vs. Cavaliers', 2_000_000), // Huge volume must NOT evict core slots
           makeMkt('0xcore-1', 'Will Fed cut rates in January?', 500_000),
           makeMkt('0xcore-2', 'Will CPI come in below 2.5%?', 400_000),
@@ -219,16 +244,23 @@ describe('REA Binary Universe & Positional Settlement', () => {
 
       const refresh = (engine as unknown as { refreshMarketUniverse: (t: number) => Promise<void> }).refreshMarketUniverse.bind(engine);
       await refresh(now);
+      await engine.flushPendingOps();
 
       const tracked = (engine as unknown as { marketsByCondition: Map<string, { midHistory: Array<{ ts: number; mid: number }>; lastMid: number | null }> }).marketsByCondition;
       const brainQueue = (engine as unknown as { brainQueue: Array<{ conditionId: string }> }).brainQueue;
 
       expect(tracked.size).toBe(5);
+      expect(tracked.has('0xprop-spread')).toBe(false);
+      expect(tracked.has('0xprop-ou')).toBe(false);
       expect(tracked.has('0xcore-1')).toBe(true);
       expect(tracked.has('0xcore-2')).toBe(true);
       expect(tracked.has('0xsports-huge')).toBe(true);
       expect(tracked.has('0xsports-2')).toBe(true);
       expect(tracked.has('0xcandle-1')).toBe(true);
+
+      // Initial onUniverseSynced Bot 5 sweep should place $1 shadow ambushes for pre-match Sports FLB favorites
+      const ambushes = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' });
+      expect(ambushes.some((a) => a.strategy_arm === 'sports-flb-passive-maker' && a.condition_id === '0xsports-huge')).toBe(true);
 
       // Pure 0ms REA sports/candle markets must NOT enter Qwen P3 brainQueue
       const queuedIds = brainQueue.map((b) => b.conditionId);

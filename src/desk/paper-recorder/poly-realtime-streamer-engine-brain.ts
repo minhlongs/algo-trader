@@ -8,10 +8,7 @@
  */
 import { logger } from '../../shared/utils/logger';
 import { inspectMarketLive } from './poly-desk-inspector';
-import {
-  isCryptoCandleMarketQuestion,
-  isSportsFlbMarketQuestion,
-} from './poly-rea-fast-fail';
+import { isQwenGpuExcludedMarketQuestion } from './poly-rea-fast-fail';
 import { fetchMarketNewsHeadlines, type NewsHeadline } from './qwen-batch-runner';
 import { evaluateStrategyTournament } from './strategy-tournament';
 import { round4 } from './poly-realtime-streamer-quant';
@@ -286,7 +283,7 @@ export class StreamerBrain extends StreamerWs {
     if (this.stopped) return;
     const now = Date.now();
     const topSlice = Array.from(this.marketsByCondition.values())
-      .filter((m) => !isSportsFlbMarketQuestion(m.question) && !isCryptoCandleMarketQuestion(m.question))
+      .filter((m) => !isQwenGpuExcludedMarketQuestion(m.question))
       .sort((a, b) => b.volume24hr - a.volume24hr)
       .slice(0, 18);
 
