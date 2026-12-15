@@ -24,14 +24,52 @@ import {
   type ClobV2TransportPayload,
 } from './clob-v2-order-surface';
 
+export interface GeoblockCheckResult {
+  readonly blocked: boolean;
+  readonly country?: string;
+  readonly region?: string;
+  readonly reason: string;
+}
+
+export async function fetchPolymarketGeoblockStatus(
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 5_000,
+): Promise<GeoblockCheckResult> {
+  try {
+    const resp = await fetchImpl('https://polymarket.com/api/geoblock', {
+      method: 'GET',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!resp.ok) {
+      return { blocked: true, reason: `GEOBLOCK_HTTP_${resp.status}` };
+    }
+    const body = (await resp.json()) as { blocked?: boolean; country?: string; region?: string };
+    const blocked = body?.blocked !== false;
+    return {
+      blocked,
+      country: typeof body?.country === 'string' ? body.country : undefined,
+      region: typeof body?.region === 'string' ? body.region : undefined,
+      reason: blocked ? `GEOBLOCKED_${body?.country ?? 'UNKNOWN'}` : 'ok',
+    };
+  } catch (err) {
+    return {
+      blocked: true,
+      reason: `GEOBLOCK_FETCH_ERROR: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 export interface LivePostOnlyOrderRequest {
   readonly tokenId: string;
+  readonly conditionId?: string;
   readonly side: 'BUY' | 'SELL';
   readonly limitPrice: number;
   readonly bestAsk?: number;
   readonly bestBid?: number;
   readonly sizeUsd: number;
   readonly tickSize?: number;
+  readonly currentMarketExposureUsd?: number;
+  readonly currentTotalDeployedUsd?: number;
   readonly signedOrder?: ClobV2SignedOrder;
 }
 
@@ -75,6 +113,8 @@ export interface LiveClobPostOnlyAdapterOptions {
   readonly graduationProvider: () => GraduationEvaluation;
   readonly maxCanaryStakeUsd?: number;
   readonly maxDailyLossUsd?: number;
+  readonly maxPerMarketExposureUsd?: number;
+  readonly maxTotalDeployedCapitalUsd?: number;
   readonly deadmanTimeoutMs?: number;
   readonly maxMissedHeartbeats?: number;
   readonly maxDriftShares?: number;
@@ -83,6 +123,8 @@ export interface LiveClobPostOnlyAdapterOptions {
   readonly cancelAllTransport: (reason: string) => Promise<{ ok: boolean; cancelledCount?: number }>;
   readonly signOrder?: (intent: ClobV2OrderIntent) => Promise<ClobV2SignedOrder>;
   readonly fetchExchangePositions?: () => Promise<PositionBalanceMap>;
+  readonly fetchAvailableUsdc?: () => Promise<number>;
+  readonly geoblockFetcher?: () => Promise<GeoblockCheckResult>;
 }
 
 const HARD_CANARY_CEILING_USD = 25;
@@ -152,6 +194,8 @@ export class LiveClobPostOnlyAdapter {
   private readonly graduationProvider: () => GraduationEvaluation;
   private readonly maxCanaryStakeUsd: number;
   private readonly maxDailyLossUsd: number;
+  private readonly maxPerMarketExposureUsd: number;
+  private readonly maxTotalDeployedCapitalUsd: number;
   private readonly deadmanTimeoutMs: number;
   private readonly maxMissedHeartbeats: number;
   private readonly maxDriftShares: number;
@@ -160,6 +204,8 @@ export class LiveClobPostOnlyAdapter {
   private readonly cancelAllTransport: LiveClobPostOnlyAdapterOptions['cancelAllTransport'];
   private readonly signOrder?: LiveClobPostOnlyAdapterOptions['signOrder'];
   private readonly fetchExchangePositions?: LiveClobPostOnlyAdapterOptions['fetchExchangePositions'];
+  private readonly fetchAvailableUsdc?: LiveClobPostOnlyAdapterOptions['fetchAvailableUsdc'];
+  private readonly geoblockFetcher?: LiveClobPostOnlyAdapterOptions['geoblockFetcher'];
 
   private halted = false;
   private haltReason: string | null = null;
@@ -175,6 +221,8 @@ export class LiveClobPostOnlyAdapter {
     this.graduationProvider = opts.graduationProvider;
     this.maxCanaryStakeUsd = Math.min(HARD_CANARY_CEILING_USD, Math.max(5, finiteOr(opts.maxCanaryStakeUsd, 15)));
     this.maxDailyLossUsd = Math.max(5, finiteOr(opts.maxDailyLossUsd, 25));
+    this.maxPerMarketExposureUsd = Math.max(5, finiteOr(opts.maxPerMarketExposureUsd, 50));
+    this.maxTotalDeployedCapitalUsd = Math.max(15, finiteOr(opts.maxTotalDeployedCapitalUsd, 250));
     this.deadmanTimeoutMs = Math.min(29_000, Math.max(5_000, finiteOr(opts.deadmanTimeoutMs, 25_000)));
     this.maxMissedHeartbeats = Math.max(1, Math.trunc(finiteOr(opts.maxMissedHeartbeats, 2)));
     this.maxDriftShares = Math.max(0.001, finiteOr(opts.maxDriftShares, 0.01));
@@ -183,6 +231,8 @@ export class LiveClobPostOnlyAdapter {
     this.cancelAllTransport = opts.cancelAllTransport;
     this.signOrder = opts.signOrder;
     this.fetchExchangePositions = opts.fetchExchangePositions;
+    this.fetchAvailableUsdc = opts.fetchAvailableUsdc;
+    this.geoblockFetcher = opts.geoblockFetcher;
     this.lastHeartbeatAckMs = this.clock();
   }
 
@@ -302,6 +352,45 @@ export class LiveClobPostOnlyAdapter {
 
     if (!Number.isFinite(req.sizeUsd) || req.sizeUsd <= 0 || req.sizeUsd > this.maxCanaryStakeUsd) {
       return { accepted: false, reason: `CANARY_STAKE_CAP: $${req.sizeUsd} exceeds $${this.maxCanaryStakeUsd} limit` };
+    }
+    const existingMarketExp = finiteOr(req.currentMarketExposureUsd, 0);
+    if (existingMarketExp + req.sizeUsd > this.maxPerMarketExposureUsd + 1e-6) {
+      return {
+        accepted: false,
+        reason: `PER_MARKET_CAP: $${(existingMarketExp + req.sizeUsd).toFixed(2)} exceeds $${this.maxPerMarketExposureUsd.toFixed(2)} limit`,
+      };
+    }
+    const existingTotalExp = finiteOr(req.currentTotalDeployedUsd, 0);
+    if (existingTotalExp + req.sizeUsd > this.maxTotalDeployedCapitalUsd + 1e-6) {
+      return {
+        accepted: false,
+        reason: `TOTAL_CAPITAL_CAP: $${(existingTotalExp + req.sizeUsd).toFixed(2)} exceeds $${this.maxTotalDeployedCapitalUsd.toFixed(2)} limit`,
+      };
+    }
+    if (this.geoblockFetcher) {
+      let geo: GeoblockCheckResult;
+      try {
+        geo = await this.geoblockFetcher();
+      } catch (err) {
+        return { accepted: false, reason: `GEOBLOCK_ERROR: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      if (geo.blocked) {
+        return { accepted: false, reason: `GEOBLOCK_VETO: ${geo.reason}` };
+      }
+    }
+    if (this.fetchAvailableUsdc && req.side === 'BUY') {
+      let avail: number;
+      try {
+        avail = await this.fetchAvailableUsdc();
+      } catch (err) {
+        return { accepted: false, reason: `USDC_BALANCE_ERROR: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      if (!Number.isFinite(avail) || avail < req.sizeUsd) {
+        return {
+          accepted: false,
+          reason: `INSUFFICIENT_USDC: available $${Number.isFinite(avail) ? avail.toFixed(2) : 'NaN'} < $${req.sizeUsd.toFixed(2)}`,
+        };
+      }
     }
     if (!Number.isFinite(req.limitPrice) || req.limitPrice <= 0 || req.limitPrice >= 1) {
       return { accepted: false, reason: `INVALID_LIMIT_PRICE: ${req.limitPrice}` };
