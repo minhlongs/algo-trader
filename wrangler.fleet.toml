@@ -1,0 +1,12 @@
+# Standalone QuantKit 100-Node Fleet Control Plane Worker ($0 Free Tier)
+name = "quantkit-fleet"
+main = "src/platform/workers/fleet-worker-entry.ts"
+compatibility_date = "2024-11-01"
+account_id = "7e2ca7477002f8a69e8535cf46817721"
+
+[[kv_namespaces]]
+binding = "CACHE"
+id = "c04af41aabb844a79ebafaffa7d29c88"
+
+[vars]
+ENVIRONMENT = "production"

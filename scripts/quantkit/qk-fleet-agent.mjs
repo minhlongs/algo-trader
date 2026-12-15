@@ -173,14 +173,31 @@ export async function pullFleetNodesCache({ env = process.env, fetchImpl = globa
 
 const xmlEscape = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+export function joinFleetAgent({ url, token, nodeId, env = process.env, qkScriptPath, installLaunchd = true } = {}) {
+  const apiUrl = String(url || '').trim().replace(/\/+$/, '');
+  let parsed;
+  try { parsed = new URL(apiUrl); } catch { return { ok: false, reason: 'invalid_url' }; }
+  if (parsed.protocol !== 'https:') return { ok: false, reason: 'https_required' };
+  const tok = String(token || env.QUANTKIT_FLEET_INGEST_TOKEN || '').trim();
+  if (tok.length < 16) return { ok: false, reason: 'invalid_token' };
+  const cleanId = String(nodeId || os.hostname().replace(/\.local$/i, '')).toLowerCase().replace(/[^a-z0-9._-]/g, '-');
+  if (!NODE_ID_RE.test(cleanId)) return { ok: false, reason: 'invalid_node_id' };
+  const cfgPath = env.QUANTKIT_FLEET_AGENT_CONFIG || defaultFleetAgentConfigPath(env);
+  writeAtomic0600(cfgPath, { apiUrl, nodeId: cleanId, ingestToken: tok, otaEnabled: true });
+  const launchd = installLaunchd ? installFleetAgentLaunchd({ env, qkScriptPath }) : null;
+  return { ok: true, nodeId: cleanId, apiUrl, cfgPath, launchd };
+}
+
 export function installFleetAgentLaunchd({ env = process.env, qkScriptPath } = {}) {
   const home = env.HOME || os.homedir();
+  const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
   const label = 'com.quantkit.fleet-agent';
   const plistPath = path.join(home, 'Library', 'LaunchAgents', `${label}.plist`);
-  const logDir = path.join(home, '.local', 'share', 'quantkit', 'logs');
+  const logDir = path.join(stateDir, 'logs');
   fs.mkdirSync(path.dirname(plistPath), { recursive: true });
   fs.mkdirSync(logDir, { recursive: true });
-  const script = qkScriptPath || path.join(__dirname, 'qk.mjs');
+  const otaCurrentQk = path.join(stateDir, 'current', 'scripts', 'quantkit', 'qk.mjs');
+  const script = fs.existsSync(otaCurrentQk) ? otaCurrentQk : (qkScriptPath || path.join(__dirname, 'qk.mjs'));
   const argsXml = [process.execPath, '--no-warnings', script, 'agent', 'run', '--json'].map((a) => `    <string>${xmlEscape(a)}</string>`).join('\n');
   const plist = [
     '<?xml version="1.0" encoding="UTF-8"?>',

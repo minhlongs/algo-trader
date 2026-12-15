@@ -46,6 +46,7 @@ import {
 } from './qk-bootstrap.mjs';
 import {
   installFleetAgentLaunchd,
+  joinFleetAgent,
   pollFleetOta,
   pullFleetNodesCache,
   pushFleetHeartbeat,
@@ -271,7 +272,24 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       );
       return lic.exitCode;
     }
+    if (sub === 'daemon') {
+      const daemonCli = path.join(REPO_ROOT, 'scripts', 'polykit-metal', 'poly-quant-daemon.mjs');
+      if (!fs.existsSync(daemonCli)) {
+        outResult({ ok: false, reason: 'poly_quant_daemon_missing' }, asJson, ['[qk] poly-quant-daemon.mjs not found in this installation.']);
+        return 1;
+      }
+      const child = spawnSync(process.execPath, ['--no-warnings', daemonCli, ...rest, ...(asJson ? ['--json'] : [])], { stdio: 'inherit', env });
+      return child.status ?? 1;
+    }
     const polyCli = path.join(REPO_ROOT, 'scripts', 'polykit-metal', 'polykit-metal.mjs');
+    if (!fs.existsSync(polyCli)) {
+      outResult(
+        { ok: false, reason: 'polykit_standalone_use_daemon' },
+        asJson,
+        ['[qk] Standalone PolyKit uses `qk poly daemon <start|stop|status>` or `qk poly canvas`.'],
+      );
+      return 1;
+    }
     const child = spawnSync(process.execPath, [polyCli, ...(sub ? [sub] : []), ...rest], { stdio: 'inherit', env });
     return child.status ?? 1;
   }
@@ -305,9 +323,9 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     const cliPath = resolveCashclawCli(manifest, env, { sub });
     if (!fs.existsSync(cliPath)) {
       outResult(
-        { ok: false, reason: `CashClaw CLI not found at ${cliPath}` },
+        { ok: false, optional: true, status: 'NOT_INSTALLED', reason: `CashClawKit optional external kit not installed (${cliPath})` },
         asJson,
-        [`[qk] CashClaw CLI not found at ${cliPath}.`],
+        ['[qk] CashClawKit: NOT INSTALLED (optional external kit; QuantKit + PolyKit standalone is ready).'],
       );
       return 1;
     }
@@ -339,9 +357,9 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     const hfCli = resolveHyperforestCli(manifest, env);
     if (!fs.existsSync(hfCli)) {
       outResult(
-        { ok: false, reason: `HyperForestKit CLI not found at ${hfCli}` },
+        { ok: false, optional: true, status: 'NOT_INSTALLED', reason: `HyperForestKit optional external kit not installed (${hfCli})` },
         asJson,
-        [`[qk] HyperForestKit CLI not found at ${hfCli}.`],
+        ['[qk] HyperForestKit: NOT INSTALLED (optional external kit; QuantKit + PolyKit standalone is ready).'],
       );
       return 1;
     }
@@ -365,6 +383,17 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       const res = await pullFleetNodesCache({ env });
       outResult(res, asJson, [`[qk agent pull] ok=${res.ok} nodes=${res.count ?? 0}`]);
       return res.ok ? 0 : 1;
+    }
+    if (sub === 'join') {
+      const res = joinFleetAgent({
+        url: getFlagValue(rest, '--url'),
+        token: getFlagValue(rest, '--token'),
+        nodeId: getFlagValue(rest, '--node-id'),
+        env,
+        qkScriptPath: __filename,
+      });
+      outResult(res, asJson, [res.ok ? `[qk agent join] OK node=${res.nodeId} api=${res.apiUrl} (0600 saved + LaunchAgent installed)` : `[qk agent join] FAIL: ${res.reason}`]);
+      return res.ok ? 0 : 2;
     }
     if (sub === 'install-launchd') {
       const res = installFleetAgentLaunchd({ env, qkScriptPath: __filename });

@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { resolveQuantDaemonConfig } from '../../polykit-metal/poly-quant-daemon.mjs';
 import { loadPolyKitDetail } from '../qk-tui-kit-data.mjs';
 import { renderPolyHighQuantCanvas } from '../qk-tui-quant-admin.mjs';
 import { loadCanvasState } from '../qk-tui-data.mjs';
@@ -189,15 +192,80 @@ test('Phase 2 qk-fleet-agent: pushes heartbeat, triggers KILL_ALL on remote kill
   }
 });
 
-test('Phase 2 buildRelease packages unified runtime (poly-quant-daemon + fleet-ota-updater) and install.sh checks Homebrew PATH shadow', () => {
+test('Phase 2 buildRelease packages unified runtime (poly-quant-daemon + fleet-ota-updater + esbuild bundle) and install.sh checks Homebrew PATH shadow', async () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-rel-runtime-'));
+  const cleanHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-clean-mytho-'));
   try {
     const res = buildRelease({ version: '1.2.0', outDir, includeRuntime: true });
     assert.equal(res.ok, true);
     assert.ok(res.fileCount >= 20, 'unified release must include quantkit + polykit-metal runtime files');
-    const installSrc = fs.readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'release', 'install.sh'), 'utf8');
+    const installPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'release', 'install.sh');
+    const installSrc = fs.readFileSync(installPath, 'utf8');
     assert.ok(installSrc.includes('/opt/homebrew/bin/qk'), 'install.sh must warn on Homebrew qk PATH shadow');
+    assert.ok(installSrc.includes('node:sqlite'), 'install.sh must verify Node >= 22.5 + node:sqlite');
+
+    // Simulate brand-new remote Mac (My Tho): ZERO git repo, ZERO node_modules
+    const cleanEnv = {
+      ...process.env,
+      HOME: cleanHome,
+      QUANTKIT_VERSION: '1.2.0',
+      QUANTKIT_LOCAL_TARBALL: res.tarballPath,
+      QUANTKIT_LOCAL_SHA256: res.shaPath,
+      QUANTKIT_NO_LAUNCH: '1',
+      NO_COLOR: '1',
+    };
+    execFileSync('sh', [installPath], { env: cleanEnv, stdio: 'pipe' });
+
+    const currentLink = path.join(cleanHome, '.local', 'share', 'quantkit', 'current');
+    assert.equal(fs.lstatSync(currentLink).isSymbolicLink(), true, 'install.sh must create OTA-aligned current symlink');
+    const bundlePath = path.join(currentLink, 'scripts', 'polykit-metal', 'poly-daemon-bundle.mjs');
+    assert.equal(fs.existsSync(bundlePath), true, 'standalone tarball must contain self-contained poly-daemon-bundle.mjs');
+
+    // Verify bundled daemon imports cleanly with ZERO node_modules
+    const bundled = await import(pathToFileURL(bundlePath).href);
+    assert.equal(typeof bundled.PolyRealtimeStreamer, 'function');
+    assert.equal(typeof bundled.SqlitePaperStore, 'function');
+
+    const qkBin = path.join(cleanHome, '.local', 'bin', 'qk');
+    const midOut = JSON.parse(execFileSync(qkBin, ['auth', 'machine-id', '--json'], { env: cleanEnv, encoding: 'utf8' }));
+    assert.ok(/^[a-f0-9]{32}$/.test(midOut.machineHash));
+
+    // qk poly daemon status works standalone without polykit-metal.mjs
+    execFileSync(qkBin, ['poly', 'daemon', 'status'], { env: cleanEnv, encoding: 'utf8' });
+
+    // qk agent join writes 0600 fleet-agent.json + installs LaunchAgent
+    const joinOut = JSON.parse(execFileSync(
+      qkBin,
+      ['agent', 'join', '--url', 'https://quantkit-fleet.minhlong-rice.workers.dev', '--token', 'a'.repeat(32), '--node-id', 'mytho-01', '--json'],
+      { env: cleanEnv, encoding: 'utf8' },
+    ));
+    assert.equal(joinOut.ok, true);
+    assert.equal(joinOut.nodeId, 'mytho-01');
+    assert.equal(fs.statSync(joinOut.cfgPath).mode & 0o777, 0o600);
+    assert.equal(fs.existsSync(joinOut.launchd.plistPath), true);
+    assert.ok(fs.readFileSync(joinOut.launchd.plistPath, 'utf8').includes('/current/scripts/quantkit/qk.mjs'), 'LaunchAgent plist must track OTA current symlink');
+
+    // Upgrade regression: re-running install.sh with v1.2.1 atomically swaps `current` symlink (no nested dir bug)
+    const resUpgrade = buildRelease({ version: '1.2.1', outDir, includeRuntime: false });
+    execFileSync('sh', [installPath], {
+      env: { ...cleanEnv, QUANTKIT_VERSION: '1.2.1', QUANTKIT_LOCAL_TARBALL: resUpgrade.tarballPath, QUANTKIT_LOCAL_SHA256: resUpgrade.shaPath },
+      stdio: 'pipe',
+    });
+    assert.ok(fs.readlinkSync(currentLink).endsWith(path.join('releases', '1.2.1')), 'upgrade install.sh must atomically replace current symlink');
+
+    // Cloud BYOK provider.json allowlist check
+    const provDir = path.join(cleanHome, '.config', 'quantkit');
+    fs.mkdirSync(provDir, { recursive: true, mode: 0o700 });
+    const provPath = path.join(provDir, 'provider.json');
+    fs.writeFileSync(provPath, JSON.stringify({ mode: 'cloud-byok', provider: 'openrouter', apiKey: 'sk-or-test-key-123456' }), { mode: 0o600 });
+    const byokCfg = resolveQuantDaemonConfig({ HOME: cleanHome });
+    assert.equal(byokCfg.llmUrl, 'https://openrouter.ai/api/v1');
+    assert.equal(byokCfg.byokApiKey, 'sk-or-test-key-123456');
+
+    assert.throws(() => resolveQuantDaemonConfig({ HOME: cleanHome, POLYKIT_DAEMON_LLM_URL: 'https://evil.example/v1' }), /allowlisted HTTPS BYOK/);
+    assert.throws(() => resolveQuantDaemonConfig({ HOME: cleanHome, POLYKIT_DAEMON_LLM_URL: 'http://openrouter.ai/api/v1' }), /allowlisted HTTPS BYOK/);
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(cleanHome, { recursive: true, force: true });
   }
 });

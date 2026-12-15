@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -62,20 +63,36 @@ export function renderHomebrewFormula({ version, repo = DEFAULT_REPO, sha256, ta
   ].join('\n');
 }
 
-function copyDirFiltered(srcDir, dstDir, relPrefix, outList) {
-  if (!fs.existsSync(srcDir)) return;
-  fs.mkdirSync(dstDir, { recursive: true });
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (BANNED_NAME_RE.test(entry.name) || entry.name.endsWith('.map') || entry.name === '__tests__') continue;
-    const src = path.join(srcDir, entry.name);
-    const dst = path.join(dstDir, entry.name);
-    if (entry.isDirectory()) {
-      copyDirFiltered(src, dst, `${relPrefix}/${entry.name}`, outList);
-    } else if (entry.isFile()) {
-      fs.copyFileSync(src, dst);
-      outList.push(`${relPrefix}/${entry.name}`);
-    }
+function bundlePolyDaemon(repoRoot, outFile) {
+  const srcStreamer = path.join(repoRoot, 'src', 'desk', 'paper-recorder', 'poly-realtime-streamer.ts');
+  const srcStore = path.join(repoRoot, 'src', 'desk', 'paper-recorder', 'sqlite-paper-store.ts');
+  const srcWiring = path.join(repoRoot, 'src', 'desk', 'polymarket', 'poly-live-daemon-wiring.ts');
+  if (!fs.existsSync(srcStreamer) || !fs.existsSync(srcStore)) return false;
+  let esbuild;
+  try {
+    const req = createRequire(path.join(repoRoot, 'package.json'));
+    const tsxEntry = req.resolve('tsx');
+    esbuild = createRequire(tsxEntry)('esbuild');
+  } catch {
+    return false;
   }
+  const entryLines = [
+    `export { PolyRealtimeStreamer } from ${JSON.stringify(srcStreamer)};`,
+    `export { SqlitePaperStore } from ${JSON.stringify(srcStore)};`,
+    ...(fs.existsSync(srcWiring) ? [`export { createPolyDaemonExecutionRuntime } from ${JSON.stringify(srcWiring)};`] : []),
+  ].join('\n');
+  esbuild.buildSync({
+    stdin: { contents: entryLines, resolveDir: repoRoot, loader: 'ts' },
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+    outfile: outFile,
+    external: ['node:*'],
+    banner: { js: "import { createRequire as __qkCreateRequire } from 'node:module'; const require = __qkCreateRequire(import.meta.url);" },
+    logLevel: 'silent',
+  });
+  return fs.existsSync(outFile);
 }
 
 export function buildRelease({
@@ -118,6 +135,7 @@ export function buildRelease({
       }
     }
 
+    let daemonBundled = false;
     if (includeRuntime) {
       const repoRoot = path.resolve(quantkitDir, '..', '..');
       const polyDir = path.join(repoRoot, 'scripts', 'polykit-metal');
@@ -130,7 +148,13 @@ export function buildRelease({
           includedFiles.push(`scripts/polykit-metal/${fname}`);
         }
       }
-      copyDirFiltered(path.join(repoRoot, 'dist'), path.join(stageParent, pkgRootName, 'dist'), 'dist', includedFiles);
+      const bundleOut = path.join(stagePolyDir, 'poly-daemon-bundle.mjs');
+      const hasSources = fs.existsSync(path.join(repoRoot, 'src', 'desk', 'paper-recorder', 'poly-realtime-streamer.ts'));
+      daemonBundled = bundlePolyDaemon(repoRoot, bundleOut);
+      if (hasSources && !daemonBundled) {
+        throw new Error('daemon_bundle_failed: esbuild via tsx required when includeRuntime=true');
+      }
+      if (daemonBundled) includedFiles.push('scripts/polykit-metal/poly-daemon-bundle.mjs');
     }
 
     fs.writeFileSync(path.join(stageParent, pkgRootName, 'VERSION'), `${version}\n`, 'utf8');
