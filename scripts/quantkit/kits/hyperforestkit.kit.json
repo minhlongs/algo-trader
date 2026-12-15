@@ -15,5 +15,11 @@
     "cli": "../hyperforest_ai_fund/scripts/hyperforest-metal/hyperforest-metal.mjs",
     "daemon": "../hyperforest_ai_fund/start_hyperforest.py",
     "hud": "../hyperforest_ai_fund/scripts/hyperforest-metal/hyperforest-metal.mjs hud"
+  },
+  "doctrine": {
+    "role": "KY",
+    "unitLabel": "HyperForest",
+    "theater": "BN/BY/HL Perp",
+    "tabKey": "h"
   }
 }

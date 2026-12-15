@@ -13,5 +13,11 @@
   },
   "entrypoints": {
     "cli": "../trade-bot/scripts/cashclaw-metal/cashclaw-metal.mjs"
+  },
+  "doctrine": {
+    "role": "HAU_BI",
+    "unitLabel": "CashClaw",
+    "theater": "CEX Paper Lab",
+    "tabKey": "c"
   }
 }

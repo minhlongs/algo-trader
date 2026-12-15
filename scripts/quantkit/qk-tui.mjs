@@ -11,6 +11,7 @@ import { loadCanvasState } from './qk-tui-data.mjs';
 import { loadCashClawDetail, loadHyperForestDetail, loadPolyKitDetail } from './qk-tui-kit-data.mjs';
 import { getKitSopPlaybooks, renderKitCanvas } from './qk-tui-kit-cashclaw.mjs';
 import { renderHighQuantCanvas } from './qk-tui-quant-kits.mjs';
+import { renderWarRoomCanvas } from './qk-tui-war-room.mjs';
 import { normalizeLang } from './qk-tui-glossary.mjs';
 import { createLiveTracker } from './qk-tui-live.mjs';
 import {
@@ -44,6 +45,7 @@ function summarizeSopResult(stepId, res) {
 
 const VALID_KITS = new Set(['admin', 'poly', 'hyperforest', 'cashclaw']);
 const LANG_CYCLE = ['bi', 'vi', 'en'];
+const VIEW_MODES = ['non-quant', 'quant', 'war-room'];
 
 function resolveInitialKit(initialKit, entitledKits) {
   if (initialKit && VALID_KITS.has(initialKit) && initialKit !== 'admin') return initialKit;
@@ -67,7 +69,7 @@ export async function runQuantKitCanvas({
   env = process.env,
 } = {}) {
   let activeLang = normalizeLang(lang);
-  let activeViewMode = viewMode === 'quant' ? 'quant' : 'non-quant';
+  let activeViewMode = VIEW_MODES.includes(viewMode) ? viewMode : 'non-quant';
   const getCols = () => Number(cols) || process.stdout.columns || 120;
   const getRows = () => (rows !== undefined && rows !== null && rows !== '' && Number.isFinite(Number(rows)) ? Math.floor(Number(rows)) : process.stdout.isTTY ? process.stdout.rows || 36 : undefined);
   const tracker = createLiveTracker();
@@ -88,7 +90,9 @@ export async function runQuantKitCanvas({
     let frame = '';
     if (initialSop) {
       frame = renderSopDrawer(state, { sopId: initialSop, kit: startKit, cols: getCols(), lang: activeLang });
-    } else if (activeViewMode === 'quant') {
+    } else if (activeViewMode === 'war-room' && startKit === 'admin') {
+      frame = renderWarRoomCanvas(state, { cols: getCols(), rows: getRows(), compact, lang: activeLang, liveCtx, env });
+    } else if (activeViewMode === 'quant' || activeViewMode === 'war-room') {
       const detail = startKit === 'poly' ? liveCtx.polyDetail : startKit === 'hyperforest' ? liveCtx.hfDetail : startKit === 'cashclaw' ? liveCtx.ccDetail : null;
       frame = renderHighQuantCanvas(startKit, state, detail, { cols: getCols(), rows: getRows(), compact, lang: activeLang, liveCtx, env });
     } else if (startKit !== 'admin') {
@@ -107,6 +111,9 @@ export async function runQuantKitCanvas({
   let activeSopId = initialSop || 1;
   let selectedStep = 0;
   let selectedCard = 0;
+  let selectedUnitIdx = 0;
+  let activeUnitCount = Math.max(1, initState.kitManifests?.length || 3);
+  let studyOpen = false;
   let tapeFilter = 'exc'; // exc | all
   let zoomZone = 0; // 0=all, 1=zone1, 2=zone2, 3=zone3
   let busyText = '';
@@ -120,6 +127,7 @@ export async function runQuantKitCanvas({
   const draw = () => {
     if (cleanedUp) return;
     const { state, liveCtx } = buildLiveBundle(activeLang);
+    activeUnitCount = Math.max(1, state.kitManifests?.length || 3);
     let frame = '';
     if (view === 'glossary') {
       frame = renderGlossaryOverlay({ cols: getCols(), lang: activeLang });
@@ -136,7 +144,19 @@ export async function runQuantKitCanvas({
         lang: activeLang,
         busyText,
       });
-    } else if (activeViewMode === 'quant') {
+    } else if (activeViewMode === 'war-room' && activeKit === 'admin') {
+      frame = renderWarRoomCanvas(state, {
+        cols: getCols(),
+        rows: getRows(),
+        compact,
+        lang: activeLang,
+        busyText,
+        liveCtx,
+        env,
+        selectedUnitIdx,
+        studyOpen,
+      });
+    } else if (activeViewMode === 'quant' || activeViewMode === 'war-room') {
       const detail = activeKit === 'poly' ? liveCtx.polyDetail : activeKit === 'hyperforest' ? liveCtx.hfDetail : activeKit === 'cashclaw' ? liveCtx.ccDetail : null;
       frame = renderHighQuantCanvas(activeKit, state, detail, {
         cols: getCols(),
@@ -289,10 +309,17 @@ export async function runQuantKitCanvas({
         return;
       }
       if (ch === 'v' || ch === 'V') {
-        activeViewMode = activeViewMode === 'quant' ? 'non-quant' : 'quant';
+        activeViewMode = VIEW_MODES[(VIEW_MODES.indexOf(activeViewMode) + 1) % VIEW_MODES.length];
         if (view === 'detail') view = 'main';
         draw();
         return;
+      }
+      if (ch === 'i' || ch === 'I') {
+        if (activeViewMode === 'war-room') {
+          studyOpen = !studyOpen;
+          draw();
+          return;
+        }
       }
       if (ch === 'e' || ch === 'E') {
         tapeFilter = tapeFilter === 'exc' ? 'all' : 'exc';
@@ -331,10 +358,13 @@ export async function runQuantKitCanvas({
         return;
       }
       if (view === 'main') {
-        if (ch === '\t' && activeKit === 'admin') {
+        if (ch === '\t' && activeViewMode === 'war-room' && activeKit === 'admin') {
+          selectedUnitIdx = (selectedUnitIdx + 1) % activeUnitCount;
+          draw();
+        } else if (ch === '\t' && activeKit === 'admin' && activeViewMode === 'non-quant') {
           selectedCard = (selectedCard + 1) % 4;
           draw();
-        } else if ((ch === '\r' || ch === '\n') && activeKit === 'admin') {
+        } else if ((ch === '\r' || ch === '\n') && activeKit === 'admin' && activeViewMode === 'non-quant') {
           if (selectedCard === 0) activeKit = 'poly';
           else if (selectedCard === 1) activeKit = 'hyperforest';
           else if (selectedCard === 2) activeKit = 'cashclaw';

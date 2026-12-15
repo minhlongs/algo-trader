@@ -215,7 +215,11 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     const langRaw = (getFlagValue(subArgs, '--lang') || 'bi').toLowerCase();
     const lang = langRaw === 'en' || langRaw === 'vi' || langRaw === 'bi' ? langRaw : 'bi';
     const modeRaw = (getFlagValue(subArgs, '--mode') || '').toLowerCase();
-    const viewMode = subArgs.includes('--quant') || modeRaw === 'quant' || modeRaw === 'high-quant' ? 'quant' : 'non-quant';
+    const viewMode = subArgs.includes('--war-room') || modeRaw === 'war-room' || modeRaw === 'binh-phap'
+      ? 'war-room'
+      : subArgs.includes('--quant') || modeRaw === 'quant' || modeRaw === 'high-quant'
+        ? 'quant'
+        : 'non-quant';
     const sopRaw = getFlagValue(subArgs, '--sop');
     const initialSop = sopRaw && /^[1-5]$/.test(sopRaw) ? Number(sopRaw) : null;
     const colsRaw = getFlagValue(subArgs, '--cols');
