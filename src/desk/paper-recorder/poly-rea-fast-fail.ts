@@ -1,0 +1,230 @@
+/**
+ * poly-rea-fast-fail.ts — REA Fast-Fail Factory Core for PolyKit (Reverse-Engineered Alpha).
+ *
+ * Grounded in 2025-2026 empirical Polymarket public wallet forensics (`mo-money`, `RN1`, NegRisk audit):
+ *   - Favorite-only hard floor (`>= 0.50`) for quant-math arms (`barrier-vol-quant`, `crypto-candle-favorite-maker`)
+ *   - LLM Devil Gate bypass for pure quant-math arms (0ms deterministic pre-gate stays enforced)
+ *   - Uncapped $1 Dual Shadow Book (Book A: Taker pure alpha vs Book B: Strict-Cross Maker adverse selection)
+ *   - NegRisk `event_id` deduplication so sister-market conversions never inflate resolved counts
+ *   - Single-Arm Go-Live Gate (cluster-robust t-stat >= 2.5, >= 80 unique events, CLV >= +100bps)
+ */
+
+export const FAVORITE_ONLY_MIN_ENTRY_PRICE = 0.50;
+
+export const QUANT_MATH_DEVIL_EXEMPT_ARMS: ReadonlySet<string> = new Set([
+  'barrier-vol-quant',
+  'crypto-candle-favorite-maker',
+]);
+
+export interface CryptoCandleFavoriteInput {
+  readonly candleDurationSec: 300 | 900 | 3600;
+  readonly remainingSec: number;
+  readonly side: 'YES' | 'NO';
+  readonly bestBid: number;
+  readonly bestAsk: number;
+  readonly fairProbSide: number;
+  readonly minEdge?: number;
+}
+
+export interface CryptoCandleFavoriteSignal {
+  readonly enter: boolean;
+  readonly limitPrice: number;
+  readonly edgeBps: number;
+  readonly reason: string;
+}
+
+/**
+ * Reverse-engineered `mo-money` passive maker favorite rule:
+ *   - Only enter favorite side (`>= 0.50`), never sub-0.50 longshots
+ *   - Prefer late window (last 2m of 5m, last 5m of 15m, last 15m of 1h) where ROI doubles
+ *   - Post passive limit strictly below `bestAsk` (>= 1 tick) so maker fee = 0%
+ */
+export function evaluateCryptoCandleFavoriteSignal(input: CryptoCandleFavoriteInput): CryptoCandleFavoriteSignal {
+  const lateWindowSec = input.candleDurationSec === 300 ? 120 : input.candleDurationSec === 900 ? 300 : 900;
+  const minEdge = typeof input.minEdge === 'number' && Number.isFinite(input.minEdge) ? input.minEdge : 0.03;
+
+  if (!Number.isFinite(input.remainingSec) || input.remainingSec <= 5 || input.remainingSec > lateWindowSec) {
+    return { enter: false, limitPrice: 0, edgeBps: 0, reason: `outside_late_window(${input.remainingSec}s/${lateWindowSec}s)` };
+  }
+  if (
+    !Number.isFinite(input.bestBid) ||
+    !Number.isFinite(input.bestAsk) ||
+    !Number.isFinite(input.fairProbSide) ||
+    input.bestBid <= 0 ||
+    input.bestAsk >= 0.99 ||
+    input.bestBid >= input.bestAsk
+  ) {
+    return { enter: false, limitPrice: 0, edgeBps: 0, reason: 'invalid_book' };
+  }
+  const limitPrice = Math.round(Math.max(input.bestBid, Math.min(input.bestAsk - 0.01, input.fairProbSide - minEdge)) * 100) / 100;
+  if (limitPrice < FAVORITE_ONLY_MIN_ENTRY_PRICE || limitPrice >= input.bestAsk) {
+    return { enter: false, limitPrice, edgeBps: 0, reason: `below_favorite_floor_or_crossing(${limitPrice.toFixed(2)})` };
+  }
+  const edge = input.fairProbSide - limitPrice;
+  const edgeBps = Math.round(edge * 10_000);
+  if (!Number.isFinite(edge) || edge < minEdge - 1e-6) {
+    return { enter: false, limitPrice, edgeBps, reason: `edge_below_floor(${edgeBps}bps)` };
+  }
+  return { enter: true, limitPrice, edgeBps, reason: 'mo_money_late_favorite_maker' };
+}
+
+export interface DualShadowFillInput {
+  readonly limitPrice: number;
+  readonly bestAsk: number;
+  readonly takerFeeRate?: number;
+  /** Lowest traded print price observed after quote placement; strict cross requires <= limitPrice - 0.01. */
+  readonly minSubsequentTradePrice: number | null;
+  readonly outcomeWon: boolean;
+  readonly midAfter5m?: number | null;
+  readonly midAfter30m?: number | null;
+}
+
+export interface DualShadowFillResult {
+  readonly takerFillPrice: number;
+  readonly takerPnlPerDollar: number;
+  readonly makerStrictFilled: boolean;
+  readonly makerPnlPerDollar: number;
+  readonly markout5mBps: number | null;
+  readonly markout30mBps: number | null;
+}
+
+/**
+ * Uncapped $1 Dual Shadow Book:
+ *   - Book A (Taker): 100% fill at `bestAsk * (1 + takerFeeRate)` to measure raw alpha without fill-rate noise.
+ *   - Book B (Strict-Cross Maker): fills ONLY when subsequent trade print strictly crosses `limitPrice - 0.01`
+ *     to prevent optimistic queue-touch bias and measure real adverse-selection markout.
+ */
+export function evaluateDualShadowFill(input: DualShadowFillInput): DualShadowFillResult {
+  const fee = typeof input.takerFeeRate === 'number' && Number.isFinite(input.takerFeeRate) ? Math.max(0, input.takerFeeRate) : 0.01;
+  const takerFillPrice = Math.min(0.999, input.bestAsk * (1 + fee));
+  const takerPnlPerDollar = Number(((input.outcomeWon ? 1 / takerFillPrice - 1 : -1)).toFixed(4));
+
+  const makerStrictFilled =
+    typeof input.minSubsequentTradePrice === 'number' &&
+    Number.isFinite(input.minSubsequentTradePrice) &&
+    input.minSubsequentTradePrice <= input.limitPrice - 0.01 + 1e-9;
+
+  const makerPnlPerDollar = makerStrictFilled
+    ? Number((input.outcomeWon ? 1 / input.limitPrice - 1 : -1).toFixed(4))
+    : 0;
+
+  const markout5mBps =
+    makerStrictFilled && typeof input.midAfter5m === 'number' && Number.isFinite(input.midAfter5m)
+      ? Math.round((input.midAfter5m - input.limitPrice) * 10_000)
+      : null;
+  const markout30mBps =
+    makerStrictFilled && typeof input.midAfter30m === 'number' && Number.isFinite(input.midAfter30m)
+      ? Math.round((input.midAfter30m - input.limitPrice) * 10_000)
+      : null;
+
+  return { takerFillPrice: Number(takerFillPrice.toFixed(4)), takerPnlPerDollar, makerStrictFilled, makerPnlPerDollar, markout5mBps, markout30mBps };
+}
+
+/**
+ * Deduplicate NegRisk sister-market conversions by canonical `event_id` so multi-outcome
+ * conversions count as 1 independent decision rather than inflating resolved market counts.
+ */
+export function normalizeEventDedupeKey(row: {
+  readonly id: string;
+  readonly market_id: string | null;
+  readonly strategy: string | null;
+  readonly resolution_source?: string | null;
+}): string {
+  const marketId = (row.market_id ?? '').trim().toLowerCase();
+  const strat = (row.strategy ?? '').trim().toLowerCase();
+  if (strat.includes('negrisk')) {
+    const src = (row.resolution_source ?? '').trim().toLowerCase();
+    const evMatch = /event:([a-z0-9._-]+)/i.exec(src);
+    if (evMatch) return `negrisk:${evMatch[1]}`;
+    const root = marketId.split(/[:#]/)[0];
+    if (root) return `negrisk:${root}`;
+  }
+  return marketId || row.id;
+}
+
+export interface SingleArmShadowSample {
+  readonly eventId: string;
+  readonly dayKey: string;
+  readonly pnlUsd: number;
+  readonly stakeUsd: number;
+  readonly clvBps: number;
+  readonly makerQuoted: boolean;
+  readonly makerStrictFilled: boolean;
+  readonly markoutBps?: number | null;
+}
+
+export interface SingleArmGoLiveVerdict {
+  readonly status: 'GO_MICRO_LIVE' | 'KILL_EARLY' | 'COLLECTING';
+  readonly closedN: number;
+  readonly uniqueEvents: number;
+  readonly meanClvBps: number;
+  readonly clusterTStat: number;
+  readonly netRoiPct: number;
+  readonly maxDdPct: number;
+  readonly makerFillRate: number;
+  readonly avgMarkoutBps: number | null;
+  readonly failedChecks: string[];
+}
+
+export function evaluateSingleArmGoLiveGate(
+  samples: readonly SingleArmShadowSample[],
+  baseBankrollUsd = 1000,
+): SingleArmGoLiveVerdict {
+  const closedN = samples.length;
+  const uniqueEvents = new Set(samples.map((s) => s.eventId)).size;
+  const meanClvBps = closedN > 0 ? Number((samples.reduce((a, s) => a + s.clvBps, 0) / closedN).toFixed(1)) : 0;
+
+  // Cluster-robust t-statistic grouped by dayKey to eliminate same-day BTC/ETH/SOL correlation inflation
+  const byDay = new Map<string, number[]>();
+  for (const s of samples) {
+    const arr = byDay.get(s.dayKey) ?? [];
+    arr.push(s.clvBps);
+    byDay.set(s.dayKey, arr);
+  }
+  const dayMeans = [...byDay.values()].map((vals) => vals.reduce((a, b) => a + b, 0) / vals.length);
+  let clusterTStat = 0;
+  if (dayMeans.length >= 2) {
+    const grand = dayMeans.reduce((a, b) => a + b, 0) / dayMeans.length;
+    const variance = dayMeans.reduce((a, v) => a + (v - grand) ** 2, 0) / (dayMeans.length - 1);
+    const se = Math.sqrt(variance / dayMeans.length);
+    clusterTStat = se > 1e-9 ? Number((grand / se).toFixed(2)) : (grand > 0 ? 99 : 0);
+  }
+
+  const totalPnl = samples.reduce((a, s) => a + s.pnlUsd, 0);
+  const totalStake = samples.reduce((a, s) => a + Math.max(0, s.stakeUsd), 0);
+  const netRoiPct = totalStake > 0 ? Number(((totalPnl / totalStake) * 100).toFixed(2)) : 0;
+
+  let eq = baseBankrollUsd;
+  let peak = baseBankrollUsd;
+  let maxDdPct = 0;
+  for (const s of samples) {
+    eq += s.pnlUsd;
+    if (eq > peak) peak = eq;
+    const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0;
+    if (dd > maxDdPct) maxDdPct = dd;
+  }
+  maxDdPct = Number(maxDdPct.toFixed(2));
+
+  const quoted = samples.filter((s) => s.makerQuoted);
+  const filled = quoted.filter((s) => s.makerStrictFilled);
+  const makerFillRate = quoted.length > 0 ? Number((filled.length / quoted.length).toFixed(3)) : 1;
+  const markouts = filled.map((s) => s.markoutBps).filter((m): m is number => typeof m === 'number' && Number.isFinite(m));
+  const avgMarkoutBps = markouts.length > 0 ? Number((markouts.reduce((a, b) => a + b, 0) / markouts.length).toFixed(1)) : null;
+
+  const failedChecks: string[] = [];
+  if (closedN < 150) failedChecks.push(`closedN=${closedN}<150`);
+  if (uniqueEvents < 80) failedChecks.push(`uniqueEvents=${uniqueEvents}<80`);
+  if (!(meanClvBps >= 100)) failedChecks.push(`meanClvBps=${meanClvBps}<100`);
+  if (!(clusterTStat >= 2.5)) failedChecks.push(`clusterTStat=${clusterTStat}<2.5`);
+  if (!(netRoiPct > 0)) failedChecks.push(`netRoiPct=${netRoiPct}<=0`);
+  if (!(maxDdPct <= 12)) failedChecks.push(`maxDdPct=${maxDdPct}>12`);
+  if (!(makerFillRate >= 0.15)) failedChecks.push(`makerFillRate=${makerFillRate}<0.15`);
+  if (avgMarkoutBps !== null && !(avgMarkoutBps >= -20)) failedChecks.push(`avgMarkoutBps=${avgMarkoutBps}<-20`);
+
+  const earlyKill =
+    closedN >= 75 &&
+    (!(meanClvBps >= 0) || !(makerFillRate >= 0.08) || (avgMarkoutBps !== null && !(avgMarkoutBps >= -50)));
+
+  const status = failedChecks.length === 0 ? 'GO_MICRO_LIVE' : earlyKill ? 'KILL_EARLY' : 'COLLECTING';
+  return { status, closedN, uniqueEvents, meanClvBps, clusterTStat, netRoiPct, maxDdPct, makerFillRate, avgMarkoutBps, failedChecks };
+}

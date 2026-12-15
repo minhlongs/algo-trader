@@ -88,14 +88,14 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
     for (const arm of DEFAULT_ANCHOR_ACTIVE_ARMS) {
       expect(resolveDaemonEntryMode(arm)).toBe('active');
     }
-    for (const nonAnchor of ['barrier-vol-quant', 'overreaction-fade', 'endgame-bond', 'macro-consensus-arb']) {
+    for (const nonAnchor of ['catalyst-news-lag', 'overreaction-fade', 'endgame-bond', 'macro-consensus-arb']) {
       expect(resolveDaemonEntryMode(nonAnchor)).toBe('shadow');
     }
   });
 
   it('places 0%-fee resting Maker Ambush strictly below bestAsk for anchor arms', async () => {
     const now = Date.parse('2026-12-14T12:00:00Z');
-    const out = await attemptMakerOnlyDaemonEntry(store, makeCandidate({ pYes: 0.78 }), {
+    const out = await attemptMakerOnlyDaemonEntry(store, makeCandidate({ strategyArm: 'barrier-vol-quant', pYes: 0.78 }), {
       now,
       batchBooksFetcher: makeBookFetcher(0.56, 0.58, 0.42, 0.44),
       devilReviewer: makeProceedDevilReviewer(),
@@ -119,7 +119,7 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
     const now = Date.parse('2026-12-14T12:00:00Z');
     const out = await attemptMakerOnlyDaemonEntry(
       store,
-      makeCandidate({ strategyArm: 'barrier-vol-quant', conditionId: '0xcond-shadow-1', pYes: 0.8 }),
+      makeCandidate({ strategyArm: 'overreaction-fade', conditionId: '0xcond-shadow-1', pYes: 0.8 }),
       {
         now,
         batchBooksFetcher: makeBookFetcher(0.56, 0.58, 0.42, 0.44),
@@ -150,7 +150,7 @@ describe('Direct Qwen4 :8090 Quant Daemon (100% Maker-Only, No MTM Stop-Loss, An
     // Subsequent attempt on same conditionId is blocked by DB-backed dedup (zero 29x stacking)
     const dup = await attemptMakerOnlyDaemonEntry(
       store,
-      makeCandidate({ strategyArm: 'barrier-vol-quant', conditionId: '0xcond-shadow-1', pYes: 0.8 }),
+      makeCandidate({ strategyArm: 'overreaction-fade', conditionId: '0xcond-shadow-1', pYes: 0.8 }),
       {
         now: now + 120_000,
         batchBooksFetcher: makeBookFetcher(0.56, 0.58, 0.42, 0.44),
