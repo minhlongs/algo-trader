@@ -880,5 +880,32 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       expect(oracleRes.allowed).toBe(false);
       expect(oracleRes.reason).toContain('above prevailing mid');
     });
+
+    it('rejects un-oracle-backed sub-0.25 longshot base-rate-neglect claims (>2500bps) while preserving disciplined longshots and oracle claims', () => {
+      // Exact toxic pattern: NO@0.18 claiming est_prob=0.603 (raw edge 42.3%, adjEdge 39.3%)
+      const toxicNo = evaluateLongshotCalibrationGuard({
+        side: 'NO',
+        entryPrice: 0.18,
+        rawNetEdge: 0.423,
+        executionStyle: 'MAKER',
+      });
+      const blocked = checkMakerCalibrationFloor(toxicNo, 0.05, false);
+      expect(blocked.allowed).toBe(false);
+      expect(blocked.reason).toContain('base-rate neglect');
+
+      // Oracle-backed longshot remains allowed
+      const oracleAllowed = checkMakerCalibrationFloor(toxicNo, 0.05, true);
+      expect(oracleAllowed.allowed).toBe(true);
+
+      // Disciplined sub-0.25 longshot (YES@0.15, raw edge 13% -> adjEdge 10%) remains allowed
+      const disciplinedYes = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.15,
+        rawNetEdge: 0.13,
+        executionStyle: 'MAKER',
+      });
+      const allowed = checkMakerCalibrationFloor(disciplinedYes, 0.05, false);
+      expect(allowed.allowed).toBe(true);
+    });
   });
 });

@@ -440,10 +440,19 @@ export function formatLongshotCalibrationLine(res: LongshotGuardResult): string 
   return `Calibration: ${res.band} | action=${res.action} | haircut=${res.haircutBps}bps | adjEdge=${bpsOf(res.adjustedNetEdge)}bps | calEdge=${bpsOf(res.calibratedNetEdge)}bps (${res.reason})`;
 }
 
+export const MAX_UNORACLE_LONGSHOT_MAKER_EDGE = 0.25;
+
+const SUB25_LONGSHOT_BANDS: ReadonlySet<LongshotBand> = new Set([
+  'EXTREME_LONGSHOT_YES',
+  'EXTREME_LONGSHOT_NO',
+  'RETAIL_LONGSHOT_YES',
+  'RETAIL_LONGSHOT_NO',
+]);
+
 /**
  * Enforces the arm's `requiredEdge` floor against both the favorite-longshot-adjusted edge and
  * the Jon-Becker confidence-shrunk edge for MAKER-only routers when no primary-source oracle backs
- * the claim. Keeps `evaluateLongshotCalibrationGuard` wave-222 TAKER-only contracts untouched.
+ * the claim, and caps implausible un-oracle-backed sub-0.25 longshot base-rate-neglect claims.
  */
 export function checkMakerCalibrationFloor(
   guard: LongshotGuardResult,
@@ -456,6 +465,13 @@ export function checkMakerCalibrationFloor(
       allowed: false,
       effectiveEdge,
       reason: guard.reason || `maker entry rejected by calibration guard (${guard.band})`,
+    };
+  }
+  if (!hasPrimarySourceOracle && SUB25_LONGSHOT_BANDS.has(guard.band) && effectiveEdge > MAX_UNORACLE_LONGSHOT_MAKER_EDGE) {
+    return {
+      allowed: false,
+      effectiveEdge,
+      reason: `maker longshot base-rate neglect: edge ${bpsOf(effectiveEdge)}bps > ${bpsOf(MAX_UNORACLE_LONGSHOT_MAKER_EDGE)}bps cap (${guard.band}) without primary-source oracle`,
     };
   }
   if (hasPrimarySourceOracle || !Number.isFinite(requiredEdge) || requiredEdge <= 0) {
