@@ -18,7 +18,7 @@ const MAX_NODES = 500;
 const MAX_BODY_BYTES = 8192;
 const NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/;
 const VERSION_RE = /^(?!\.{1,2}$)[0-9A-Za-z][0-9A-Za-z._-]{0,31}$/;
-const TARBALL_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases\/download\//;
+const TARBALL_URL_RE = /^https:\/\/github\.com\/minhlongs\/algo-trader\/releases\/download\/qk-v[0-9A-Za-z._-]+\/[A-Za-z0-9._-]+\.tar\.gz$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
 export interface FleetManifest {
@@ -95,7 +95,8 @@ function numOrNull(v: unknown): number | null {
 
 const numOrZero = (v: unknown): number => numOrNull(v) ?? 0;
 const strShort = (v: unknown, fallback: string, maxLen = 48): string => {
-  const s = typeof v === 'string' ? v.trim() : '';
+  // eslint-disable-next-line no-control-regex
+  const s = typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f]/g, '').trim() : '';
   return s ? s.slice(0, maxLen) : fallback;
 };
 
@@ -160,9 +161,10 @@ export async function handleFleetHeartbeatPost(request: Request, env: Env): Prom
   if (!NODE_ID_RE.test(nodeId)) return jsonResponse({ ok: false, error: 'invalid_node_id' }, 400);
 
   const nowMs = Date.now();
+  const rawVer = strShort(body.version, 'unknown', 32);
   const heartbeat: FleetNodeHeartbeat = {
     nodeId,
-    version: strShort(body.version, 'unknown', 32),
+    version: VERSION_RE.test(rawVer) ? rawVer : 'unknown',
     os: strShort(body.os, 'unknown', 32),
     mode: strShort(body.mode, 'paper-daemon', 32),
     equityUsd: numOrNull(body.equityUsd),

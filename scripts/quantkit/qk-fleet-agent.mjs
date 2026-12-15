@@ -17,7 +17,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_API_URL = 'https://api.cashclaw.cc';
 const VERSION_RE = /^(?!\.{1,2}$)[0-9A-Za-z][0-9A-Za-z._-]{0,31}$/;
-const TARBALL_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases\/download\//;
+const TARBALL_URL_RE = /^https:\/\/github\.com\/minhlongs\/algo-trader\/releases\/download\/qk-v[0-9A-Za-z._-]+\/[A-Za-z0-9._-]+\.tar\.gz$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
 function readJsonSafe(filePath) {
@@ -134,15 +134,16 @@ export async function pollFleetOta({ env = process.env, fetchImpl = globalThis.f
   if (!TARBALL_URL_RE.test(tarballUrl)) return { ok: false, reason: 'invalid_manifest_tarball_url' };
   if (!SHA256_RE.test(sha256)) return { ok: false, reason: 'invalid_manifest_sha256' };
 
-  const tmpTar = path.join(os.tmpdir(), `qk-ota-${version}-${process.pid}.tar.gz`);
-  const releaseDir = path.join(stateDir, 'releases', version);
   const canaryPct = Number(manifest.canaryPct ?? 100);
   if (canaryPct <= 0) return { ok: true, action: 'canary_held', currentVersion, manifestVersion: version };
   const targetTier = canaryPct <= 1 ? 'canary1pct' : canaryPct <= 10 ? 'canary10pct' : 'full';
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-ota-'));
+  const tmpTar = path.join(tmpDir, `quantkit-v${version}.tar.gz`);
+  const releaseDir = path.join(stateDir, 'releases', version);
   try {
     const dl = await fetchImpl(tarballUrl);
     if (!dl.ok) return { ok: false, reason: `tarball_download_${dl.status}` };
-    fs.writeFileSync(tmpTar, Buffer.from(await dl.arrayBuffer()));
+    fs.writeFileSync(tmpTar, Buffer.from(await dl.arrayBuffer()), { mode: 0o600 });
     if (!verifyFileSha256(tmpTar, sha256)) return { ok: false, reason: 'sha256_mismatch' };
     fs.mkdirSync(releaseDir, { recursive: true });
     execFileSync('tar', ['-xzf', tmpTar, '-C', releaseDir, '--strip-components=1'], { stdio: 'pipe' });
@@ -154,7 +155,7 @@ export async function pollFleetOta({ env = process.env, fetchImpl = globalThis.f
     const action = otaRes.status === 'CANARY_WAIT' ? 'canary_skipped' : (otaRes.ok ? 'ota_applied' : 'ota_failed');
     return { ok: otaRes.ok || otaRes.status === 'CANARY_WAIT', action, releaseDir, otaRes };
   } finally {
-    fs.rmSync(tmpTar, { force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 

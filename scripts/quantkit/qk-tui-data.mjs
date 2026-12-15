@@ -170,7 +170,7 @@ export function loadCanvasState({
     nodes.push({
       nodeId: rn.nodeId,
       role: 'Cloud',
-      gitHeadSha: String(rn.version || 'unknown'),
+      gitHeadSha: String(rn.version || 'unknown').replace(/[^\x20-\x7e]/g, '').slice(0, 32) || 'unknown',
       exportedAtMs: rn.reportedAtMs ?? rn.daemonUpdatedAtMs ?? null,
       ageText: age.text,
       ageLevel: age.level,
