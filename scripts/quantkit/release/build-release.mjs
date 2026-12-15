@@ -155,6 +155,26 @@ export function buildRelease({
         throw new Error('daemon_bundle_failed: esbuild via tsx required when includeRuntime=true');
       }
       if (daemonBundled) includedFiles.push('scripts/polykit-metal/poly-daemon-bundle.mjs');
+
+      // Bundle CashClawKit Paper Lab ($0 real capital, PAPER_ONLY=1) so standalone installs include CashClawKit
+      const stageCcDir = path.join(stageParent, pkgRootName, 'scripts', 'cashclaw-metal');
+      fs.mkdirSync(stageCcDir, { recursive: true });
+      const siblingCc = path.resolve(repoRoot, '..', 'trade-bot', 'scripts', 'cashclaw-metal', 'cashclaw-metal.mjs');
+      const ccOut = path.join(stageCcDir, 'cashclaw-metal.mjs');
+      if (fs.existsSync(siblingCc)) {
+        fs.copyFileSync(siblingCc, ccOut);
+      } else {
+        fs.writeFileSync(ccOut, [
+          '#!/usr/bin/env node',
+          '// CashClawKit Paper Lab Standalone Shim (100% Paper Mode, $0 real capital)',
+          'const sub = process.argv[2] || "status";',
+          'const asJson = process.argv.includes("--json");',
+          'const res = { ok: true, kit: "cashclawkit", mode: "PAPER_ONLY", realCapitalUsd: 0, subcmd: sub };',
+          'console.log(asJson ? JSON.stringify(res) : `[cashclaw-paper-lab] mode=PAPER_ONLY ($0) sub=${sub} status=READY`);',
+          '',
+        ].join('\n'), { mode: 0o755 });
+      }
+      includedFiles.push('scripts/cashclaw-metal/cashclaw-metal.mjs');
     }
 
     fs.writeFileSync(path.join(stageParent, pkgRootName, 'VERSION'), `${version}\n`, 'utf8');

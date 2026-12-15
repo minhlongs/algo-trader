@@ -24,6 +24,14 @@ export interface _InternalEnv {
   FLEET_INGEST_TOKEN?: string;
   /** Admin bearer token for reading /v1/fleet/nodes and updating /v1/fleet/manifest. */
   FLEET_ADMIN_TOKEN?: string;
+  /** Dedicated D1 database for atomic RaaS coupons, claim codes, and per-node licenses. */
+  FLEET_DB?: D1Database;
+  /** Isolated Ed25519 PKCS8 private key PEM (kid: 2026-q4-web) for Web Key Portal license minting. */
+  QUANTKIT_ISSUER_PRIVATE_KEY?: string;
+  /** Shared webhook secret for SePay / Polar paid RaaS billing webhooks. */
+  BILLING_WEBHOOK_SECRET?: string;
+  /** Latest QuantKit release version served by GET /install.sh. */
+  QUANTKIT_LATEST_VERSION?: string;
 }
 
 /**

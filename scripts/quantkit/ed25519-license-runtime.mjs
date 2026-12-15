@@ -25,6 +25,11 @@ export const QUANTKIT_PUBLIC_KEYS = Object.freeze({
     'MCowBQYDK2VwAyEATLoyStsnSPig8CdcSGjtnuikeoLxg2eT0jwneBL71K0=',
     '-----END PUBLIC KEY-----',
   ].join('\n'),
+  '2026-q4-web': [
+    '-----BEGIN PUBLIC KEY-----',
+    'MCowBQYDK2VwAyEAKUTpEkguYE38a9bYQLi+ZmiUPguXxq0jpEVRhr9KDv0=',
+    '-----END PUBLIC KEY-----',
+  ].join('\n'),
 });
 
 const VALID_TIERS = new Set(['founder', 'solo', 'pro', 'desk']);
@@ -169,13 +174,24 @@ export function verifyQuantKitLicense(token, opts = {}) {
   return fail('expired', 4, 'expired past grace window (close-only)', parsed);
 }
 
-export function readAndVerifyLocalLicense({ licensePath = defaultLicensePath(), requiredKit, machineHash = computeMachineHash(), publicKeysByKid, nowSec } = {}) {
+function loadCachedRevokedJtis(licensePath) {
+  try {
+    const revPath = path.join(path.dirname(licensePath), 'revoked-jtis.json');
+    if (!fs.existsSync(revPath)) return undefined;
+    const arr = JSON.parse(fs.readFileSync(revPath, 'utf8'));
+    if (Array.isArray(arr) && arr.length > 0) return new Set(arr.filter((x) => typeof x === 'string'));
+  } catch { /* ignore */ }
+  return undefined;
+}
+
+export function readAndVerifyLocalLicense({ licensePath = defaultLicensePath(), requiredKit, machineHash = computeMachineHash(), publicKeysByKid, revokedJtis, nowSec } = {}) {
   try {
     if (!licensePath || !fs.existsSync(licensePath)) {
       return fail('missing', 7, `license file not found at ${licensePath}`);
     }
     const token = fs.readFileSync(licensePath, 'utf8').trim();
-    return verifyQuantKitLicense(token, { requiredKit, machineHash, publicKeysByKid, nowSec });
+    const effectiveRevoked = revokedJtis ?? loadCachedRevokedJtis(licensePath);
+    return verifyQuantKitLicense(token, { requiredKit, machineHash, publicKeysByKid, revokedJtis: effectiveRevoked, nowSec });
   } catch (err) {
     return fail('invalid_format', 7, err instanceof Error ? err.message : String(err));
   }

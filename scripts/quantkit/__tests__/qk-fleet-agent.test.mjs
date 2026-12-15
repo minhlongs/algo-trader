@@ -220,6 +220,7 @@ test('Phase 2 buildRelease packages unified runtime (poly-quant-daemon + fleet-o
     assert.equal(fs.lstatSync(currentLink).isSymbolicLink(), true, 'install.sh must create OTA-aligned current symlink');
     const bundlePath = path.join(currentLink, 'scripts', 'polykit-metal', 'poly-daemon-bundle.mjs');
     assert.equal(fs.existsSync(bundlePath), true, 'standalone tarball must contain self-contained poly-daemon-bundle.mjs');
+    assert.equal(fs.existsSync(path.join(currentLink, 'scripts', 'cashclaw-metal', 'cashclaw-metal.mjs')), true, 'standalone tarball must bundle CashClawKit Paper Lab');
 
     // Verify bundled daemon imports cleanly with ZERO node_modules
     const bundled = await import(pathToFileURL(bundlePath).href);
@@ -245,6 +246,11 @@ test('Phase 2 buildRelease packages unified runtime (poly-quant-daemon + fleet-o
     assert.equal(fs.existsSync(joinOut.launchd.plistPath), true);
     assert.ok(fs.readFileSync(joinOut.launchd.plistPath, 'utf8').includes('/current/scripts/quantkit/qk.mjs'), 'LaunchAgent plist must track OTA current symlink');
 
+    // Verify qk kit install cashclaw succeeds on standalone install (before includeRuntime:false upgrade)
+    const ccInstall = JSON.parse(execFileSync(qkBin, ['kit', 'install', 'cashclaw', '--json'], { env: cleanEnv, encoding: 'utf8' }));
+    assert.equal(ccInstall.ok, true);
+    assert.equal(ccInstall.mode, 'PAPER_ONLY');
+
     // Upgrade regression: re-running install.sh with v1.2.1 atomically swaps `current` symlink (no nested dir bug)
     const resUpgrade = buildRelease({ version: '1.2.1', outDir, includeRuntime: false });
     execFileSync('sh', [installPath], {
@@ -253,11 +259,11 @@ test('Phase 2 buildRelease packages unified runtime (poly-quant-daemon + fleet-o
     });
     assert.ok(fs.readlinkSync(currentLink).endsWith(path.join('releases', '1.2.1')), 'upgrade install.sh must atomically replace current symlink');
 
-    // Cloud BYOK provider.json allowlist check
+    // Cloud BYOK provider.json allowlist check (supports both `mode` and legacy `brain` key)
     const provDir = path.join(cleanHome, '.config', 'quantkit');
     fs.mkdirSync(provDir, { recursive: true, mode: 0o700 });
     const provPath = path.join(provDir, 'provider.json');
-    fs.writeFileSync(provPath, JSON.stringify({ mode: 'cloud-byok', provider: 'openrouter', apiKey: 'sk-or-test-key-123456' }), { mode: 0o600 });
+    fs.writeFileSync(provPath, JSON.stringify({ brain: 'cloud-byok', provider: 'openrouter', apiKey: 'sk-or-test-key-123456' }), { mode: 0o600 });
     const byokCfg = resolveQuantDaemonConfig({ HOME: cleanHome });
     assert.equal(byokCfg.llmUrl, 'https://openrouter.ai/api/v1');
     assert.equal(byokCfg.byokApiKey, 'sk-or-test-key-123456');

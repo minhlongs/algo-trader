@@ -71,6 +71,11 @@ export const DEFAULT_QUANTKIT_PUBLIC_KEYS: Readonly<Record<string, string>> = Ob
     'MCowBQYDK2VwAyEATLoyStsnSPig8CdcSGjtnuikeoLxg2eT0jwneBL71K0=',
     '-----END PUBLIC KEY-----',
   ].join('\n'),
+  '2026-q4-web': [
+    '-----BEGIN PUBLIC KEY-----',
+    'MCowBQYDK2VwAyEAKUTpEkguYE38a9bYQLi+ZmiUPguXxq0jpEVRhr9KDv0=',
+    '-----END PUBLIC KEY-----',
+  ].join('\n'),
 });
 
 const VALID_TIERS = new Set<string>(['founder', 'solo', 'pro', 'desk']);

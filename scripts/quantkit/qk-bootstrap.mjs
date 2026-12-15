@@ -11,9 +11,73 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 export const DEFAULT_HF_GGUF_URL = 'https://huggingface.co/unsloth/Qwen3-30B-A3B-GGUF/resolve/main/Qwen3-30B-A3B-Q4_K_M.gguf';
+export const LIGHT_HF_GGUF_URL = 'https://huggingface.co/unsloth/Qwen3-30B-A3B-GGUF/resolve/main/Qwen3-30B-A3B-Q3_K_M.gguf';
+
+export function selectGgufUrlForRam(ramGb, env = process.env) {
+  if (env.QUANTKIT_MODEL_URL) return env.QUANTKIT_MODEL_URL;
+  return Number(ramGb) >= 48 ? DEFAULT_HF_GGUF_URL : LIGHT_HF_GGUF_URL;
+}
+
+const xmlEscape = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+export function resolveLlamaServerBin(env = process.env) {
+  const home = env.HOME || os.homedir();
+  const candidates = [
+    env.QUANTKIT_LLAMA_BIN,
+    path.join(home, '.local', 'share', 'quantkit', 'runtime', 'llama', 'llama-server'),
+    '/opt/homebrew/bin/llama-server',
+    '/usr/local/bin/llama-server',
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  const found = spawnSync('sh', ['-c', 'command -v llama-server'], { encoding: 'utf8' });
+  return found.status === 0 ? found.stdout.trim() : null;
+}
+
+export function installLlamaServerLaunchd({ env = process.env, modelPath, llamaBin, loadLaunchd = true } = {}) {
+  const home = env.HOME || os.homedir();
+  const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
+  const bin = llamaBin || resolveLlamaServerBin(env);
+  if (!bin) return { ok: false, reason: 'llama_server_not_found' };
+  if (!modelPath || !fs.existsSync(modelPath)) return { ok: false, reason: 'model_not_found' };
+
+  const label = 'com.quantkit.llama-server';
+  const plistPath = path.join(home, 'Library', 'LaunchAgents', `${label}.plist`);
+  const logDir = path.join(stateDir, 'logs');
+  fs.mkdirSync(path.dirname(plistPath), { recursive: true });
+  fs.mkdirSync(logDir, { recursive: true });
+  const args = [bin, '-m', modelPath, '--host', '127.0.0.1', '--port', '8090', '--ctx-size', '32768', '--parallel', '2', '-ngl', '99'];
+  const argsXml = args.map((a) => `    <string>${xmlEscape(a)}</string>`).join('\n');
+  const plist = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    `  <key>Label</key><string>${label}</string>`,
+    `  <key>ProgramArguments</key><array>\n${argsXml}\n  </array>`,
+    '  <key>RunAtLoad</key><true/>',
+    '  <key>KeepAlive</key><true/>',
+    `  <key>StandardOutPath</key><string>${xmlEscape(path.join(logDir, 'llama-server.out.log'))}</string>`,
+    `  <key>StandardErrorPath</key><string>${xmlEscape(path.join(logDir, 'llama-server.err.log'))}</string>`,
+    '</dict></plist>',
+    '',
+  ].join('\n');
+  fs.writeFileSync(plistPath, plist, 'utf8');
+
+  let bootstrapped = false;
+  if (loadLaunchd && process.platform === 'darwin' && typeof process.getuid === 'function' && path.resolve(home) === path.resolve(os.homedir())) {
+    const domain = `gui/${process.getuid()}`;
+    try { execFileSync('launchctl', ['bootout', `${domain}/${label}`], { stdio: 'ignore' }); } catch { /* not loaded */ }
+    try {
+      execFileSync('launchctl', ['bootstrap', domain, plistPath], { stdio: 'ignore' });
+      bootstrapped = true;
+    } catch { /* non-fatal */ }
+  }
+  return { ok: true, label, plistPath, bin, modelPath, bootstrapped };
+}
 
 const BYOK_ENDPOINTS = Object.freeze({
   openrouter: 'https://openrouter.ai/api/v1',
@@ -143,10 +207,10 @@ export async function runFirstRunBootstrap({
       ? (choice === '2' ? 'cloud-byok' : choice === '3' ? 'observer' : 'local-metal')
       : (choice === '2' ? 'observer' : choice === '3' ? 'local-metal' : 'cloud-byok');
 
-    let config = { brain, configuredAt: new Date().toISOString() };
+    let config = { mode: brain, brain, configuredAt: new Date().toISOString() };
     if (brain === 'local-metal') {
       const modelDir = path.join(env.HOME || os.homedir(), '.local', 'share', 'quantkit', 'models');
-      const modelUrl = env.QUANTKIT_MODEL_URL || DEFAULT_HF_GGUF_URL;
+      const modelUrl = selectGgufUrlForRam(hw.ramGb, env);
       if (!/^https:\/\/[^\s]+$/i.test(modelUrl)) throw new Error('invalid_model_url_https_required');
       const modelPath = path.join(modelDir, path.basename(modelUrl.split('?')[0]) || 'qwen4.gguf');
       if (hw.metal8090Up) {
@@ -162,6 +226,10 @@ export async function runFirstRunBootstrap({
           if (!runCmdFn('curl', ['-fL', '-C', '-', '-o', modelPath, '--', modelUrl])) {
             write('[qk] Warning: model download incomplete — re-run `qk setup` to resume.');
           }
+        }
+        if (fs.existsSync(modelPath)) {
+          const ld = installLlamaServerLaunchd({ env, modelPath });
+          if (ld.ok) write(`[qk] Installed llama-server LaunchAgent (:8090) -> ${ld.plistPath}`);
         }
       }
       config = { ...config, endpoint: 'http://127.0.0.1:8090/v1', modelPath };

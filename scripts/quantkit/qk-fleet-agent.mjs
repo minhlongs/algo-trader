@@ -113,6 +113,10 @@ export async function pollFleetOta({ env = process.env, fetchImpl = globalThis.f
   const res = await fetchImpl(`${cfg.apiUrl}/v1/fleet/manifest`, { method: 'GET' });
   if (!res.ok) return { ok: false, status: res.status, reason: 'manifest_fetch_failed' };
   const manifest = (await res.json().catch(() => ({})))?.manifest || {};
+  if (Array.isArray(manifest.revokedJtis)) {
+    const cleanRevoked = manifest.revokedJtis.filter((x) => typeof x === 'string' && x.length > 0 && x.length <= 64);
+    writeAtomic0600(path.join(stateDir, 'revoked-jtis.json'), cleanRevoked);
+  }
 
   if (manifest.killSwitch === true) {
     const flagPath = env.QUANTKIT_KILL_ALL_FLAG || path.join(stateDir, 'KILL_ALL.flag');
@@ -188,7 +192,7 @@ export function joinFleetAgent({ url, token, nodeId, env = process.env, qkScript
   return { ok: true, nodeId: cleanId, apiUrl, cfgPath, launchd };
 }
 
-export function installFleetAgentLaunchd({ env = process.env, qkScriptPath } = {}) {
+export function installFleetAgentLaunchd({ env = process.env, qkScriptPath, loadLaunchd = true } = {}) {
   const home = env.HOME || os.homedir();
   const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
   const label = 'com.quantkit.fleet-agent';
@@ -213,5 +217,14 @@ export function installFleetAgentLaunchd({ env = process.env, qkScriptPath } = {
     '',
   ].join('\n');
   fs.writeFileSync(plistPath, plist, 'utf8');
-  return { ok: true, label, plistPath, startIntervalSec: 300 };
+  let bootstrapped = false;
+  if (loadLaunchd && process.platform === 'darwin' && typeof process.getuid === 'function' && path.resolve(home) === path.resolve(os.homedir())) {
+    const domain = `gui/${process.getuid()}`;
+    try { execFileSync('launchctl', ['bootout', `${domain}/${label}`], { stdio: 'ignore' }); } catch { /* not loaded */ }
+    try {
+      execFileSync('launchctl', ['bootstrap', domain, plistPath], { stdio: 'ignore' });
+      bootstrapped = true;
+    } catch { /* non-fatal in headless CI */ }
+  }
+  return { ok: true, label, plistPath, bootstrapped, startIntervalSec: 300 };
 }
