@@ -8,8 +8,10 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCanvasState } from './qk-tui-data.mjs';
-import { loadKitCanvasDetail } from './qk-tui-kit-data.mjs';
+import { loadCashClawDetail, loadHyperForestDetail, loadPolyKitDetail } from './qk-tui-kit-data.mjs';
 import { getKitSopPlaybooks, renderKitCanvas } from './qk-tui-kit-cashclaw.mjs';
+import { normalizeLang } from './qk-tui-glossary.mjs';
+import { createLiveTracker } from './qk-tui-live.mjs';
 import {
   renderCardDetail,
   renderGlossaryOverlay,
@@ -40,38 +42,59 @@ function summarizeSopResult(stepId, res) {
 }
 
 const VALID_KITS = new Set(['admin', 'poly', 'hyperforest', 'cashclaw']);
+const LANG_CYCLE = ['bi', 'vi', 'en'];
+
+function resolveInitialKit(initialKit, entitledKits) {
+  if (initialKit && VALID_KITS.has(initialKit) && initialKit !== 'admin') return initialKit;
+  if (initialKit === 'admin') return 'admin';
+  // Solo 1-kit RaaS customer with no explicit --kit opens directly into their kit
+  if (Array.isArray(entitledKits) && entitledKits.length === 1) return entitledKits[0];
+  return 'admin';
+}
 
 export async function runQuantKitCanvas({
   repoRoot,
   qkScriptPath = DEFAULT_QK_PATH,
   once = false,
   compact = false,
-  lang = 'vi',
+  lang = 'bi',
   initialSop = null,
-  initialKit = 'admin',
+  initialKit = null,
   cols,
   env = process.env,
 } = {}) {
-  const normLang = lang === 'en' ? 'en' : 'vi';
-  const startKit = VALID_KITS.has(initialKit) ? initialKit : 'admin';
+  let activeLang = normalizeLang(lang);
   const getCols = () => Number(cols) || process.stdout.columns || 120;
+  const tracker = createLiveTracker();
+
+  const buildLiveBundle = (curLang) => {
+    const state = loadCanvasState({ repoRoot, env, lang: curLang });
+    const opts = { repoRoot, env, nowMs: state.nowMs, lang: curLang };
+    const polyDetail = loadPolyKitDetail(state, opts);
+    const hfDetail = loadHyperForestDetail(state, opts);
+    const ccDetail = loadCashClawDetail(state, opts);
+    const live = tracker.sample({ polyDetail, hfDetail, ccDetail, nowMs: state.nowMs });
+    return { state, liveCtx: { polyDetail, hfDetail, ccDetail, live } };
+  };
 
   if (once || !process.stdin.isTTY || !process.stdout.isTTY) {
-    const state = loadCanvasState({ repoRoot, env, lang: normLang });
+    const { state, liveCtx } = buildLiveBundle(activeLang);
+    const startKit = resolveInitialKit(initialKit, state.entitledKits);
     let frame = '';
     if (initialSop) {
-      frame = renderSopDrawer(state, { sopId: initialSop, kit: startKit, cols: getCols(), lang: normLang });
+      frame = renderSopDrawer(state, { sopId: initialSop, kit: startKit, cols: getCols(), lang: activeLang });
     } else if (startKit !== 'admin') {
-      const detail = loadKitCanvasDetail(startKit, state, { repoRoot, env, nowMs: state.nowMs, lang: normLang });
-      frame = renderKitCanvas(startKit, state, detail, { cols: getCols(), compact, lang: normLang });
+      const detail = startKit === 'poly' ? liveCtx.polyDetail : startKit === 'hyperforest' ? liveCtx.hfDetail : liveCtx.ccDetail;
+      frame = renderKitCanvas(startKit, state, detail, { cols: getCols(), compact, lang: activeLang, liveCtx });
     } else {
-      frame = renderMainCanvas(state, { cols: getCols(), compact, lang: normLang });
+      frame = renderMainCanvas(state, { cols: getCols(), compact, lang: activeLang, liveCtx });
     }
     process.stdout.write(`${frame}\n`);
     return 0;
   }
 
-  let activeKit = startKit;
+  const initState = loadCanvasState({ repoRoot, env, lang: activeLang });
+  let activeKit = resolveInitialKit(initialKit, initState.entitledKits);
   let view = initialSop ? 'sop' : 'main'; // main | sop | detail | glossary
   let activeSopId = initialSop || 1;
   let selectedStep = 0;
@@ -86,12 +109,12 @@ export async function runQuantKitCanvas({
 
   const draw = () => {
     if (cleanedUp) return;
-    const state = loadCanvasState({ repoRoot, env, lang: normLang });
+    const { state, liveCtx } = buildLiveBundle(activeLang);
     let frame = '';
     if (view === 'glossary') {
-      frame = renderGlossaryOverlay({ cols: getCols(), lang: normLang });
+      frame = renderGlossaryOverlay({ cols: getCols(), lang: activeLang });
     } else if (view === 'detail') {
-      frame = renderCardDetail(state, { cardIndex: selectedCard, cols: getCols(), lang: normLang });
+      frame = renderCardDetail(state, { cardIndex: selectedCard, cols: getCols(), lang: activeLang });
     } else if (view === 'sop') {
       frame = renderSopDrawer(state, {
         sopId: activeSopId,
@@ -100,24 +123,26 @@ export async function runQuantKitCanvas({
         stepResults,
         confirmState,
         cols: getCols(),
-        lang: normLang,
+        lang: activeLang,
         busyText,
       });
     } else if (activeKit !== 'admin') {
-      const detail = loadKitCanvasDetail(activeKit, state, { repoRoot, env, nowMs: state.nowMs, lang: normLang });
+      const detail = activeKit === 'poly' ? liveCtx.polyDetail : activeKit === 'hyperforest' ? liveCtx.hfDetail : liveCtx.ccDetail;
       frame = renderKitCanvas(activeKit, state, detail, {
         cols: getCols(),
         compact,
-        lang: normLang,
+        lang: activeLang,
         busyText,
+        liveCtx,
       });
     } else {
       frame = renderMainCanvas(state, {
         cols: getCols(),
         compact,
-        lang: normLang,
+        lang: activeLang,
         selectedCard,
         busyText,
+        liveCtx,
       });
     }
     const cleared = frame
@@ -129,7 +154,7 @@ export async function runQuantKitCanvas({
 
   const runSingleStep = async (sopId, step) => {
     if (cleanedUp) return;
-    busyText = normLang === 'en' ? `Running ${step.id}...` : `Dang chay ${step.id}...`;
+    busyText = activeLang === 'en' ? `Running ${step.id}...` : `Đang chạy ${step.id}...`;
     draw();
     const res = await runQkSubcommandAsync(qkScriptPath, step.qkArgs, {
       env,
@@ -213,7 +238,7 @@ export async function runQuantKitCanvas({
           } else {
             stepResults[pending.step.id] = {
               ok: false,
-              summary: normLang === 'en' ? 'Cancelled (confirmation mismatch)' : 'Da huy (go sai tu xac nhan)',
+              summary: activeLang === 'en' ? 'Cancelled (confirmation mismatch)' : 'Đã hủy (gõ sai từ xác nhận)',
             };
             draw();
           }
@@ -232,6 +257,11 @@ export async function runQuantKitCanvas({
       }
 
       if (ch === 'q' || ch === 'Q') return cleanup(0);
+      if (ch === 'l' || ch === 'L') {
+        activeLang = LANG_CYCLE[(LANG_CYCLE.indexOf(activeLang) + 1) % LANG_CYCLE.length];
+        draw();
+        return;
+      }
       if (ch === '0') { activeKit = 'admin'; view = 'main'; draw(); return; }
       if (ch === 'p' || ch === 'P') { activeKit = 'poly'; view = 'main'; draw(); return; }
       if (ch === 'h' || ch === 'H') { activeKit = 'hyperforest'; view = 'main'; draw(); return; }
@@ -275,8 +305,8 @@ export async function runQuantKitCanvas({
         return;
       }
       if (view === 'sop') {
-        const state = loadCanvasState({ repoRoot, env, lang: normLang });
-        const sop = getKitSopPlaybooks(activeKit, state, normLang).find((p) => p.id === activeSopId);
+        const state = loadCanvasState({ repoRoot, env, lang: activeLang });
+        const sop = getKitSopPlaybooks(activeKit, state, activeLang).find((p) => p.id === activeSopId);
         if (!sop) return;
         if (ch === '\x1b[A' || ch === 'k') {
           selectedStep = (selectedStep - 1 + sop.steps.length) % sop.steps.length;
@@ -307,7 +337,7 @@ export async function runQuantKitCanvas({
     process.on('SIGINT', onSig);
     process.on('SIGTERM', onSig);
     draw();
-    timer = setInterval(draw, 3000);
+    timer = setInterval(draw, 1000);
     timer.unref?.();
   });
 }

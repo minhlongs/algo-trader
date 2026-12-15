@@ -7,6 +7,7 @@ import path from 'node:path';
 import { evaluateFleetStatus, formatBrierHuman, formatSyncAge } from '../qk-tui-glossary.mjs';
 import { loadCanvasState } from '../qk-tui-data.mjs';
 import {
+  displayWidth,
   renderCardDetail,
   renderGlossaryOverlay,
   renderMainCanvas,
@@ -15,6 +16,8 @@ import {
 } from '../qk-tui-render.mjs';
 import { loadKitCanvasDetail } from '../qk-tui-kit-data.mjs';
 import { getKitSopPlaybooks, renderKitCanvas } from '../qk-tui-kit-cashclaw.mjs';
+import { createLiveTracker, readJsonCached } from '../qk-tui-live.mjs';
+import { renderTopTabBar } from '../qk-tui-primitives.mjs';
 import { appendSopAudit, getSopPlaybooks, validateTwoStepConfirm } from '../qk-tui-sops.mjs';
 import { spawnSync } from 'node:child_process';
 
@@ -24,7 +27,7 @@ function mkTempDir(prefix) {
 
 test('glossary never renders null/low-N Brier as 0.00 and prioritizes KILL_ALL > P0_BUG > STALE', () => {
   const brierNull = formatBrierHuman(null, 0, 'vi');
-  assert.match(brierNull, /Chua du mau/);
+  assert.match(brierNull, /Chưa đủ mẫu/);
   assert.doesNotMatch(brierNull, /0\.00/);
 
   const brierLowN = formatBrierHuman(0.12, 10, 'en');
@@ -227,8 +230,64 @@ test('3 dedicated sub-kit canvases (poly, hyperforest, cashclaw) handle missing 
         encoding: 'utf8',
       });
       assert.equal(res.status, 0, `${kit} canvas --once failed: ${res.stderr}`);
-      assert.ok(res.stdout.includes('[0] ADMIN SUM'));
+      assert.ok(res.stdout.includes('LIVE TAPE ▸'));
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Unicode NFC/NFD displayWidth aligns strictly to exact cols across bi/vi/en, LiveTracker handles rates/restarts, and readJsonCached holds last-good on partial write', () => {
+  const dir = mkTempDir('qk-nasdaq-');
+  try {
+    // 1. NFC vs NFD Vietnamese displayWidth invariance
+    const nfc = 'Độ chuẩn AI Tiếng Việt (Brier)';
+    const nfd = nfc.normalize('NFD');
+    assert.equal(displayWidth(nfd), displayWidth(nfc));
+
+    // 2. Solo 1-kit entitlement hides unrelated tabs
+    const soloBar = stripAnsi(renderTopTabBar('poly', '[PAPER $0]', 80, { lang: 'bi', entitledKits: ['poly'] }));
+    assert.equal(displayWidth(soloBar), 80);
+    assert.ok(soloBar.includes('[p] POLYKIT'));
+    assert.ok(!soloBar.includes('[h] HYPERFOREST'));
+    assert.ok(!soloBar.includes('[c] CASHCLAW'));
+
+    // 3. Exact displayWidth(line) === cols across 40/80/120 x bi/vi/en with NFD input
+    const state = loadCanvasState({ repoRoot: dir, env: { ...process.env, HOME: dir, QUANTKIT_STATE_DIR: path.join(dir, 's'), QUANTKIT_FLEET_LAKE_DIR: path.join(dir, 'l') }, lang: 'bi' });
+    const polyDetail = { pid: 123, mode: 'paper', paused: false, llmModel: 'Qwen4', trackedMarkets: 82, openTrades: 99, wsMessages: 3760000, binanceTicks: 3270000, qwenCalibrations: 262, sniperEntries: 0, heartbeatAgeText: '0 phút trước', heartbeatLevel: 'SAFE', sessionSeq: 1, lastMode: 'scan', lastSummary: nfd, consecutiveZeroTradeTurns: 2 };
+    for (const cols of [120, 80, 40]) {
+      for (const lang of ['bi', 'vi', 'en']) {
+        const frame = renderMainCanvas(state, { cols, lang, liveCtx: { polyDetail } });
+        for (const line of frame.split('\n')) {
+          assert.equal(displayWidth(line), cols, `Admin ${lang} @${cols} misaligned: got ${displayWidth(line)}`);
+        }
+        const pFrame = renderKitCanvas('poly', state, polyDetail, { cols, lang, liveCtx: { polyDetail } });
+        for (const line of pFrame.split('\n')) {
+          assert.equal(displayWidth(line), cols, `Poly ${lang} @${cols} misaligned: got ${displayWidth(line)}`);
+        }
+      }
+    }
+
+    // 4. LiveTracker: rate calculation, hold window, daemon-restart guard, MTM delta
+    const tracker = createLiveTracker({ holdMs: 15_000, staleMs: 30_000 });
+    const s1 = tracker.sample({ polyDetail: { wsMessages: 1000, binanceTicks: 500, qwenCalibrations: 10 }, hfDetail: { cycles: 100 }, ccDetail: { openMtmUsd: 10 }, nowMs: 1000 });
+    assert.equal(s1.ws.ratePerSec, 0);
+    const s2 = tracker.sample({ polyDetail: { wsMessages: 1500, binanceTicks: 700, qwenCalibrations: 10 }, hfDetail: { cycles: 110 }, ccDetail: { openMtmUsd: 12.5 }, nowMs: 2000 });
+    assert.equal(s2.ws.ratePerSec, 500);
+    assert.equal(s2.mtmDelta, 2.5);
+    // Hold window keeps rate when file hasn't flushed at t=4000
+    const s3 = tracker.sample({ polyDetail: { wsMessages: 1500, binanceTicks: 700, qwenCalibrations: 10 }, hfDetail: { cycles: 110 }, ccDetail: { openMtmUsd: 12.5 }, nowMs: 4000 });
+    assert.equal(s3.ws.ratePerSec, 500);
+    // Daemon restart (counter drops) resets to 0 cleanly (never negative)
+    const s4 = tracker.sample({ polyDetail: { wsMessages: 50, binanceTicks: 10, qwenCalibrations: 0 }, hfDetail: { cycles: 1 }, ccDetail: { openMtmUsd: 12.5 }, nowMs: 5000 });
+    assert.equal(s4.ws.ratePerSec, 0);
+
+    // 5. readJsonCached holds last-good JSON if file is mid-write (corrupted/partial)
+    const jPath = path.join(dir, 'live.json');
+    fs.writeFileSync(jPath, JSON.stringify({ ok: true, seq: 7 }));
+    assert.deepEqual(readJsonCached(jPath), { ok: true, seq: 7 });
+    fs.writeFileSync(jPath, '{"ok": true, "seq":'); // partial write (different size)
+    assert.deepEqual(readJsonCached(jPath), { ok: true, seq: 7 });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -10,14 +10,38 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { defaultFleetConfigPath, defaultFleetLakeDir, loadFleetConfig, NODE_ID_RE } from './fleet-sync.mjs';
+import { defaultLicensePath, readAndVerifyLocalLicense } from './ed25519-license-runtime.mjs';
 import { formatSyncAge } from './qk-tui-glossary.mjs';
+import { countJsonlClosedRoundTripsCached, readJsonCached } from './qk-tui-live.mjs';
 
-function readJsonSafe(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return null;
+const KIT_ID_MAP = {
+  polykit: 'poly',
+  hyperforestkit: 'hyperforest',
+  cashclawkit: 'cashclaw',
+};
+
+let cachedLicenseMeta = { path: null, mtimeMs: -1, size: -1, kits: ['poly', 'hyperforest', 'cashclaw'] };
+
+function resolveEntitledKits(env) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const licPath = defaultLicensePath(env);
+    let stat;
+    try {
+      stat = fs.statSync(licPath);
+    } catch {
+      return ['poly', 'hyperforest', 'cashclaw'];
+    }
+    if (cachedLicenseMeta.path === licPath && cachedLicenseMeta.mtimeMs === stat.mtimeMs && cachedLicenseMeta.size === stat.size) {
+      return cachedLicenseMeta.kits;
+    }
+    const lic = readAndVerifyLocalLicense({ licensePath: licPath });
+    const rawKits = Array.isArray(lic?.claims?.kits) ? lic.claims.kits : [];
+    const mapped = rawKits.map((k) => KIT_ID_MAP[String(k).toLowerCase()]).filter(Boolean);
+    const kits = mapped.length > 0 ? Array.from(new Set(mapped)) : ['poly', 'hyperforest', 'cashclaw'];
+    cachedLicenseMeta = { path: licPath, mtimeMs: stat.mtimeMs, size: stat.size, kits };
+    return kits;
   } catch {
-    return null;
+    return ['poly', 'hyperforest', 'cashclaw'];
   }
 }
 
@@ -56,35 +80,6 @@ function findLatestBackupSummary(homeDir, env = process.env) {
   }
 }
 
-function countJsonlClosedRoundTrips(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return 0;
-  try {
-    const lines = fs.readFileSync(filePath, 'utf8').trim().split('\n').filter(Boolean);
-    let count = 0;
-    for (const line of lines) {
-      try {
-        const row = JSON.parse(line);
-        const ev = String(row.event || row.event_type || row.status || '').toUpperCase();
-        const rawPnl = row.net_pnl_usd ?? row.pnl_usd;
-        const hasFinitePnl =
-          rawPnl !== null &&
-          rawPnl !== undefined &&
-          rawPnl !== '' &&
-          typeof rawPnl !== 'boolean' &&
-          Number.isFinite(Number(rawPnl));
-        if (ev.includes('CLOSE') || ev.includes('EXIT') || hasFinitePnl) {
-          count += 1;
-        }
-      } catch {
-        // skip malformed line
-      }
-    }
-    return count;
-  } catch {
-    return 0;
-  }
-}
-
 function weightedAverage(nodes, getVal) {
   let num = 0;
   let den = 0;
@@ -112,14 +107,15 @@ export function loadCanvasState({
   const lakeDir = defaultFleetLakeDir(env);
   const killFlagPath = env.QUANTKIT_KILL_ALL_FLAG || path.join(qkStateDir, 'KILL_ALL.flag');
   const killAllActive = fs.existsSync(killFlagPath);
-  const killPayload = killAllActive ? readJsonSafe(killFlagPath) : null;
+  const killPayload = killAllActive ? readJsonCached(killFlagPath) : null;
 
   const isLive =
     String(env.POLYKIT_EXECUTION_MODE || 'paper').trim().toLowerCase() === 'live' &&
     env.LIVE_TRADING_ENABLED === 'true';
 
   const dossierPath = path.join(lakeDir, 'dossiers', 'latest-research-dossier.json');
-  const dossier = readJsonSafe(dossierPath);
+  const dossier = readJsonCached(dossierPath);
+  const entitledKits = resolveEntitledKits(env);
 
   const fleetCfg = loadFleetConfig(defaultFleetConfigPath(env));
   const remoteTargets = fleetCfg.ok
@@ -134,9 +130,9 @@ export function loadCanvasState({
     const nodeBugs = p0Bugs.filter((b) => b.nodeId === n.nodeId).length;
     const safeNodeId = NODE_ID_RE.test(String(n.nodeId || '')) ? String(n.nodeId) : null;
     const nodeDir = safeNodeId ? path.join(lakeDir, 'nodes', safeNodeId) : null;
-    const hfState = nodeDir ? readJsonSafe(path.join(nodeDir, 'hf-shadow-state.json')) : null;
-    const hfRoundTrips = nodeDir ? countJsonlClosedRoundTrips(path.join(nodeDir, 'hf-shadow-trades.jsonl')) : 0;
-    const ccTel = nodeDir ? readJsonSafe(path.join(nodeDir, 'cc-binh-phap-telemetry.json')) : null;
+    const hfState = nodeDir ? readJsonCached(path.join(nodeDir, 'hf-shadow-state.json')) : null;
+    const hfRoundTrips = nodeDir ? countJsonlClosedRoundTripsCached(path.join(nodeDir, 'hf-shadow-trades.jsonl')) : 0;
+    const ccTel = nodeDir ? readJsonCached(path.join(nodeDir, 'cc-binh-phap-telemetry.json')) : null;
     return {
       nodeId: safeNodeId || 'invalid-node',
       role: safeNodeId === 'node1-local' ? 'Controller' : 'Worker',
@@ -171,6 +167,7 @@ export function loadCanvasState({
     nowMs,
     repoRoot,
     isLive,
+    entitledKits,
     killAllActive,
     killReason: killPayload?.reason || null,
     dossier,
