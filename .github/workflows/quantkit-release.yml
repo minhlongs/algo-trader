@@ -102,10 +102,12 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           VER: ${{ needs.build-and-verify.outputs.version }}
         run: |
           gh release create "$TAG" \
+            --repo "$REPO" \
             "/tmp/qk-release/quantkit-v${VER}.tar.gz" \
             "/tmp/qk-release/SHA256SUMS" \
             "/tmp/qk-release/Formula/qk.rb" \
