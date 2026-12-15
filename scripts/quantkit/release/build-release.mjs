@@ -62,11 +62,28 @@ export function renderHomebrewFormula({ version, repo = DEFAULT_REPO, sha256, ta
   ].join('\n');
 }
 
+function copyDirFiltered(srcDir, dstDir, relPrefix, outList) {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (BANNED_NAME_RE.test(entry.name) || entry.name.endsWith('.map') || entry.name === '__tests__') continue;
+    const src = path.join(srcDir, entry.name);
+    const dst = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirFiltered(src, dst, `${relPrefix}/${entry.name}`, outList);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(src, dst);
+      outList.push(`${relPrefix}/${entry.name}`);
+    }
+  }
+}
+
 export function buildRelease({
   version,
   outDir,
   repo = DEFAULT_REPO,
   quantkitDir = QUANTKIT_DIR,
+  includeRuntime = true,
 } = {}) {
   if (!version || !VERSION_RE.test(String(version))) {
     throw new Error(`invalid_version:${String(version || '')}`);
@@ -99,6 +116,21 @@ export function buildRelease({
         fs.copyFileSync(path.join(srcKitsDir, entry.name), path.join(stageKitsDir, entry.name));
         includedFiles.push(`scripts/quantkit/kits/${entry.name}`);
       }
+    }
+
+    if (includeRuntime) {
+      const repoRoot = path.resolve(quantkitDir, '..', '..');
+      const polyDir = path.join(repoRoot, 'scripts', 'polykit-metal');
+      const stagePolyDir = path.join(stageParent, pkgRootName, 'scripts', 'polykit-metal');
+      for (const fname of ['poly-quant-daemon.mjs', 'fleet-ota-updater.mjs']) {
+        const fp = path.join(polyDir, fname);
+        if (fs.existsSync(fp)) {
+          fs.mkdirSync(stagePolyDir, { recursive: true });
+          fs.copyFileSync(fp, path.join(stagePolyDir, fname));
+          includedFiles.push(`scripts/polykit-metal/${fname}`);
+        }
+      }
+      copyDirFiltered(path.join(repoRoot, 'dist'), path.join(stageParent, pkgRootName, 'dist'), 'dist', includedFiles);
     }
 
     fs.writeFileSync(path.join(stageParent, pkgRootName, 'VERSION'), `${version}\n`, 'utf8');

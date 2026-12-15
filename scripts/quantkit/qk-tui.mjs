@@ -5,7 +5,9 @@
  * SOP execution via `spawn`, guaranteed TTY restoration on exit, and `--once` snapshot mode.
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadCanvasState } from './qk-tui-data.mjs';
 import { loadCashClawDetail, loadHyperForestDetail, loadPolyKitDetail } from './qk-tui-kit-data.mjs';
@@ -125,8 +127,21 @@ export async function runQuantKitCanvas({
   let activeChild = null;
   let timer = null;
 
+  const readScriptMtime = () => {
+    try { return fs.statSync(qkScriptPath).mtimeMs; } catch { return 0; }
+  };
+  const bootMtimeMs = readScriptMtime();
+  let lastMtimeCheckMs = Date.now();
+  let updateAvailable = false;
+
   const draw = () => {
     if (cleanedUp) return;
+    const nowDrawMs = Date.now();
+    if (!updateAvailable && nowDrawMs - lastMtimeCheckMs >= 30_000) {
+      lastMtimeCheckMs = nowDrawMs;
+      if (readScriptMtime() > bootMtimeMs) updateAvailable = true;
+    }
+    const effectiveBusyText = busyText || (updateAvailable ? '[UPDATE AVAILABLE — press R to reload]' : '');
     const { state, liveCtx } = buildLiveBundle(activeLang);
     activeUnitCount = Math.max(1, state.kitManifests?.length || 3);
     let frame = '';
@@ -151,7 +166,7 @@ export async function runQuantKitCanvas({
         rows: getRows(),
         compact,
         lang: activeLang,
-        busyText,
+        busyText: effectiveBusyText,
         liveCtx,
         env,
         selectedUnitIdx,
@@ -164,7 +179,7 @@ export async function runQuantKitCanvas({
         rows: getRows(),
         compact,
         lang: activeLang,
-        busyText,
+        busyText: effectiveBusyText,
         liveCtx,
         env,
         tapeFilter,
@@ -188,7 +203,7 @@ export async function runQuantKitCanvas({
         compact,
         lang: activeLang,
         selectedCard,
-        busyText,
+        busyText: effectiveBusyText,
         liveCtx,
       });
     }
@@ -305,6 +320,26 @@ export async function runQuantKitCanvas({
       }
 
       if (ch === 'q' || ch === 'Q') return cleanup(0);
+      if (ch === 'R') {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        if (timer) clearInterval(timer);
+        if (activeChild) {
+          try { activeChild.kill('SIGTERM'); } catch { /* ignore */ }
+          activeChild = null;
+        }
+        process.stdin.off('data', onData);
+        process.stdout.off('resize', draw);
+        process.off('SIGINT', onSig);
+        process.off('SIGTERM', onSig);
+        try { process.stdin.setRawMode(false); } catch { /* ignore */ }
+        process.stdin.pause();
+        process.stdout.write('\x1b[?2026l\x1b[?25h\x1b[?1049l');
+        const child = spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', env });
+        child.on('exit', (code) => resolve(code ?? 0));
+        child.on('error', () => resolve(1));
+        return;
+      }
       if (ch === 'l' || ch === 'L') {
         activeLang = LANG_CYCLE[(LANG_CYCLE.indexOf(activeLang) + 1) % LANG_CYCLE.length];
         draw();

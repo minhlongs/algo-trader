@@ -85,7 +85,15 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
   const skipTotal = Object.keys(skipMap).length;
   const skipActive = Object.values(skipMap).filter((v) => Number(v?.expiresAt ?? v) > nowMs).length;
   const rawHudEq = hudState?.equity ?? hudState?.equityUsd;
-  const hudEquityUsd = rawHudEq !== null && rawHudEq !== undefined && rawHudEq !== '' && typeof rawHudEq !== 'boolean' && Number.isFinite(Number(rawHudEq)) ? Number(rawHudEq) : null;
+  const legacyHudEquityUsd = rawHudEq !== null && rawHudEq !== undefined && rawHudEq !== '' && typeof rawHudEq !== 'boolean' && Number.isFinite(Number(rawHudEq)) ? Number(rawHudEq) : null;
+  const numOrNull = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) ? Number(v) : null);
+  const bankrollUsd = numOrNull(daemon?.bankrollUsd);
+  const daemonRealizedPnlUsd = numOrNull(daemon?.realizedPnlUsd);
+  const blotterMtmUsd = numOrNull(blotterRaw?.openTotalMtmUsd) ?? numOrNull(daemon?.openMtmUsd) ?? 0;
+  const daemonEquityUsd = numOrNull(daemon?.equityUsd)
+    ?? (bankrollUsd !== null ? Number((bankrollUsd + (daemonRealizedPnlUsd ?? Number(baseState?.poly?.realizedPnlUsd ?? 0)) + blotterMtmUsd).toFixed(2)) : null);
+  const hudEquityUsd = daemonEquityUsd ?? legacyHudEquityUsd;
+  const equitySource = daemonEquityUsd !== null ? 'daemon' : (legacyHudEquityUsd !== null ? 'hud' : 'none');
   let hudLegacyReplaced = false;
   try {
     const pausePolyPath = path.join(polyStateDir, 'pause-poly');
@@ -129,6 +137,13 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
     skipTotal,
     hudState,
     hudEquityUsd,
+    equityUsd: hudEquityUsd,
+    equitySource,
+    bankrollUsd,
+    daemonRealizedPnlUsd,
+    openMtmUsd: blotterMtmUsd,
+    daemonResolvedN: numOrNull(daemon?.resolvedN),
+    daemonVersion: typeof daemon?.runtimeVersion === 'string' && daemon.runtimeVersion.trim() ? daemon.runtimeVersion.trim() : null,
     hudUpdatedAtMs: hudState?.updatedAtMs ?? null,
     hudLegacyReplaced,
     linterTail,

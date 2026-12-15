@@ -44,6 +44,12 @@ import {
   readProviderConfig,
   runFirstRunBootstrap,
 } from './qk-bootstrap.mjs';
+import {
+  installFleetAgentLaunchd,
+  pollFleetOta,
+  pullFleetNodesCache,
+  pushFleetHeartbeat,
+} from './qk-fleet-agent.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -342,6 +348,42 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     const forwardArgs = [...(sub ? [sub] : []), ...rest, ...(asJson ? ['--json'] : [])];
     const child = spawnSync(process.execPath, [hfCli, ...forwardArgs], { stdio: 'inherit', env });
     return child.status ?? 1;
+  }
+
+  if (group === 'agent') {
+    if (sub === 'heartbeat') {
+      const res = await pushFleetHeartbeat({ env });
+      outResult(res, asJson, [`[qk agent heartbeat] ok=${res.ok} node=${res.nodeId || 'n/a'} status=${res.status || res.reason || 'err'}`]);
+      return res.ok ? 0 : 1;
+    }
+    if (sub === 'ota') {
+      const res = await pollFleetOta({ env });
+      outResult(res, asJson, [`[qk agent ota] ok=${res.ok} action=${res.action || res.reason || 'err'}`]);
+      return res.ok ? 0 : 1;
+    }
+    if (sub === 'pull') {
+      const res = await pullFleetNodesCache({ env });
+      outResult(res, asJson, [`[qk agent pull] ok=${res.ok} nodes=${res.count ?? 0}`]);
+      return res.ok ? 0 : 1;
+    }
+    if (sub === 'install-launchd') {
+      const res = installFleetAgentLaunchd({ env, qkScriptPath: __filename });
+      outResult(res, asJson, [`[qk agent] Installed LaunchAgent: ${res.plistPath} (${res.startIntervalSec}s)`]);
+      return 0;
+    }
+    if (sub === 'run') {
+      const hb = await pushFleetHeartbeat({ env });
+      const ota = await pollFleetOta({ env });
+      const pullRes = await pullFleetNodesCache({ env });
+      const pull = pullRes.reason === 'missing_admin_token' ? { skipped: true } : pullRes;
+      const ok = Boolean(hb.ok || ota.ok);
+      outResult({ ok, heartbeat: hb, ota, pull }, asJson, [`[qk agent run] hb=${hb.ok} ota=${ota.action || ota.ok}`]);
+      return ok ? 0 : 1;
+    }
+    outResult({ ok: false, usage: 'qk agent <heartbeat|ota|pull|run|install-launchd> [--json]' }, asJson, [
+      'Usage: qk agent <heartbeat|ota|pull|run|install-launchd> [--json]',
+    ]);
+    return 2;
   }
 
   if (group === 'kill-all') {

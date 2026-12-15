@@ -13,6 +13,12 @@ import { handleGetMySubscription, handleUpgrade, handleCancel, handleGetTiers } 
 import { handleNowPaymentsIPN } from './api/webhooks-nowpayments';
 import { handleValidateCoupon, handleApplyCoupon, handleRedeemCoupon, handleActivateCoupon } from './coupon-handlers';
 import { handleVersion } from './api/version';
+import {
+  handleFleetHeartbeatPost,
+  handleFleetManifestGet,
+  handleFleetManifestPut,
+  handleFleetNodesGet,
+} from './api/fleet';
 import { handleEnergy9Delivery } from './api/energy-9';
 import { handleCopilotAsk } from './api/copilot';
 import { handleTelegramWebhook, handleSetTelegramWebhook } from './api/telegram-bot';
@@ -131,6 +137,12 @@ export default {
     // ── Tenant config + Paper trades ledger (extracted route handlers) ──
     if (path.match(/^\/api\/tenants\/[^/]+\/config$/) && request.method === 'POST') return handleTenantConfigSave(request, env, path);
     if (path === '/api/v1/paper-trades' && request.method === 'GET') return handlePaperTradesLedger(request, env);
+
+    // ── QuantKit 100-Node Fleet Control Plane (Pull-OTA + Outbound Heartbeat) ──
+    if (path === '/v1/fleet/manifest' && request.method === 'GET') return handleFleetManifestGet(env);
+    if (path === '/v1/fleet/manifest' && request.method === 'PUT') return handleFleetManifestPut(request, env);
+    if (path === '/v1/fleet/heartbeat' && request.method === 'POST') return handleFleetHeartbeatPost(request, env);
+    if (path === '/v1/fleet/nodes' && request.method === 'GET') return handleFleetNodesGet(request, env);
 
     // ── Fallback ──
     if (env.VPS_ORIGIN && path.startsWith('/api/')) return handleVpsFallbackRoute();
