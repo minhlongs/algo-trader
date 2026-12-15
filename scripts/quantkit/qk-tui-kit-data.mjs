@@ -65,10 +65,26 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
   ].filter(Boolean));
   const nextInput = nextInputHit.data;
   const age = formatSyncAge(daemon?.updatedAtMs ?? null, nowMs, lang);
-  const linterTail = readJsonlTailCached(path.join(polyStateDir, 'quant-linter.jsonl'), 24);
+  const rawLinter = readJsonlTailCached(path.join(polyStateDir, 'quant-linter.jsonl'), 24);
+  const linterTail = rawLinter
+    .filter((ev) => !(Array.isArray(ev?.findings) && ev.findings.length === 0))
+    .map((ev) => {
+      const f0 = Array.isArray(ev?.findings) && ev.findings[0] && typeof ev.findings[0] === 'object' ? ev.findings[0] : null;
+      const tsFromMs = ev?.tsMs !== null && ev?.tsMs !== undefined && Number.isFinite(Number(ev.tsMs))
+        ? (() => { const dt = new Date(Number(ev.tsMs)); return Number.isNaN(dt.getTime()) ? '' : dt.toISOString(); })()
+        : '';
+      return {
+        ts: ev?.ts || ev?.timestamp || tsFromMs,
+        severity: String(f0?.severity || ev?.severity || ev?.level || 'INFO').toUpperCase(),
+        code: String(f0?.code || ev?.code || ev?.rule || ev?.event || 'lint'),
+        message: String(f0?.note || f0?.message || ev?.message || ev?.detail || ev?.market || ''),
+      };
+    });
   const skipMap = nextInput?.skipMarkets && typeof nextInput.skipMarkets === 'object' ? nextInput.skipMarkets : {};
   const skipTotal = Object.keys(skipMap).length;
   const skipActive = Object.values(skipMap).filter((v) => Number(v?.expiresAt ?? v) > nowMs).length;
+  const rawHudEq = hudState?.equity ?? hudState?.equityUsd;
+  const hudEquityUsd = rawHudEq !== null && rawHudEq !== undefined && rawHudEq !== '' && typeof rawHudEq !== 'boolean' && Number.isFinite(Number(rawHudEq)) ? Number(rawHudEq) : null;
 
   return {
     pid: daemon?.pid ?? null,
@@ -84,6 +100,7 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
     binanceTicks: Number(daemon?.binanceTicks ?? 0),
     qwenCalibrations: Number(daemon?.qwenCalibrations ?? 0),
     sniperEntries: Number(daemon?.sniperEntries ?? 0),
+    daemonUpdatedAtMs: daemon?.updatedAtMs ?? null,
     heartbeatAgeText: age.text,
     heartbeatLevel: age.level,
     sessionSeq: nextInput?.sessionSeq ?? null,
@@ -96,6 +113,8 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
     skipActive,
     skipTotal,
     hudState,
+    hudEquityUsd,
+    hudUpdatedAtMs: hudState?.updatedAtMs ?? null,
     linterTail,
   };
 }
@@ -126,14 +145,33 @@ export function loadHyperForestDetail(baseState, { repoRoot, env = process.env, 
   const openPairs = hf.open_pairs && typeof hf.open_pairs === 'object' ? hf.open_pairs : {};
   const symbols = Array.from(new Set([...Object.keys(freshQuotes), ...Object.keys(maxEdge), ...Object.keys(lastVeto)])).sort();
 
-  const coins = symbols.map((sym) => ({
-    symbol: sym,
-    binance: Boolean(freshQuotes[sym]?.binance),
-    bybit: Boolean(freshQuotes[sym]?.bybit),
-    hyperliquid: Boolean(freshQuotes[sym]?.hyperliquid),
-    maxEdgeBps: Number(maxEdge[sym] ?? 0),
-    lastVeto: String(lastVeto[sym] || 'none'),
-  }));
+  const coins = symbols.map((sym) => {
+    const rawVeto = String(lastVeto[sym] || 'none');
+    const netMatch = rawVeto.match(/\(([-+]?\d+(?:\.\d+)?)bps\)/i);
+    const netEdgeBps = netMatch ? Number(netMatch[1]) : null;
+    const upper = rawVeto.toUpperCase();
+    const vetoShort = upper.includes('UNFILLABLE') || upper.includes('THIN_BOOK')
+      ? 'UNFILLABLE'
+      : upper.includes('STALE')
+        ? 'STALE'
+        : upper.includes('FEE')
+          ? 'FEE'
+          : upper.includes('SPREAD')
+            ? 'SPREAD'
+            : rawVeto === 'none'
+              ? 'PASS'
+              : rawVeto.replace(/^[^:]+:/, '').slice(0, 12);
+    return {
+      symbol: sym,
+      binance: Boolean(freshQuotes[sym]?.binance),
+      bybit: Boolean(freshQuotes[sym]?.bybit),
+      hyperliquid: Boolean(freshQuotes[sym]?.hyperliquid),
+      maxEdgeBps: Number(maxEdge[sym] ?? 0),
+      netEdgeBps,
+      vetoShort,
+      lastVeto: rawVeto,
+    };
+  });
 
   const age = formatSyncAge(hf.heartbeat_ts_ms ?? null, nowMs, lang);
   return {
@@ -143,6 +181,7 @@ export function loadHyperForestDetail(baseState, { repoRoot, env = process.env, 
     openPairs,
     openPairsCount: Object.keys(openPairs).length,
     killFlag,
+    heartbeatTsMs: hf.heartbeat_ts_ms ?? null,
     heartbeatAgeText: age.text,
     heartbeatLevel: age.level,
     coins,
@@ -202,6 +241,7 @@ export function loadCashClawDetail(baseState, { repoRoot, env = process.env, now
     anBinhUntilMs: Number(posRoot.anBinhUntilMs ?? 0),
     openMtmUsd: Number(tel.openMtmUsd ?? 0),
     mtmDdPct: Number(tel.mtmDdPct ?? 0),
+    updatedAtMs: tel.updatedAtMs ?? null,
     updatedAgeText: age.text,
     updatedLevel: age.level,
     positions,

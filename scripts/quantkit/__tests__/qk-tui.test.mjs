@@ -18,6 +18,7 @@ import { loadKitCanvasDetail } from '../qk-tui-kit-data.mjs';
 import { getKitSopPlaybooks, renderKitCanvas } from '../qk-tui-kit-cashclaw.mjs';
 import { computeSlDistPct, renderHighQuantCanvas } from '../qk-tui-quant-kits.mjs';
 import { getPalette, renderBrailleSparkline, splitWidths } from '../qk-tui-bento.mjs';
+import { buildCommanderVerdict, buildDataTrustBadges, buildGateMatrix, buildSeverityTape, formatCompactAge } from '../qk-tui-command.mjs';
 import { createLiveTracker, readJsonCached, readJsonlTailCached, summarizeHfRecordsCached } from '../qk-tui-live.mjs';
 import { renderTopTabBar } from '../qk-tui-primitives.mjs';
 import { appendSopAudit, getSopPlaybooks, validateTwoStepConfirm } from '../qk-tui-sops.mjs';
@@ -492,6 +493,90 @@ test('High-Quant Live dual-depth view, 3 loader fixes (hf-shadow-records, CashCl
     assert.doesNotThrow(() => renderHighQuantCanvas('hyperforest', {}, { coins: [null, { symbol: 'BTC' }] }, { cols: 120, rows: 36 }));
     assert.doesNotThrow(() => renderHighQuantCanvas('cashclaw', {}, { positions: [null, { symbol: 'ETH' }], bots: [null] }, { cols: 120, rows: 36 }));
     assert.doesNotThrow(() => renderHighQuantCanvas('admin', { nodes: [null] }, null, { cols: 120, rows: 36, liveCtx: { hfDetail: { coins: [null, { symbol: 'SOL' }] }, ccDetail: { positions: [null] } } }));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('USMC Tactical Command Deck: 5 Verdict states, Gate Matrix, Data Trust, real schema fixes (UNFILLABLE netEdgeBps, hudState.equity, linter findings[]), backfilled equitySeries, and [e]/[z] modes', () => {
+  const nowMs = Date.now();
+  assert.equal(formatCompactAge(nowMs - 12_000, nowMs), '12s');
+  assert.equal(formatCompactAge(nowMs - 360_000, nowMs), '6m');
+  assert.equal(formatCompactAge(nowMs - 75_600_000, nowMs), '21h');
+  assert.equal(formatCompactAge(null, nowMs), 'n/a');
+
+  // 1. All 5 Commander Verdict states
+  assert.equal(buildCommanderVerdict({ killAllActive: true, killReason: 'drill' }, {}, 'en').code, 'HALTED');
+  assert.ok(buildCommanderVerdict({ dossier: { fastTrackBugsP0: [{ kit: 'polykit', nodeId: 'n1', eventType: 'LINT' }] } }, {}, 'bi').code.startsWith('INTERVENE'));
+  assert.equal(buildCommanderVerdict({ nodes: [{ nodeId: 'thong', ageLevel: 'CRITICAL' }] }, {}, 'en').code, 'STALE_BLIND');
+  assert.ok(buildCommanderVerdict({ poly: { resolvedN: 35, brier: 0.16, avgClvBps: 30, p0Count: 0 } }, {}, 'en').code.startsWith('PROMOTE_READY'));
+  assert.equal(buildCommanderVerdict({ poly: { resolvedN: 5, p0Count: 0 }, hyperforest: { roundTrips: 4, p0Count: 0 } }, {}, 'bi').code, 'HOLD_FIRE');
+
+  // 2. Data Trust Badges & Gate Matrix
+  const trust = buildDataTrustBadges(
+    { dossier: { generatedAtMs: nowMs - 300_000 }, cashclaw: { frozenPaperLab: true } },
+    { polyDetail: { daemonUpdatedAtMs: nowMs - 10_000, hudUpdatedAtMs: nowMs - 75_600_000 }, hfDetail: { heartbeatTsMs: nowMs - 360_000 }, ccDetail: { updatedAtMs: nowMs - 5_000 } },
+    nowMs,
+  );
+  assert.equal(trust.poly.label, 'LIVE');
+  assert.equal(trust.hud.label, 'DEAD');
+  assert.equal(trust.hf.label, 'SYNC');
+  assert.equal(trust.cc.label, 'FROZEN');
+
+  const gm = buildGateMatrix({ poly: { resolvedN: 0, p0Count: 1 }, hyperforest: { p0Count: 0 } }, { hfDetail: { records: { totalRecords: 10, closedRoundTrips: 5, emergencyUnwinds: 0, maxResidual: 0, deltaAlerts: 0 } } });
+  assert.equal(gm.poly.ready, false);
+  assert.ok(gm.poly.blockers.includes('P0=1'));
+  assert.equal(gm.hf.ready, false);
+  assert.ok(gm.hf.blockers.includes('RT=5/50'));
+
+  // 3. Severity Tape exc vs all filtering
+  const tapeState = { dossier: { fastTrackBugsP0: [{ kit: 'polykit', nodeId: 'n1', eventType: 'LINT', rootCauseTag: 'BUG' }], nearMissClusters: [] } };
+  const tapeCtx = {
+    polyDetail: { linterTail: [{ severity: 'WARN', code: 'L3_IGNORED_THU_QUAN', message: 'check' }] },
+    hfDetail: { records: { tail: [{ action: 'OPEN', symbol: 'BTC', net_pnl_usd: 0 }, { action: 'CLOSE', is_round_trip: true, symbol: 'BTC', net_pnl_usd: 0.25 }] } },
+  };
+  const excTape = buildSeverityTape(tapeState, tapeCtx, { filterMode: 'exc' });
+  const allTape = buildSeverityTape(tapeState, tapeCtx, { filterMode: 'all' });
+  assert.equal(excTape.shownCount, 3, 'exc mode must include P0, LINT, and CLOSE but hide routine OPEN');
+  assert.equal(allTape.shownCount, 4, 'all mode must include routine OPEN');
+
+  // 4. Loader schema fixes (UNFILLABLE(-3.5bps), hudState.equity, findings[], equitySeries) + Zoom zones 0..3
+  const dir = mkTempDir('qk-usmc-');
+  try {
+    const polyStateDir = path.join(dir, 'poly-state');
+    const hfRepo = path.join(dir, 'hf-repo');
+    fs.mkdirSync(polyStateDir, { recursive: true });
+    fs.mkdirSync(path.join(hfRepo, 'data', 'cross_venue_shadow'), { recursive: true });
+    fs.writeFileSync(path.join(polyStateDir, 'hud-state.json'), JSON.stringify({ equity: 1000, updatedAtMs: nowMs - 75_600_000 }));
+    fs.writeFileSync(path.join(polyStateDir, 'quant-linter.jsonl'), `${JSON.stringify({ ts: '2026-12-15T10:00:00Z', findings: [{ code: 'L3_IGNORED_THU_QUAN', severity: 'advisory', note: 'Packet flagged Thu Quan' }] })}\n`);
+    fs.writeFileSync(path.join(hfRepo, 'data', 'cross_venue_shadow', 'shadow_state.json'), JSON.stringify({
+      cycles: 100, equity_usd: 1000.5, heartbeat_ts_ms: nowMs - 60_000,
+      fresh_quotes_by_venue_symbol: { ETH: { binance: true, bybit: true, hyperliquid: true } },
+      max_observed_edge_bps_by_symbol: { ETH: 36.33 },
+      last_veto_reason_by_symbol: { ETH: 'lead_lag:EDGE_OR_BOOK_UNFILLABLE(-3.5bps)' },
+    }));
+    fs.writeFileSync(path.join(hfRepo, 'data', 'cross_venue_shadow', 'hf-shadow-records.jsonl'), [
+      JSON.stringify({ action: 'CLOSE', is_round_trip: true, symbol: 'ETH', equity_usd: 1000.1, net_pnl_usd: 0.1 }),
+      JSON.stringify({ action: 'CLOSE', is_round_trip: true, symbol: 'ETH', equity_usd: 1000.5, net_pnl_usd: 0.4 }),
+    ].join('\n'));
+    const env = { ...process.env, HOME: dir, POLYKIT_STATE_DIR: polyStateDir, HYPERFOREST_REPO_ROOT: hfRepo, QUANTKIT_STATE_DIR: path.join(dir, 'qk'), QUANTKIT_FLEET_LAKE_DIR: path.join(dir, 'lake') };
+    const st = loadCanvasState({ repoRoot: dir, env, nowMs, lang: 'bi' });
+    const pd = loadKitCanvasDetail('poly', st, { repoRoot: dir, env, nowMs, lang: 'bi' });
+    const hd = loadKitCanvasDetail('hyperforest', st, { repoRoot: dir, env, nowMs, lang: 'bi' });
+    assert.equal(pd.hudEquityUsd, 1000);
+    assert.equal(pd.linterTail[0].code, 'L3_IGNORED_THU_QUAN');
+    assert.equal(hd.coins[0].netEdgeBps, -3.5);
+    assert.equal(hd.coins[0].vetoShort, 'UNFILLABLE');
+    assert.deepEqual(hd.records.equitySeries, [1000.1, 1000.5]);
+
+    for (const zoomZone of [0, 1, 2, 3]) {
+      for (const [cols, rows] of [[160, 42], [100, 30]]) {
+        const f = renderHighQuantCanvas('admin', st, null, { cols, rows, lang: 'bi', zoomZone, tapeFilter: 'exc', liveCtx: { polyDetail: pd, hfDetail: hd, ccDetail: {} } });
+        const flines = f.split('\n');
+        assert.equal(flines.length, rows);
+        for (const l of flines) assert.equal(displayWidth(l), cols);
+      }
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

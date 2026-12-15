@@ -107,6 +107,8 @@ export async function runQuantKitCanvas({
   let activeSopId = initialSop || 1;
   let selectedStep = 0;
   let selectedCard = 0;
+  let tapeFilter = 'exc'; // exc | all
+  let zoomZone = 0; // 0=all, 1=zone1, 2=zone2, 3=zone3
   let busyText = '';
   let confirmState = null; // { sopId, step, expectedWord, typed }
   const stepResults = {};
@@ -144,6 +146,8 @@ export async function runQuantKitCanvas({
         busyText,
         liveCtx,
         env,
+        tapeFilter,
+        zoomZone,
       });
     } else if (activeKit !== 'admin') {
       const detail = activeKit === 'poly' ? liveCtx.polyDetail : activeKit === 'hyperforest' ? liveCtx.hfDetail : liveCtx.ccDetail;
@@ -290,10 +294,20 @@ export async function runQuantKitCanvas({
         draw();
         return;
       }
-      if (ch === '0') { activeKit = 'admin'; view = 'main'; draw(); return; }
-      if (ch === 'p' || ch === 'P') { activeKit = 'poly'; view = 'main'; draw(); return; }
-      if (ch === 'h' || ch === 'H') { activeKit = 'hyperforest'; view = 'main'; draw(); return; }
-      if (ch === 'c' || ch === 'C') { activeKit = 'cashclaw'; view = 'main'; draw(); return; }
+      if (ch === 'e' || ch === 'E') {
+        tapeFilter = tapeFilter === 'exc' ? 'all' : 'exc';
+        draw();
+        return;
+      }
+      if (ch === 'z' || ch === 'Z') {
+        zoomZone = (zoomZone + 1) % 4;
+        draw();
+        return;
+      }
+      if (ch === '0') { activeKit = 'admin'; view = 'main'; zoomZone = 0; draw(); return; }
+      if (ch === 'p' || ch === 'P') { activeKit = 'poly'; view = 'main'; zoomZone = 0; draw(); return; }
+      if (ch === 'h' || ch === 'H') { activeKit = 'hyperforest'; view = 'main'; zoomZone = 0; draw(); return; }
+      if (ch === 'c' || ch === 'C') { activeKit = 'cashclaw'; view = 'main'; zoomZone = 0; draw(); return; }
       if (ch === '?') {
         view = view === 'glossary' ? 'main' : 'glossary';
         draw();
@@ -301,6 +315,7 @@ export async function runQuantKitCanvas({
       }
       if (ch === '\x1b') {
         view = 'main';
+        zoomZone = 0;
         draw();
         return;
       }

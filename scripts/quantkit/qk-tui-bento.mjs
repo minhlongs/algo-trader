@@ -63,11 +63,11 @@ export function splitWidths(totalWidth, ratios, gap = 0) {
   return out;
 }
 
-export function renderBox(title, bodyLines, width, height, pal = getPalette(), { titleColor } = {}) {
+export function renderBox(title, bodyLines, width, height, pal = getPalette(), { borderColor, titleColor } = {}) {
   const w = Math.max(8, Math.floor(width));
   const h = Math.max(3, Math.floor(height));
   const innerW = Math.max(1, w - 4);
-  const b = pal.border;
+  const b = borderColor || pal.border;
   const r = pal.reset;
   const tc = titleColor || pal.title;
   const cleanTitle = title ? truncateAnsi(title, Math.max(1, w - 6)) : '';

@@ -109,7 +109,7 @@ export function readJsonlTailCached(filePath, limit = 10) {
 }
 
 export function summarizeHfRecordsCached(filePath, tailLimit = 8) {
-  const empty = { totalRecords: 0, closedRoundTrips: 0, emergencyUnwinds: 0, deltaAlerts: 0, cumNetPnlUsd: 0, maxResidual: 0, tail: [] };
+  const empty = { totalRecords: 0, closedRoundTrips: 0, emergencyUnwinds: 0, deltaAlerts: 0, cumNetPnlUsd: 0, maxResidual: 0, tail: [], equitySeries: [] };
   if (!filePath) return empty;
   const cap = Math.max(1, Number(tailLimit) || 8);
   const cacheKey = `${filePath}::${cap}`;
@@ -133,6 +133,7 @@ export function summarizeHfRecordsCached(filePath, tailLimit = 8) {
     let cumNetPnlUsd = 0;
     let maxResidual = 0;
     const tail = [];
+    const equitySeries = [];
     for (const line of lines) {
       try {
         const row = JSON.parse(line);
@@ -145,6 +146,11 @@ export function summarizeHfRecordsCached(filePath, tailLimit = 8) {
         const rawPnl = row.net_pnl_usd ?? row.pnl_usd;
         if (rawPnl !== null && rawPnl !== undefined && rawPnl !== '' && typeof rawPnl !== 'boolean' && Number.isFinite(Number(rawPnl))) {
           cumNetPnlUsd += Number(rawPnl);
+        }
+        const rawEq = row.equity_usd;
+        if (rawEq !== null && rawEq !== undefined && rawEq !== '' && typeof rawEq !== 'boolean' && Number.isFinite(Number(rawEq))) {
+          if (equitySeries.length >= 40) equitySeries.shift();
+          equitySeries.push(Number(rawEq));
         }
         const resid = Math.abs(Number(row.double_entry_residual) || 0);
         if (resid > maxResidual) maxResidual = resid;
@@ -162,6 +168,7 @@ export function summarizeHfRecordsCached(filePath, tailLimit = 8) {
       cumNetPnlUsd: Number(cumNetPnlUsd.toFixed(4)),
       maxResidual,
       tail,
+      equitySeries,
     };
     hfSummaryCache.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, summary });
     return summary;
