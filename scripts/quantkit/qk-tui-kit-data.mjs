@@ -85,6 +85,13 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
   const skipActive = Object.values(skipMap).filter((v) => Number(v?.expiresAt ?? v) > nowMs).length;
   const rawHudEq = hudState?.equity ?? hudState?.equityUsd;
   const hudEquityUsd = rawHudEq !== null && rawHudEq !== undefined && rawHudEq !== '' && typeof rawHudEq !== 'boolean' && Number.isFinite(Number(rawHudEq)) ? Number(rawHudEq) : null;
+  let hudLegacyReplaced = false;
+  try {
+    const pausePolyPath = path.join(polyStateDir, 'pause-poly');
+    if (fs.existsSync(pausePolyPath)) {
+      hudLegacyReplaced = /replaced-by-poly-quant-daemon/i.test(fs.readFileSync(pausePolyPath, 'utf8').slice(0, 128));
+    }
+  } catch { /* ignore */ }
 
   return {
     pid: daemon?.pid ?? null,
@@ -115,6 +122,7 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
     hudState,
     hudEquityUsd,
     hudUpdatedAtMs: hudState?.updatedAtMs ?? null,
+    hudLegacyReplaced,
     linterTail,
   };
 }

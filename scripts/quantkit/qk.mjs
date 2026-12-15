@@ -37,6 +37,7 @@ import {
   renderDigestMarkdown,
 } from './fleet-dossier-builder.mjs';
 import { runQuantKitCanvas } from './qk-tui.mjs';
+import { dispatchFleetTriage } from './qk-triage-dispatch.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -554,6 +555,22 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       lakeDir,
       ledgerPath,
     });
+    let triageRes = { ok: false, alertsSent: [], issuesCreated: [], issuesFailed: [], error: 'uninitialized' };
+    try {
+      triageRes = await dispatchFleetTriage({
+        dossier: dossierRes.dossier,
+        syncNodes: syncRes.nodes,
+        env,
+      });
+    } catch (err) {
+      triageRes = {
+        ok: false,
+        alertsSent: [],
+        issuesCreated: [],
+        issuesFailed: [],
+        error: err instanceof Error ? err.message : 'triage_dispatch_failed',
+      };
+    }
     const payload = {
       ok: syncRes.ok,
       sync: syncRes,
@@ -564,9 +581,10 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       fastTrackBugsP0: dossierRes.dossier.fastTrackBugsP0.length,
       statDriftClusters: dossierRes.dossier.statDriftClusters.length,
       nearMissClusters: dossierRes.dossier.nearMissClusters.length,
+      triage: triageRes,
     };
     outResult(payload, asJson, [
-      `[qk fleet sync] ok=${payload.ok} nodes=${syncRes.nodes.length} events=${payload.eventsCount} bugsP0=${payload.fastTrackBugsP0} statDrift=${payload.statDriftClusters} nearMiss=${payload.nearMissClusters} dossierBytes=${payload.dossierBytes}`,
+      `[qk fleet sync] ok=${payload.ok} nodes=${syncRes.nodes.length} events=${payload.eventsCount} bugsP0=${payload.fastTrackBugsP0} statDrift=${payload.statDriftClusters} nearMiss=${payload.nearMissClusters} alerts=${triageRes.alertsSent.length} issues=${triageRes.issuesCreated.length} dossierBytes=${payload.dossierBytes}`,
     ]);
     return syncRes.ok ? 0 : 1;
   }

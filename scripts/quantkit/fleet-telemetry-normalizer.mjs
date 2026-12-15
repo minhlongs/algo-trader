@@ -122,25 +122,47 @@ function normalizePolyKit(nodeDir, meta, events) {
     }
   }
 
+  const isP0LintCode = (code, sev) => {
+    const c = String(code || '').trim().toUpperCase();
+    const s = String(sev || '').trim().toUpperCase();
+    return /^L[12](?:_|$)/.test(c) || s === 'ERROR' || s === 'CRITICAL';
+  };
   for (const row of readJsonlSafe(path.join(nodeDir, 'poly-quant-linter.jsonl'), 200)) {
-    const level = String(row.level || row.code || 'L1');
-    if (level === 'L1' || level === 'L2') {
+    if (!row || typeof row !== 'object') continue;
+    const parsedTs = Number(row.tsMs) || (row.ts ? Date.parse(String(row.ts)) : NaN);
+    const tsMs = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : Number(meta.exportedAtMs || Date.now());
+    const items = Array.isArray(row.findings)
+      ? row.findings.filter((f) => f && typeof f === 'object').map((f) => ({
+          level: String(f.code || f.level || '').trim(),
+          severity: String(f.severity || '').trim(),
+          marketId: String(f.marketId || row.marketId || 'unknown'),
+          strategy: String(f.strategy || row.strategy || 'poly-linter'),
+        }))
+      : [{
+          level: String(row.level || row.code || '').trim(),
+          severity: String(row.severity || '').trim(),
+          marketId: String(row.marketId || 'unknown'),
+          strategy: String(row.strategy || 'poly-linter'),
+        }];
+    for (const item of items) {
+      if (!isP0LintCode(item.level, item.severity)) continue;
+      const level = item.level || item.severity.toUpperCase() || 'L1';
       events.push({
         schemaVersion: '1.0',
-        eventId: hashEventId([meta.nodeId, 'polykit', 'linter', String(row.tsMs || row.ts || ''), level]),
-        tsMs: Number(row.tsMs || meta.exportedAtMs || Date.now()),
+        eventId: hashEventId([meta.nodeId, 'polykit', 'linter', String(tsMs), level, item.marketId]),
+        tsMs,
         nodeId: meta.nodeId,
         gitHeadSha: meta.gitHeadSha,
         kit: 'polykit',
         mode: 'active',
         eventType: 'LINTER_VIOLATION',
         severity: 'BUG_P0',
-        instrument: String(row.marketId || 'unknown'),
-        strategyArm: String(row.strategy || 'poly-linter'),
+        instrument: item.marketId,
+        strategyArm: item.strategy,
         regimeBucket: level,
         metrics: { pnlUsd: 0 },
         rootCauseTag: 'EXECUTION_BUG',
-        dedupKey: `polykit:linter:${level}:${row.marketId || 'global'}`,
+        dedupKey: `polykit:linter:${level}:${item.marketId || 'global'}`,
         rawRef: { file: 'poly-quant-linter.jsonl', level },
       });
     }

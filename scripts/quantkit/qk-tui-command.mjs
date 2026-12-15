@@ -41,9 +41,14 @@ export function buildDataTrustBadges(state, liveCtx = {}, nowMs = Date.now()) {
   const hfD = liveCtx.hfDetail || {};
   const ccD = liveCtx.ccDetail || {};
   const d = state?.dossier || {};
+  const polyTrust = classifyAgeTrust(polyD.daemonUpdatedAtMs, nowMs);
   return {
-    poly: classifyAgeTrust(polyD.daemonUpdatedAtMs, nowMs),
-    hud: classifyAgeTrust(polyD.hudUpdatedAtMs, nowMs),
+    poly: polyTrust,
+    hud: polyD.hudLegacyReplaced
+      ? (polyTrust.label === 'LIVE' || polyTrust.label === 'SYNC'
+        ? { label: 'DAEMON', age: polyTrust.age, colorKey: 'accent' }
+        : polyTrust)
+      : classifyAgeTrust(polyD.hudUpdatedAtMs, nowMs),
     hf: classifyAgeTrust(hfD.heartbeatTsMs, nowMs),
     dossier: classifyAgeTrust(d.generatedAtMs, nowMs),
     cc: state?.cashclaw?.frozenPaperLab !== false
@@ -107,20 +112,10 @@ export function buildCommanderVerdict(state, liveCtx = {}, lang = 'bi') {
   }
   if (staleNodes.length > 0) {
     const names = staleNodes.map((n) => n.nodeId).join(', ');
-    return {
-      code: 'STALE_BLIND',
-      borderKey: 'amber',
-      headline: isEn ? `Stale M1 node(s) >60m: ${names}` : `Mất đồng bộ máy M1 (>60m): ${names}`,
-      nextAction: isEn ? 'Press [s] Run Fleet Sync now' : 'Bấm [s] Đồng bộ lại cụm M1 ngay',
-    };
+    return { code: 'STALE_BLIND', borderKey: 'amber', headline: isEn ? `Stale M1 node(s) >60m: ${names}` : `Mất đồng bộ máy M1 (>60m): ${names}`, nextAction: isEn ? 'Press [s] Run Fleet Sync now' : 'Bấm [s] Đồng bộ lại cụm M1 ngay' };
   }
   if (drift.length > 0) {
-    return {
-      code: `DRIFT=${drift.length}`,
-      borderKey: 'amber',
-      headline: isEn ? `${drift.length} verified strategy drift cluster(s) (N>=30, CI95<0)` : `${drift.length} chiến lược lệch hiệu quả thật (N>=30, CI95<0)`,
-      nextAction: isEn ? 'Press [4] Review Kongming R&D Digest' : 'Bấm [4] Xem hồ sơ R&D Kongming',
-    };
+    return { code: `DRIFT=${drift.length}`, borderKey: 'amber', headline: isEn ? `${drift.length} verified strategy drift cluster(s) (N>=30, CI95<0)` : `${drift.length} chiến lược lệch hiệu quả thật (N>=30, CI95<0)`, nextAction: isEn ? 'Press [4] Review Kongming R&D Digest' : 'Bấm [4] Xem hồ sơ R&D Kongming' };
   }
   if (gates.poly.ready || gates.hf.ready) {
     const readyKit = gates.poly.ready ? 'POLYKIT' : 'HYPERFOREST';
