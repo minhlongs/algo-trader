@@ -75,6 +75,8 @@ export interface QwenBatchOptions {
   minEdge?: number;
   minConfidence?: number;
   maxDaysToExpiry?: number;
+  minMinutesToExpiry?: number;
+  allowNonYesNoBinary?: boolean;
   maxOpenPositions?: number;
   bankrollUsd?: number;
   maxTradeUsd?: number;

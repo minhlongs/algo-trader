@@ -41,6 +41,67 @@ export const SPORTS_FLB_MIN_PRICE = 0.60;
 export const SPORTS_FLB_MAX_PRICE = 0.80;
 export const SPORTS_FLB_MIN_HOURS_PRE_MATCH = 0.5;
 
+const SPORTS_FLB_INCLUDE_RE =
+  /(?:^|\s)vs\.?(?:\s|$)|\b(win on|premier league|serie a|la liga|ligue 1|nba|nfl|nhl|mlb|ufc|fc|champions league)\b/i;
+const SPORTS_FLB_EXCLUDE_PROP_RE = /\b(o\/u|over\/under|total goals|total points|handicap|spread)\b/i;
+const CRYPTO_CANDLE_RE = /(bitcoin|btc|ethereum|eth|solana|sol|xrp|doge).*(up or down)/i;
+
+/** Shared classifier for pre-match sports moneyline / match-winner markets (Bot 5 RN1 FLB). */
+export function isSportsFlbMarketQuestion(question: string): boolean {
+  return SPORTS_FLB_INCLUDE_RE.test(question) && !SPORTS_FLB_EXCLUDE_PROP_RE.test(question);
+}
+
+/** Shared classifier for 5m/15m/1h crypto Up/Down candle markets (Bot 4 mo-money). */
+export function isCryptoCandleMarketQuestion(question: string): boolean {
+  return CRYPTO_CANDLE_RE.test(question);
+}
+
+/**
+ * Resolve the winning binary side (`YES` | `NO`) from Polymarket CLOB `tokens[]`.
+ * Priority: exact `YES`/`NO` outcome name match first (handles 1- or 2-element arrays);
+ * fallback to positional `tokens[0] -> YES`, `tokens[1] -> NO` ONLY for strict 2-outcome
+ * binary markets (e.g. `["Spurs", "Cavaliers"]` or `["Up", "Down"]`) with exactly 1 winner.
+ * Fails closed (`null`) on 0 winners, 2+ winners, 3+ outcomes, or duplicate/empty labels.
+ */
+export function resolveBinaryClobOutcome(
+  tokens?: ReadonlyArray<{ outcome: string; winner: boolean }>,
+): 'YES' | 'NO' | null {
+  if (!tokens || tokens.length === 0 || tokens.length > 2) return null;
+  const winners = tokens.filter((t) => t.winner === true);
+  if (winners.length !== 1) return null;
+  const upper = String(winners[0].outcome ?? '').trim().toUpperCase();
+  if (upper === 'YES' || upper === 'NO') return upper;
+  if (tokens.length !== 2) return null;
+  const o0 = String(tokens[0]?.outcome ?? '').trim().toLowerCase();
+  const o1 = String(tokens[1]?.outcome ?? '').trim().toLowerCase();
+  if (!o0 || !o1 || o0 === o1) return null;
+  return tokens[0].winner === true ? 'YES' : 'NO';
+}
+
+/**
+ * Resolve `[yesTokenId, noTokenId]` from Polymarket CLOB `tokens[]`.
+ * Prefers exact `yes`/`no` outcome labels; falls back to positional `[0]/[1]`
+ * for strict 2-outcome binary markets (team-vs-team sports, Up/Down crypto candles).
+ */
+export function resolveBinaryTokenIds(
+  tokens?: ReadonlyArray<{ outcome: string; token_id: string }>,
+): { yesTokenId: string; noTokenId: string } | null {
+  if (!tokens || tokens.length !== 2) return null;
+  const yExact = tokens.find((t) => String(t.outcome ?? '').trim().toLowerCase() === 'yes');
+  const nExact = tokens.find((t) => String(t.outcome ?? '').trim().toLowerCase() === 'no');
+  const yId = String(yExact?.token_id ?? '').trim();
+  const nId = String(nExact?.token_id ?? '').trim();
+  if (yId && nId && yId !== nId) {
+    return { yesTokenId: yId, noTokenId: nId };
+  }
+  const t0 = String(tokens[0]?.token_id ?? '').trim();
+  const t1 = String(tokens[1]?.token_id ?? '').trim();
+  const o0 = String(tokens[0]?.outcome ?? '').trim().toLowerCase();
+  const o1 = String(tokens[1]?.outcome ?? '').trim().toLowerCase();
+  if (!t0 || !t1 || t0 === t1 || !o0 || !o1 || o0 === o1) return null;
+  return { yesTokenId: t0, noTokenId: t1 };
+}
+
 export interface SportsFlbSignalInput {
   readonly hoursToExpiry: number;
   readonly side: 'YES' | 'NO';

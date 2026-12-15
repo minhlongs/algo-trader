@@ -24,6 +24,7 @@
  */
 
 import { logger } from '../../shared/utils/logger';
+import { resolveBinaryClobOutcome } from './poly-rea-fast-fail';
 import type { SqlitePaperStore, PaperTradeRow } from './sqlite-paper-store';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -105,10 +106,8 @@ export const clobResolutionFetcher: MarketResolutionFetcher = async (conditionId
     const data = (await resp.json()) as ClobMarketResponse;
     if (!data.closed) return null;
     // The winning side is flagged inside tokens[] — there is no top-level winner.
-    const winnerToken = data.tokens?.find((t) => t.winner === true);
-    if (!winnerToken) return null;
-    const outcome = String(winnerToken.outcome).toUpperCase();
-    if (outcome !== 'YES' && outcome !== 'NO') return null;
+    const outcome = resolveBinaryClobOutcome(data.tokens);
+    if (!outcome) return null;
     return {
       outcome,
       settledAt: data.end_date_iso ? new Date(data.end_date_iso).getTime() : Date.now(),

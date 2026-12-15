@@ -37,15 +37,20 @@ export function parseGammaMarkets(
   raw: Array<Record<string, unknown>>,
   opts: Pick<
     QwenBatchOptions,
-    'minVolume24h' | 'minLiquidity' | 'maxSpread' | 'maxDaysToExpiry' | 'now'
+    'minVolume24h' | 'minLiquidity' | 'maxSpread' | 'maxDaysToExpiry' | 'minMinutesToExpiry' | 'allowNonYesNoBinary' | 'now'
   > = {},
 ): GammaBinaryMarket[] {
   const minVolume24h = opts.minVolume24h ?? 10_000;
   const minLiquidity = opts.minLiquidity ?? 5_000;
   const maxSpread = opts.maxSpread ?? 0.04;
   const maxDaysToExpiry = opts.maxDaysToExpiry ?? 45;
+  const minMinutesToExpiry =
+    typeof opts.minMinutesToExpiry === 'number' && Number.isFinite(opts.minMinutesToExpiry)
+      ? Math.max(1, opts.minMinutesToExpiry)
+      : 60;
+  const allowNonYesNoBinary = opts.allowNonYesNoBinary === true;
   const now = opts.now ?? Date.now();
-  const minEndMs = now + 3_600_000;
+  const minEndMs = now + minMinutesToExpiry * 60_000;
   const maxEndMs = maxDaysToExpiry > 0 ? now + maxDaysToExpiry * 86_400_000 : Infinity;
 
   const out: GammaBinaryMarket[] = [];
@@ -55,10 +60,17 @@ export function parseGammaMarkets(
     const question = typeof m['question'] === 'string' ? m['question'].trim() : '';
     if (!conditionId || !question) continue;
 
-    // Require strict ["Yes", "No"] binary outcomes so CLOB settlement maps cleanly
+    // Require strict 2-outcome binary markets. Legacy default requires ["Yes", "No"];
+    // opt-in `allowNonYesNoBinary` also admits ["TeamA", "TeamB"] sports & ["Up", "Down"] candles
+    // while still rejecting inverted ["No", "Yes"] ordering.
     const outcomes = parseJsonStringArray(m['outcomes']);
     if (!outcomes || outcomes.length !== 2) continue;
-    if (outcomes[0].trim().toLowerCase() !== 'yes' || outcomes[1].trim().toLowerCase() !== 'no') {
+    const o0 = outcomes[0].trim().toLowerCase();
+    const o1 = outcomes[1].trim().toLowerCase();
+    if (!o0 || !o1 || o0 === o1) continue;
+    if (!allowNonYesNoBinary) {
+      if (o0 !== 'yes' || o1 !== 'no') continue;
+    } else if (o0 === 'no' && o1 === 'yes') {
       continue;
     }
 
@@ -126,7 +138,7 @@ export function parseGammaMarkets(
 export async function fetchLiquidBinaryMarkets(
   opts: Pick<
     QwenBatchOptions,
-    'minVolume24h' | 'minLiquidity' | 'maxSpread' | 'maxDaysToExpiry' | 'now'
+    'minVolume24h' | 'minLiquidity' | 'maxSpread' | 'maxDaysToExpiry' | 'minMinutesToExpiry' | 'allowNonYesNoBinary' | 'now'
   > = {},
 ): Promise<GammaBinaryMarket[]> {
   try {
