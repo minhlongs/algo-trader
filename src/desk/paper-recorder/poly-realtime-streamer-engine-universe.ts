@@ -22,6 +22,26 @@ import {
 import type { TrackedMarket } from './poly-realtime-streamer-types';
 import { StreamerCore } from './poly-realtime-streamer-engine-core';
 
+/**
+ * Deterministic market shard filter for multi-node PolyKit fleets (0% overlap).
+ * Uses the last 4 hex characters of conditionId when hex-shaped, else a deterministic char-code hash.
+ */
+export function matchesMarketShard(conditionId: string, shardIndex: number, shardTotal: number): boolean {
+  if (!Number.isInteger(shardTotal) || shardTotal <= 1) return true;
+  if (!Number.isInteger(shardIndex) || shardIndex < 0 || shardIndex >= shardTotal) return true;
+  const cleaned = String(conditionId || '').trim().replace(/^0x/i, '');
+  const hexTail = cleaned.match(/[0-9a-fA-F]{1,4}$/)?.[0];
+  let bucket = 0;
+  if (hexTail) {
+    bucket = Number.parseInt(hexTail, 16);
+  } else {
+    for (let i = 0; i < cleaned.length; i++) {
+      bucket = (bucket * 31 + cleaned.charCodeAt(i)) >>> 0;
+    }
+  }
+  return bucket % shardTotal === shardIndex;
+}
+
 export class StreamerUniverse extends StreamerCore {
   /** Load fair values & open trades and register a market directly (used in tests or warmups). */
   registerTrackedMarket(m: GammaBinaryMarket, now = Date.now()): void {
@@ -163,7 +183,11 @@ export class StreamerUniverse extends StreamerCore {
     // Discovery-side only — the entry-gate edge floors, UMA traps and
     // `poly-risk-guard.cjs` invariants are untouched. Non-starvation sort is
     // byte-identical to the prior raw-volume order.
-    const sorted = [...gammaMarkets]
+    const sharded =
+      this.shardTotal > 1
+        ? gammaMarkets.filter((m) => matchesMarketShard(m.conditionId, this.shardIndex, this.shardTotal))
+        : gammaMarkets;
+    const sorted = [...sharded]
       .sort((a, b) => compareUniverseStarvationPriority(a, b, now, starvation))
       .slice(0, this.maxMarkets);
     for (const m of sorted) {
