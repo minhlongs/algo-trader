@@ -36,6 +36,7 @@ import {
   recordExperiment,
   renderDigestMarkdown,
 } from './fleet-dossier-builder.mjs';
+import { runQuantKitCanvas } from './qk-tui.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -638,6 +639,26 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return res.ok ? 0 : 1;
   }
 
+  if (group === 'canvas' || group === 'tui') {
+    const subArgs = [sub, ...rest].filter(Boolean);
+    const once = subArgs.includes('--once');
+    const compact = subArgs.includes('--compact');
+    const lang = getFlagValue(subArgs, '--lang') === 'en' ? 'en' : 'vi';
+    const sopRaw = getFlagValue(subArgs, '--sop');
+    const initialSop = sopRaw && /^[1-5]$/.test(sopRaw) ? Number(sopRaw) : null;
+    const colsRaw = getFlagValue(subArgs, '--cols');
+    const cols = colsRaw && Number.isFinite(Number(colsRaw)) ? Number(colsRaw) : undefined;
+    return await runQuantKitCanvas({
+      repoRoot: REPO_ROOT,
+      once,
+      compact,
+      lang,
+      initialSop,
+      cols,
+      env,
+    });
+  }
+
   if (group === 'doctor') {
     const lic = readAndVerifyLocalLicense({ licensePath, machineHash });
     const kits = loadKitManifests();
@@ -659,8 +680,9 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return report.ok ? 0 : lic.allowEntries ? 1 : lic.exitCode;
   }
 
-  outResult({ usage: 'qk <auth|kit|poly|cashclaw|hyperforest|kill-all|revive-all|alert|backup|secrets|doctor> [--json]' }, asJson, [
+  outResult({ usage: 'qk <canvas|tui|auth|kit|poly|cashclaw|hyperforest|fleet|rd|kill-all|revive-all|alert|backup|secrets|doctor> [--json]' }, asJson, [
     'QuantKit CLI (qk) — Multi-Kit Solo High Quant Platform',
+    '  qk canvas | tui [--once] [--compact] [--lang vi|en] [--sop 1-5] [--cols N]',
     '  qk auth activate <key-or-file> [--json]',
     '  qk auth status [--kit <id>] [--json]',
     '  qk auth machine-id [--json]',
