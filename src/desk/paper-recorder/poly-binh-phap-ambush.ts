@@ -13,6 +13,7 @@ import { computeWarPosture, resolveEffectiveBankrollUsd } from './poly-binh-phap
 import { validateThesisSideConsistency } from './poly-realtime-streamer-risk-guards';
 import { inspectMarketLive, type MarketInspectionReport } from './poly-desk-inspector';
 import { evaluateMakerQuoteMaintenance } from './poly-cross-venue-transfer-engine';
+import { UNCAPPED_REA_SHADOW_ARMS } from './poly-rea-fast-fail';
 import { computeMicrostructureToxicity } from './poly-cross-venue-microprice';
 import type { MakerAmbushRow, WarPostureState } from './poly-binh-phap-types';
 import type { MakerMaintenanceReport, PolymarketTargetBook } from './poly-cross-venue-types';
@@ -201,10 +202,10 @@ export function placeMakerAmbush(
       throw new Error(`Portfolio or theme="${normTheme}" cap reached (open+resting=${open.length + otherResting.length}/20, theme=${themeOpen}/2)`);
     }
   } else {
-    const isUncappedReaShadow = input.strategyArm.trim().toLowerCase() === 'crypto-candle-favorite-maker';
+    const isUncappedReaShadow = UNCAPPED_REA_SHADOW_ARMS.has(input.strategyArm.trim().toLowerCase());
     if (!isUncappedReaShadow) {
-      const cappedOpen = open.filter((t) => (t.strategy ?? '').toLowerCase() !== 'crypto-candle-favorite-maker');
-      const cappedResting = otherResting.filter((r) => (r.strategy_arm ?? '').toLowerCase() !== 'crypto-candle-favorite-maker');
+      const cappedOpen = open.filter((t) => !UNCAPPED_REA_SHADOW_ARMS.has((t.strategy ?? '').trim().toLowerCase()));
+      const cappedResting = otherResting.filter((r) => !UNCAPPED_REA_SHADOW_ARMS.has((r.strategy_arm ?? '').trim().toLowerCase()));
       const themeOpen =
         cappedOpen.filter((t) => (t.theme ?? '').toLowerCase() === normTheme).length +
         cappedResting.filter((r) => r.theme === normTheme).length;
@@ -471,7 +472,7 @@ export async function sweepAndFillMakerAmbushes(
       }
     }
     const requireStrictCross =
-      amb.mode === 'shadow' && amb.strategy_arm.trim().toLowerCase() === 'crypto-candle-favorite-maker';
+      amb.mode === 'shadow' && UNCAPPED_REA_SHADOW_ARMS.has(amb.strategy_arm.trim().toLowerCase());
     const fillThreshold = requireStrictCross
       ? current.limit_price - AMBUSH_TICK_SIZE + 1e-6
       : current.limit_price + 1e-6;
@@ -499,7 +500,7 @@ export async function sweepAndFillMakerAmbushes(
       const themeCount = sc.openByTheme[amb.theme]?.count ?? 0;
       if (posture.mode === 'AN_BINH' || open.length >= 20 || themeCount >= 2) continue;
     } else if (!requireStrictCross) {
-      const cappedOpen = open.filter((t) => (t.strategy ?? '').toLowerCase() !== 'crypto-candle-favorite-maker');
+      const cappedOpen = open.filter((t) => !UNCAPPED_REA_SHADOW_ARMS.has((t.strategy ?? '').trim().toLowerCase()));
       const themeCount = cappedOpen.filter((t) => (t.theme ?? '').toLowerCase() === amb.theme.toLowerCase()).length;
       if (cappedOpen.length >= 40 || themeCount >= 4) continue;
     }

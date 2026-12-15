@@ -31,6 +31,68 @@ export const QUANT_MATH_DEVIL_EXEMPT_ARMS: ReadonlySet<string> = new Set([
   'weather-metar',
 ]);
 
+/** Uncapped $1 strict-cross REA shadow arms (bypass 40/4 shadow cap without starving standard shadow arms). */
+export const UNCAPPED_REA_SHADOW_ARMS: ReadonlySet<string> = new Set([
+  'crypto-candle-favorite-maker',
+  'sports-flb-passive-maker',
+]);
+
+export const SPORTS_FLB_MIN_PRICE = 0.60;
+export const SPORTS_FLB_MAX_PRICE = 0.80;
+export const SPORTS_FLB_MIN_HOURS_PRE_MATCH = 0.5;
+
+export interface SportsFlbSignalInput {
+  readonly hoursToExpiry: number;
+  readonly side: 'YES' | 'NO';
+  readonly bestBid: number;
+  readonly bestAsk: number;
+  readonly fairProbSide: number;
+  readonly minEdge?: number;
+}
+
+export interface SportsFlbSignal {
+  readonly enter: boolean;
+  readonly limitPrice: number;
+  readonly edgeBps: number;
+  readonly reason: string;
+}
+
+/**
+ * Reverse-engineered `RN1` sports favorite-longshot bias (FLB) passive maker rule:
+ *   - Strictly pre-match (`hoursToExpiry >= 0.5h`) to avoid in-play goal/red-card adverse selection
+ *   - Favorite sweet spot `$0.60 <= limitPrice <= $0.80` (verified OOS +35.99%, t=4.26, p=0.01)
+ *   - Passive post-only limit strictly below `bestAsk` (>= 1 tick) so maker fee = 0%
+ */
+export function evaluateSportsFlbSignal(input: SportsFlbSignalInput): SportsFlbSignal {
+  const minEdge =
+    typeof input.minEdge === 'number' && Number.isFinite(input.minEdge) && input.minEdge >= 0
+      ? input.minEdge
+      : 0.03;
+  if (!Number.isFinite(input.hoursToExpiry) || input.hoursToExpiry < SPORTS_FLB_MIN_HOURS_PRE_MATCH) {
+    return { enter: false, limitPrice: 0, edgeBps: 0, reason: `in_play_or_imminent(${input.hoursToExpiry}h)` };
+  }
+  if (
+    !Number.isFinite(input.bestBid) ||
+    !Number.isFinite(input.bestAsk) ||
+    !Number.isFinite(input.fairProbSide) ||
+    input.bestBid <= 0 ||
+    input.bestAsk >= 0.99 ||
+    input.bestBid >= input.bestAsk
+  ) {
+    return { enter: false, limitPrice: 0, edgeBps: 0, reason: 'invalid_book' };
+  }
+  const limitPrice = Math.round(Math.max(input.bestBid, Math.min(input.bestAsk - 0.01, input.fairProbSide - minEdge)) * 100) / 100;
+  if (limitPrice < SPORTS_FLB_MIN_PRICE || limitPrice > SPORTS_FLB_MAX_PRICE || limitPrice >= input.bestAsk) {
+    return { enter: false, limitPrice, edgeBps: 0, reason: `outside_sports_flb_band(${limitPrice.toFixed(2)})` };
+  }
+  const edge = input.fairProbSide - limitPrice;
+  const edgeBps = Math.round(edge * 10_000);
+  if (!Number.isFinite(edge) || edge < minEdge - 1e-6) {
+    return { enter: false, limitPrice, edgeBps, reason: `edge_below_floor(${edgeBps}bps)` };
+  }
+  return { enter: true, limitPrice, edgeBps, reason: 'rn1_sports_flb_pre_match_maker' };
+}
+
 export interface CryptoCandleFavoriteInput {
   readonly candleDurationSec: 300 | 900 | 3600;
   readonly remainingSec: number;

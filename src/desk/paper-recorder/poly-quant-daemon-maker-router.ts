@@ -45,6 +45,9 @@ import {
   FAVORITE_ONLY_MIN_ENTRY_PRICE,
   FAVORITE_ONLY_QUANT_ARMS,
   QUANT_MATH_DEVIL_EXEMPT_ARMS,
+  SPORTS_FLB_MAX_PRICE,
+  SPORTS_FLB_MIN_PRICE,
+  UNCAPPED_REA_SHADOW_ARMS,
 } from './poly-rea-fast-fail';
 import { lookupUmaSemanticCache } from './poly-uma-semantic-cache';
 import type { SqlitePaperStore } from './sqlite-paper-store';
@@ -144,10 +147,10 @@ export async function attemptMakerOnlyDaemonEntry(
   }
 
   const uma = scanUmaResolutionTraps(candidate.question, candidate.description, candidate.endDateIso, now);
-  const umaOnlyImminentCandle =
-    armName === 'crypto-candle-favorite-maker' &&
+  const umaOnlyImminentRea =
+    UNCAPPED_REA_SHADOW_ARMS.has(armName) &&
     uma.flags.every((f) => f.code === 'IMMINENT_EXPIRY_24H' || f.code === 'TIMEZONE_CUTOFF');
-  if (uma.riskLevel === 'HIGH' && !umaOnlyImminentCandle) {
+  if (uma.riskLevel === 'HIGH' && !umaOnlyImminentRea) {
     return { entered: false, reason: `UMA HIGH veto (${uma.flags.map((f) => f.code).join(',')})` };
   }
 
@@ -181,6 +184,7 @@ export async function attemptMakerOnlyDaemonEntry(
   }
 
   // Bayesian shrinkage toward live YES mid + walk-forward Brier reliability damping
+  const isUncappedReaArm = UNCAPPED_REA_SHADOW_ARMS.has(armName);
   const yesMarketMid = computeReferenceMid(yesBid, yesAsk) ?? yesAsk;
   const shrunk = shrinkProbabilityToMid({
     rawPYes: candidate.pYes,
@@ -189,7 +193,7 @@ export async function attemptMakerOnlyDaemonEntry(
     hasPrimarySourceOracle: candidate.hasPrimarySourceOracle,
     brierObservations: collectRecentBrierObservations(store),
   });
-  let effectivePYes = shrunk.calibratedPYes;
+  let effectivePYes = isUncappedReaArm ? candidate.pYes : shrunk.calibratedPYes;
 
   const yesGap = yesAsk !== null ? effectivePYes - yesAsk : -1;
   const noGap = noAsk !== null ? 1 - effectivePYes - noAsk : -1;
@@ -203,7 +207,7 @@ export async function attemptMakerOnlyDaemonEntry(
 
   const scorecard = store.scorecard(now);
   const posture = currentPostureForStore(store, now);
-  const requiredEdge = Math.max(minEdge, posture.minNetEdge);
+  const requiredEdge = isUncappedReaArm ? Math.min(minEdge, 0.03) : Math.max(minEdge, posture.minNetEdge);
   const computeLimitAndEdge = (probYes: number) => {
     const pWin = side === 'YES' ? probYes : 1 - probYes;
     const limitPrice = computeCompetitiveAmbushLimitPrice({
@@ -221,6 +225,15 @@ export async function attemptMakerOnlyDaemonEntry(
     return {
       entered: false,
       reason: `favorite-only floor: ${armName} limit ${limitPrice.toFixed(3)} < ${FAVORITE_ONLY_MIN_ENTRY_PRICE.toFixed(2)}`,
+    };
+  }
+  if (
+    armName === 'sports-flb-passive-maker' &&
+    (limitPrice < SPORTS_FLB_MIN_PRICE || limitPrice > SPORTS_FLB_MAX_PRICE)
+  ) {
+    return {
+      entered: false,
+      reason: `sports-flb band veto: limit ${limitPrice.toFixed(3)} outside [${SPORTS_FLB_MIN_PRICE.toFixed(2)}, ${SPORTS_FLB_MAX_PRICE.toFixed(2)}]`,
     };
   }
   if (limitPrice >= bestAsk) {
@@ -272,13 +285,15 @@ export async function attemptMakerOnlyDaemonEntry(
     if (openShadow.some((t) => t.market_id === candidate.conditionId)) {
       return { entered: false, reason: `shadow position already open for ${candidate.conditionId}` };
     }
-    const isUncappedReaShadow = armName === 'crypto-candle-favorite-maker';
+    const isUncappedReaShadow = UNCAPPED_REA_SHADOW_ARMS.has(armName);
     const shadowSizeUsd = isUncappedReaShadow ? 1 : Math.max(10, Math.min(sizeUsd, 25));
     if (!isUncappedReaShadow) {
       const restingShadow = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' });
+      const cappedOpenShadow = openShadow.filter((t) => !UNCAPPED_REA_SHADOW_ARMS.has((t.strategy ?? '').trim().toLowerCase()));
+      const cappedRestingShadow = restingShadow.filter((a) => !UNCAPPED_REA_SHADOW_ARMS.has((a.strategy_arm ?? '').trim().toLowerCase()));
       const shadowNodes: ExposureNode[] = [
-        ...openShadow.map((t) => ({ id: t.id, theme: t.theme || t.strategy || 'general', sizeUsd: t.size_usd })),
-        ...restingShadow.map((a) => ({ id: a.id, theme: a.theme || a.strategy_arm || 'general', sizeUsd: a.size_usd })),
+        ...cappedOpenShadow.map((t) => ({ id: t.id, theme: t.theme || t.strategy || 'general', sizeUsd: t.size_usd })),
+        ...cappedRestingShadow.map((a) => ({ id: a.id, theme: a.theme || a.strategy_arm || 'general', sizeUsd: a.size_usd })),
       ];
       const shadowCluster = evaluateClusterExposure({
         openPositions: shadowNodes,
@@ -353,6 +368,7 @@ export async function attemptMakerOnlyDaemonEntry(
   const isTrustedQuantSource =
     candidate.triggerSource === 'ws-barrier-quant' ||
     candidate.triggerSource === 'ws-crypto-candle-maker' ||
+    candidate.triggerSource === 'ws-sports-flb-maker' ||
     candidate.hasPrimarySourceOracle === true;
   if (!(QUANT_MATH_DEVIL_EXEMPT_ARMS.has(armName) && isTrustedQuantSource)) {
     const reviewer = opts.devilReviewer ?? runDevilReview;
