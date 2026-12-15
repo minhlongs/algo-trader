@@ -95,7 +95,6 @@ function numOrNull(v: unknown): number | null {
 
 const numOrZero = (v: unknown): number => numOrNull(v) ?? 0;
 const strShort = (v: unknown, fallback: string, maxLen = 48): string => {
-  // eslint-disable-next-line no-control-regex
   const s = typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f]/g, '').trim() : '';
   return s ? s.slice(0, maxLen) : fallback;
 };
