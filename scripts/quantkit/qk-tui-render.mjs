@@ -13,49 +13,19 @@ import {
   GLOSSARY_ENTRIES,
   t,
 } from './qk-tui-glossary.mjs';
-import { getSopPlaybooks } from './qk-tui-sops.mjs';
+import {
+  boxRow,
+  C,
+  clampCols,
+  colorLevel,
+  hRule,
+  renderSideBySide,
+  renderTopTabBar,
+  stripAnsi,
+} from './qk-tui-primitives.mjs';
+import { getKitSopPlaybooks } from './qk-tui-kit-cashclaw.mjs';
 
-const ANSI_RE = /\x1b\[[0-9;]*[a-zA-Z]/g;
-const C = {
-  reset: '\x1b[0m',
-  bold: '\x1b[1m',
-  dim: '\x1b[2m',
-  red: '\x1b[31m',
-  green: '\x1b[32m',
-  yellow: '\x1b[33m',
-  cyan: '\x1b[36m',
-  white: '\x1b[37m',
-  bgRed: '\x1b[41m',
-};
-
-export function stripAnsi(str) {
-  return String(str || '').replace(ANSI_RE, '');
-}
-
-function fitLine(text, width) {
-  const singleLine = String(text || '').replace(/[\r\n\t]+/g, ' ');
-  const plain = stripAnsi(singleLine);
-  if (plain.length <= width) {
-    return `${singleLine}${' '.repeat(width - plain.length)}`;
-  }
-  // Truncate plain safely to avoid cutting mid-ANSI sequence
-  return width > 3 ? `${plain.slice(0, width - 3)}...` : plain.slice(0, Math.max(0, width));
-}
-
-function boxRow(content, width, border = '|') {
-  const inner = Math.max(1, width - 4);
-  return `${border} ${fitLine(content, inner)} ${border}`;
-}
-
-function hRule(width, ch = '-', edge = '+') {
-  return `${edge}${ch.repeat(Math.max(0, width - 2))}${edge}`;
-}
-
-function colorLevel(level, text) {
-  if (level === 'CRITICAL') return `${C.bold}${C.red}${text}${C.reset}`;
-  if (level === 'WARN') return `${C.bold}${C.yellow}${text}${C.reset}`;
-  return `${C.bold}${C.green}${text}${C.reset}`;
-}
+export { stripAnsi };
 
 function buildFourCards(state, lang) {
   const isEn = lang === 'en';
@@ -115,23 +85,8 @@ function buildFourCards(state, lang) {
   return [card1, card2, card3, card4];
 }
 
-function renderSideBySide(leftLines, rightLines, width, selectedIdx, leftIdx, rightIdx) {
-  const half = Math.floor((width - 3) / 2);
-  const rightW = width - 3 - half;
-  const rows = Math.max(leftLines.length, rightLines.length);
-  const out = [];
-  for (let i = 0; i < rows; i++) {
-    let l = leftLines[i] || '';
-    let r = rightLines[i] || '';
-    if (i === 0 && selectedIdx === leftIdx) l = `${C.bold}${C.cyan}> ${l}${C.reset}`;
-    if (i === 0 && selectedIdx === rightIdx) r = `${C.bold}${C.cyan}> ${r}${C.reset}`;
-    out.push(`| ${fitLine(l, half - 2)} | ${fitLine(r, rightW - 2)} |`);
-  }
-  return out;
-}
-
 export function renderMainCanvas(state, { cols = 120, compact = false, lang = 'vi', selectedCard = -1, busyText = '' } = {}) {
-  const width = Math.max(40, Math.min(160, Number(cols) || 120));
+  const width = clampCols(cols);
   const useCompact = compact || width < 100;
   const { overallLevel, exceptions } = evaluateFleetStatus(state, lang);
   const modeBadge = state.isLive
@@ -145,7 +100,7 @@ export function renderMainCanvas(state, { cols = 120, compact = false, lang = 'v
 
   const lines = [
     hRule(width, '=', '+'),
-    boxRow(`${C.bold}${t(lang, 'title')}${C.reset} | ${modeBadge} | ${statusBadge} | ${t(lang, 'nodesLabel')}: ${onlineCount}/${totalCount} M1`, width),
+    renderTopTabBar('admin', `${modeBadge} ${statusBadge} | ${t(lang, 'nodesLabel')}: ${onlineCount}/${totalCount} M1`, width),
     boxRow(
       `${t(lang, 'updatedLabel')}: ${timeStr} | ${lang === 'en' ? 'Breaker' : 'Cau dao'}: ${state.killAllActive ? colorLevel('CRITICAL', t(lang, 'breakerTripped')) : colorLevel('SAFE', t(lang, 'breakerOpen'))}${busyText ? ` | ${C.yellow}${busyText}${C.reset}` : ''}`,
       width,
@@ -205,9 +160,9 @@ export function renderMainCanvas(state, { cols = 120, compact = false, lang = 'v
   return lines.join('\n');
 }
 
-export function renderSopDrawer(state, { sopId = 1, selectedStep = 0, stepResults = {}, confirmState = null, cols = 120, lang = 'vi', busyText = '' } = {}) {
-  const width = Math.max(40, Math.min(160, Number(cols) || 120));
-  const playbooks = getSopPlaybooks(state, lang);
+export function renderSopDrawer(state, { sopId = 1, kit = 'admin', selectedStep = 0, stepResults = {}, confirmState = null, cols = 120, lang = 'vi', busyText = '' } = {}) {
+  const width = clampCols(cols);
+  const playbooks = getKitSopPlaybooks(kit, state, lang);
   const sop = playbooks.find((p) => p.id === sopId) || playbooks[0];
 
   const lines = [
