@@ -141,17 +141,24 @@ test('qk-alert deduplicates within cooldown, appends alerts.jsonl, rejects 0644 
   }
 });
 
-test('qk kill-all and revive-all create and remove KILL_ALL.flag, and cashclaw manifest validates', async () => {
+test('qk kill-all and revive-all create and remove KILL_ALL.flag, side effects (incl. CashClaw), and cashclaw manifest validates', async () => {
   const dir = mkTempDir('qk-kill-');
   try {
     const stateDir = path.join(dir, 'state');
     const polyStateDir = path.join(dir, 'poly-state');
+    const cashclawStateDir = path.join(dir, 'cashclaw-state');
+    const hfDataDir = path.join(dir, 'hf-data');
     fs.mkdirSync(polyStateDir, { recursive: true });
+    fs.mkdirSync(cashclawStateDir, { recursive: true });
+    fs.mkdirSync(hfDataDir, { recursive: true });
+    const hfKillFile = path.join(hfDataDir, 'kill_switch.flag');
     const env = {
       ...process.env,
       HOME: dir,
       QUANTKIT_STATE_DIR: stateDir,
       POLYKIT_STATE_DIR: polyStateDir,
+      CASHCLAW_STATE_DIR: cashclawStateDir,
+      HYPERFOREST_KILL_FILE: hfKillFile,
       QK_ALERT_NO_OSASCRIPT: '1',
     };
 
@@ -165,11 +172,15 @@ test('qk kill-all and revive-all create and remove KILL_ALL.flag, and cashclaw m
     assert.equal(fs.existsSync(flagPath), true);
     assert.equal(fs.statSync(flagPath).mode & 0o777, 0o600);
     assert.equal(fs.existsSync(path.join(polyStateDir, 'quant-daemon.pause')), true);
+    assert.equal(fs.existsSync(path.join(cashclawStateDir, 'pause.flag')), true);
+    assert.equal(fs.existsSync(hfKillFile), true);
 
     const reviveCode = await runQkCli(['revive-all', '--json'], env);
     assert.equal(reviveCode, 0);
     assert.equal(fs.existsSync(flagPath), false);
     assert.equal(fs.existsSync(path.join(polyStateDir, 'quant-daemon.pause')), false);
+    assert.equal(fs.existsSync(path.join(cashclawStateDir, 'pause.flag')), false);
+    assert.equal(fs.existsSync(hfKillFile), false);
 
     const cashclawManifest = loadKitManifests().find((k) => k.data?.id === 'cashclawkit')?.data;
     assert.ok(cashclawManifest);

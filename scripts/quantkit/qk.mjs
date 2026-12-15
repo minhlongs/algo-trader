@@ -314,9 +314,24 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       createdSideEffects.push(polyPause);
     }
 
-    const hfRoot = path.resolve(REPO_ROOT, '..', 'hyperforest_ai_fund');
-    const hfFlag = path.join(hfRoot, 'data', 'kill_switch.flag');
-    if (fs.existsSync(hfRoot) && !fs.existsSync(hfFlag)) {
+    const cashclawPause = env.CASHCLAW_PAUSE_FILE
+      ? path.resolve(env.CASHCLAW_PAUSE_FILE)
+      : path.join(
+          env.CASHCLAW_STATE_DIR || path.join(homeDir, '.local', 'share', 'cashclaw-metal', 'state'),
+          'pause.flag',
+        );
+    if (fs.existsSync(path.dirname(cashclawPause)) && !fs.existsSync(cashclawPause)) {
+      writeAtomicJson0600(cashclawPause, { pausedAt: new Date().toISOString(), reason, source: 'qk-kill-all' });
+      createdSideEffects.push(cashclawPause);
+    }
+
+    const hfRoot = env.HYPERFOREST_REPO_ROOT
+      ? path.resolve(env.HYPERFOREST_REPO_ROOT)
+      : path.resolve(REPO_ROOT, '..', 'hyperforest_ai_fund');
+    const hfFlag = env.HYPERFOREST_KILL_FILE
+      ? path.resolve(env.HYPERFOREST_KILL_FILE)
+      : path.join(hfRoot, 'data', 'kill_switch.flag');
+    if (fs.existsSync(path.dirname(hfFlag)) && !fs.existsSync(hfFlag)) {
       writeAtomicJson0600(hfFlag, { activatedAt: new Date().toISOString(), reason, source: 'qk-kill-all' });
       createdSideEffects.push(hfFlag);
     }
@@ -331,8 +346,16 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
 
     let remoteResult = null;
     if (remote) {
-      const remoteCmd =
-        'mkdir -p ~/.local/share/quantkit && umask 077 && printf \'{"activatedAt":"%s","reason":"remote_kill_all"}\\n\' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > ~/.local/share/quantkit/KILL_ALL.flag';
+      const safeReason = String(reason).replace(/[^a-zA-Z0-9._:-]/g, '_').slice(0, 64) || 'remote_kill_all';
+      const remoteCmd = [
+        'umask 077',
+        'TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)',
+        'mkdir -p ~/.local/share/quantkit',
+        `printf '{"activatedAt":"%s","reason":"${safeReason}","source":"qk-kill-all"}\\n' "$TS" > ~/.local/share/quantkit/KILL_ALL.flag`,
+        `[ -d ~/.local/share/polykit-metal/state ] && printf '{"pausedAt":"%s","reason":"${safeReason}","source":"qk-kill-all"}\\n' "$TS" > ~/.local/share/polykit-metal/state/quant-daemon.pause || true`,
+        `[ -d ~/.local/share/cashclaw-metal/state ] && printf '{"pausedAt":"%s","reason":"${safeReason}","source":"qk-kill-all"}\\n' "$TS" > ~/.local/share/cashclaw-metal/state/pause.flag || true`,
+        `[ -d ~/projects/hyperforest_ai_fund/data ] && printf '{"activatedAt":"%s","reason":"${safeReason}","source":"qk-kill-all"}\\n' "$TS" > ~/projects/hyperforest_ai_fund/data/kill_switch.flag || true`,
+      ].join(' && ');
       try {
         execFileSync(
           'ssh',
@@ -402,7 +425,7 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
             'BatchMode=yes',
             '--',
             remote,
-            'rm -f ~/.local/share/quantkit/KILL_ALL.flag',
+            'rm -f ~/.local/share/quantkit/KILL_ALL.flag ~/.local/share/polykit-metal/state/quant-daemon.pause ~/.local/share/cashclaw-metal/state/pause.flag ~/projects/hyperforest_ai_fund/data/kill_switch.flag',
           ],
           { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
         );
@@ -463,12 +486,20 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
   if (group === 'secrets' && sub === 'check') {
     const homeDir = env.HOME || os.homedir();
     const res = auditSecrets({
-      configFiles: [path.join(homeDir, '.config', 'quantkit', 'alert.json')],
+      configFiles: [
+        path.join(homeDir, '.config', 'quantkit', 'alert.json'),
+        path.join(homeDir, '.local', 'share', 'quantkit', 'license.key'),
+        path.join(homeDir, '.local', 'share', 'quantkit', 'issuer-private.pem'),
+        path.join(homeDir, '.local', 'share', 'polykit-metal', 'api-key.secret'),
+        path.join(homeDir, '.local', 'share', 'cashclaw-metal', 'api-key.secret'),
+        path.join(homeDir, '.local', 'share', 'hyperforest-metal', 'state', 'api-key.secret'),
+      ],
       repoRoots: [REPO_ROOT],
       env,
     });
-    outResult(res, asJson, [
-      `[qk secrets check] ok=${res.ok} checked=${res.checked}`,
+    const warning = res.checked === 0 ? 'no_secret_files_found' : null;
+    outResult({ ...res, warning }, asJson, [
+      `[qk secrets check] ok=${res.ok} checked=${res.checked}${warning ? ` warning=${warning}` : ''}`,
       ...res.results.map((r) => `- ${r.filePath}: ${r.ok ? 'OK' : r.reason}`),
     ]);
     return res.ok ? 0 : 1;

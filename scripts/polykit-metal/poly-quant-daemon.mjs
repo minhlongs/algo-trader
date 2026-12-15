@@ -18,6 +18,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { defaultLicensePath, readAndVerifyLocalLicense } from '../quantkit/ed25519-license-runtime.mjs';
+import { sendAlert } from '../quantkit/qk-alert.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -131,20 +132,32 @@ function readApiKeySilent(apiKeyFile) {
 async function loadRuntimeModules(repoRoot) {
   const distStreamer = path.join(repoRoot, 'dist', 'desk', 'paper-recorder', 'poly-realtime-streamer.js');
   const distStore = path.join(repoRoot, 'dist', 'desk', 'paper-recorder', 'sqlite-paper-store.js');
+  const distWiring = path.join(repoRoot, 'dist', 'desk', 'polymarket', 'poly-live-daemon-wiring.js');
   if (fs.existsSync(distStreamer) && fs.existsSync(distStore)) {
-    const [streamerMod, storeMod] = await Promise.all([
+    const [streamerMod, storeMod, wiringMod] = await Promise.all([
       import(pathToFileURL(distStreamer).href),
       import(pathToFileURL(distStore).href),
+      fs.existsSync(distWiring) ? import(pathToFileURL(distWiring).href) : Promise.resolve(null),
     ]);
-    return { PolyRealtimeStreamer: streamerMod.PolyRealtimeStreamer, SqlitePaperStore: storeMod.SqlitePaperStore };
+    return {
+      PolyRealtimeStreamer: streamerMod.PolyRealtimeStreamer,
+      SqlitePaperStore: storeMod.SqlitePaperStore,
+      createPolyDaemonExecutionRuntime: wiringMod?.createPolyDaemonExecutionRuntime ?? null,
+    };
   }
   const srcStreamer = path.join(repoRoot, 'src', 'desk', 'paper-recorder', 'poly-realtime-streamer.ts');
   const srcStore = path.join(repoRoot, 'src', 'desk', 'paper-recorder', 'sqlite-paper-store.ts');
-  const [streamerMod, storeMod] = await Promise.all([
+  const srcWiring = path.join(repoRoot, 'src', 'desk', 'polymarket', 'poly-live-daemon-wiring.ts');
+  const [streamerMod, storeMod, wiringMod] = await Promise.all([
     import(pathToFileURL(srcStreamer).href),
     import(pathToFileURL(srcStore).href),
+    fs.existsSync(srcWiring) ? import(pathToFileURL(srcWiring).href) : Promise.resolve(null),
   ]);
-  return { PolyRealtimeStreamer: streamerMod.PolyRealtimeStreamer, SqlitePaperStore: storeMod.SqlitePaperStore };
+  return {
+    PolyRealtimeStreamer: streamerMod.PolyRealtimeStreamer,
+    SqlitePaperStore: storeMod.SqlitePaperStore,
+    createPolyDaemonExecutionRuntime: wiringMod?.createPolyDaemonExecutionRuntime ?? null,
+  };
 }
 
 export async function cmdRun(cfg) {
@@ -180,9 +193,36 @@ export async function cmdRun(cfg) {
   };
   process.on('exit', cleanupPid);
 
-  const { PolyRealtimeStreamer, SqlitePaperStore } = await loadRuntimeModules(cfg.repoRoot);
+  const { PolyRealtimeStreamer, SqlitePaperStore, createPolyDaemonExecutionRuntime } = await loadRuntimeModules(cfg.repoRoot);
   const store = new SqlitePaperStore(cfg.dbPath);
   const apiKey = readApiKeySilent(cfg.apiKeyFile);
+  const execRuntime = createPolyDaemonExecutionRuntime
+    ? createPolyDaemonExecutionRuntime({
+        repoRoot: cfg.repoRoot,
+        executionMode,
+        liveTradingEnabled: process.env.LIVE_TRADING_ENABLED === 'true',
+        globalKillFlagPath,
+        licenseCheck: () => {
+          const lic = readAndVerifyLocalLicense({ licensePath: cfg.licensePath, requiredKit: 'polykit' });
+          return { allowEntries: Boolean(lic.allowEntries), reason: String(lic.reason || lic.status) };
+        },
+      })
+    : null;
+
+  if (execRuntime && executionMode === 'live') {
+    const reconcileRes = await execRuntime.reconcileStartup();
+    if (reconcileRes && !reconcileRes.ok) {
+      void sendAlert({
+        event: 'RECONCILE_DRIFT',
+        message: `PolyKit startup reconcile drift: reason=${reconcileRes.reason} orphaned=${reconcileRes.orphanedExchangeOrders.length} driftTokens=${reconcileRes.positionDriftTokens.length}`,
+      });
+    }
+  }
+
+  let lastKillAlerted = false;
+  let killCancelConfirmed = false;
+  let lastLicenseLogMs = 0;
+  let lastCloseOnlyLogMs = 0;
   const applyLicenseGate = () => {
     const globalKilled = fs.existsSync(globalKillFlagPath);
     const lic = readAndVerifyLocalLicense({ licensePath: cfg.licensePath, requiredKit: 'polykit' });
@@ -190,15 +230,30 @@ export async function cmdRun(cfg) {
       if (!fs.existsSync(cfg.pausePath)) {
         fs.writeFileSync(cfg.pausePath, `${new Date().toISOString()} global-kill-switch\n`, { mode: 0o600 });
       }
-      console.warn(`[poly-quant-daemon] global KILL_ALL.flag active (${globalKillFlagPath}) — entries paused`);
+      if (!lastKillAlerted) {
+        lastKillAlerted = true;
+        console.warn(`[poly-quant-daemon] global KILL_ALL.flag active (${globalKillFlagPath}) — entries paused & emergencyCancelAll triggered`);
+        void sendAlert({ event: 'KILL_SWITCH', message: `PolyKit paused on KILL_ALL.flag (${globalKillFlagPath})` });
+      }
+      if (!killCancelConfirmed) {
+        void Promise.resolve(execRuntime?.emergencyCancelAll('global_kill_all_flag')).then((res) => {
+          if (!res || res.ok) killCancelConfirmed = true;
+        });
+      }
       return;
     }
+    lastKillAlerted = false;
+    killCancelConfirmed = false;
     if (!lic.allowEntries) {
       // Preserve an existing manual user pause so restoring a license never clears manual pause
       if (!fs.existsSync(cfg.pausePath)) {
         fs.writeFileSync(cfg.pausePath, `${new Date().toISOString()} license-close-only:${lic.status}\n`, { mode: 0o600 });
       }
-      console.warn(`[poly-quant-daemon] license ${lic.status} (${lic.reason}) — safe close-only mode active`);
+      const now = Date.now();
+      if (now - lastCloseOnlyLogMs >= 60_000) {
+        lastCloseOnlyLogMs = now;
+        console.warn(`[poly-quant-daemon] license ${lic.status} (${lic.reason}) — safe close-only mode active`);
+      }
     } else {
       try {
         if (fs.existsSync(cfg.pausePath)) {
@@ -208,15 +263,20 @@ export async function cmdRun(cfg) {
           }
         }
       } catch { /* non-fatal */ }
-      console.log(`[poly-quant-daemon] license status=${lic.status} tier=${lic.claims?.tier ?? 'unknown'}${lic.graceDaysLeft !== null ? ` graceDaysLeft=${lic.graceDaysLeft}` : ''}`);
+      const now = Date.now();
+      if (now - lastLicenseLogMs >= 60_000) {
+        lastLicenseLogMs = now;
+        console.log(`[poly-quant-daemon] license status=${lic.status} tier=${lic.claims?.tier ?? 'unknown'}${lic.graceDaysLeft !== null ? ` graceDaysLeft=${lic.graceDaysLeft}` : ''}`);
+      }
     }
   };
   applyLicenseGate();
-  const licenseTimer = setInterval(applyLicenseGate, 60_000);
+  // Poll KILL_ALL.flag every 5s for fast emergency halt + cancelAll
+  const licenseTimer = setInterval(applyLicenseGate, 5_000);
   licenseTimer.unref?.();
 
   console.log(
-    `[poly-quant-daemon] starting pid=${process.pid} mode=${executionMode === 'live' ? 'live-2lock-maker-only' : '100%-paper-maker-only'} llm=${cfg.llmUrl} model=${cfg.llmModel} anchors=${cfg.activeAnchorArms.join(',')}`,
+    `[poly-quant-daemon] starting pid=${process.pid} mode=${executionMode === 'live' ? 'live-2lock-maker-only' : '100%-paper-maker-only'} router=${execRuntime ? execRuntime.mode : 'unwired'} llm=${cfg.llmUrl} model=${cfg.llmModel} anchors=${cfg.activeAnchorArms.join(',')}`,
   );
   const streamer = new PolyRealtimeStreamer(store, {
     llmUrl: cfg.llmUrl,
@@ -237,6 +297,7 @@ export async function cmdRun(cfg) {
   const onUsr1 = () => {
     console.log('[poly-quant-daemon] SIGUSR1 received — running immediate maintenance pass');
     void streamer.triggerMaintenanceNow();
+    void execRuntime?.runAutoRedeemPass();
   };
   process.on('SIGUSR1', onUsr1);
 
@@ -245,6 +306,7 @@ export async function cmdRun(cfg) {
   } finally {
     clearInterval(licenseTimer);
     process.removeListener('SIGUSR1', onUsr1);
+    execRuntime?.close();
     store.close();
     cleanupPid();
   }
@@ -332,8 +394,12 @@ async function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  main().catch((err) => {
-    console.error(`[poly-quant-daemon] ERROR: ${err?.message || err}`);
+  main().catch(async (err) => {
+    const msg = err?.message || String(err);
+    console.error(`[poly-quant-daemon] ERROR: ${msg}`);
+    try {
+      await sendAlert({ event: 'DAEMON_CRASH', message: `poly-quant-daemon fatal error: ${msg}` });
+    } catch { /* non-fatal */ }
     process.exit(1);
   });
 }
