@@ -41,9 +41,13 @@ import { dispatchFleetTriage } from './qk-triage-dispatch.mjs';
 import {
   defaultProviderPath,
   detectHardwareProfile,
+  installLlamaServerLaunchd,
   readProviderConfig,
   runFirstRunBootstrap,
+  selectGgufUrlForRam,
+  writeProviderConfig0600,
 } from './qk-bootstrap.mjs';
+import { claimLicenseCode, DEFAULT_PORTAL_API_URL, installAddonKit } from './qk-claim.mjs';
 import {
   installFleetAgentLaunchd,
   joinFleetAgent,
@@ -85,7 +89,11 @@ export function validateKitManifest(manifest) {
 export function resolveHyperforestCli(manifest, env = process.env) {
   const envCli = env.HYPERFOREST_CLI_PATH?.trim();
   if (envCli) return path.resolve(envCli);
-  const candidates = [];
+  const homeDir = env.HOME || os.homedir();
+  const stateDir = env.QUANTKIT_STATE_DIR || path.join(homeDir, '.local', 'share', 'quantkit');
+  const candidates = [
+    path.join(stateDir, 'kits', 'hyperforest', 'scripts', 'hyperforest-metal', 'hyperforest-metal.mjs'),
+  ];
   const manifestCli = manifest?.entrypoints?.cli;
   if (typeof manifestCli === 'string' && manifestCli.trim()) {
     candidates.push(path.isAbsolute(manifestCli) ? manifestCli : path.resolve(REPO_ROOT, manifestCli));
@@ -104,7 +112,8 @@ export function resolveCashclawCli(manifest, env = process.env, { sub } = {}) {
   const envCli = env.CASHCLAW_METAL_CLI?.trim();
   if (envCli) return path.resolve(envCli);
   const homeDir = env.HOME || os.homedir();
-  const candidates = [];
+  const bundledCli = path.join(REPO_ROOT, 'scripts', 'cashclaw-metal', 'cashclaw-metal.mjs');
+  const candidates = [bundledCli];
   const manifestCli = manifest?.entrypoints?.cli;
   if (typeof manifestCli === 'string' && manifestCli.trim()) {
     candidates.push(path.isAbsolute(manifestCli) ? manifestCli : path.resolve(REPO_ROOT, manifestCli));
@@ -798,6 +807,69 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return await launchCanvas(subArgs, null);
   }
 
+  if (group === 'claim') {
+    const code = sub && !sub.startsWith('--') ? sub : getFlagValue(argv, '--code');
+    const apiUrl = getFlagValue(argv, '--url') || env.QUANTKIT_PORTAL_URL || DEFAULT_PORTAL_API_URL;
+    const nodeId = getFlagValue(argv, '--node-id');
+    const res = await claimLicenseCode({ code, apiUrl, nodeId, env, licensePath, machineHash });
+    outResult(res, asJson, res.ok
+      ? [`[qk claim] OK tier=${res.tier} kits=${res.kits.join(',')} nodeId=${res.nodeId} fleet=${res.fleetJoined ? 'JOINED' : 'SKIPPED'}`]
+      : [`[qk claim] FAILED: ${res.reason}`]);
+    return res.ok ? 0 : 1;
+  }
+
+  if (group === 'login') {
+    const portalUrl = getFlagValue(argv, '--url') || env.QUANTKIT_PORTAL_URL || DEFAULT_PORTAL_API_URL;
+    outResult({ ok: true, portalUrl, hint: `Open ${portalUrl} -> redeem coupon -> run: qk claim <CODE>` }, asJson, [
+      `[qk login] Mở trình duyệt tại: ${portalUrl}`,
+      '           Nhập mã giảm giá (vd: MYTHO100) để nhận Claim Code, rồi chạy:',
+      '           qk claim QK-XXXX-XXXX-XXXX',
+    ]);
+    return 0;
+  }
+
+  if (group === 'metal' && sub === 'setup-m1max') {
+    const ramGb = Number(getFlagValue(rest, '--ram')) || Math.max(1, Math.round(os.totalmem() / (1024 ** 3)));
+    const modelDir = path.join(env.HOME || os.homedir(), '.local', 'share', 'quantkit', 'models');
+    const modelUrl = selectGgufUrlForRam(ramGb, env);
+    if (!/^https:\/\/[^\s]+$/i.test(modelUrl)) {
+      outResult({ ok: false, reason: 'invalid_model_url_https_required' }, asJson, ['[qk metal] FAILED: model URL must be https://']);
+      return 1;
+    }
+    fs.mkdirSync(modelDir, { recursive: true, mode: 0o700 });
+    const modelPath = path.join(modelDir, path.basename(modelUrl.split('?')[0]) || 'qwen4.gguf');
+    const partPath = `${modelPath}.part`;
+    if (!fs.existsSync(modelPath) && env.QUANTKIT_SKIP_MODEL_DOWNLOAD !== '1') {
+      const dl = spawnSync('curl', ['-fL', '-C', '-', '-o', partPath, '--', modelUrl], { stdio: 'inherit' });
+      if (dl.status === 0 && fs.existsSync(partPath)) {
+        fs.renameSync(partPath, modelPath);
+      }
+    }
+    writeProviderConfig0600(defaultProviderPath(env), {
+      mode: 'local-metal',
+      brain: 'local-metal',
+      endpoint: 'http://127.0.0.1:8090/v1',
+      modelPath,
+      configuredAt: new Date().toISOString(),
+    });
+    const ld = fs.existsSync(modelPath) ? installLlamaServerLaunchd({ env, modelPath }) : { ok: false, reason: 'model_pending' };
+    outResult({ ok: true, ramGb, modelPath, launchd: ld }, asJson, [
+      `[qk metal] M1 Max configured (${ramGb}GB) -> ${ld.ok ? `LaunchAgent :8090 (${ld.bootstrapped ? 'BOOTSTRAPPED' : 'PLIST_SAVED'})` : ld.reason}`,
+    ]);
+    return 0;
+  }
+
+  if (group === 'kit' && sub === 'install') {
+    const targetKit = rest[0];
+    const res = installAddonKit({ kitId: targetKit, repoRoot: REPO_ROOT, env });
+    outResult(res, asJson, [
+      res.ok
+        ? `[qk kit install] ${res.kit} -> ${res.note || res.reason || 'READY'}`
+        : `[qk kit install] FAILED: ${res.reason}`,
+    ]);
+    return res.ok ? 0 : 1;
+  }
+
   if (group === 'doctor') {
     const lic = readAndVerifyLocalLicense({ licensePath, machineHash });
     const kits = loadKitManifests();
@@ -807,18 +879,20 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       fetch('http://127.0.0.1:8090/health', { signal: AbortSignal.timeout(800) }).then((r) => r.ok).catch(() => false),
       fetch('http://127.0.0.1:8091/gateway/health', { signal: AbortSignal.timeout(800) }).then((r) => r.ok).catch(() => false),
     ]);
-    const brain = providerCfg?.brain ?? (metalOk ? 'local-metal' : 'unconfigured');
-    const brainReady = brain === 'observer' || brain === 'cloud-byok' ? true : (metalOk && gwOk);
+    const brain = providerCfg?.mode ?? providerCfg?.brain ?? (metalOk ? 'local-metal' : 'unconfigured');
+    const brainReady = brain === 'observer' || brain === 'cloud-byok' ? true : metalOk;
+    const bundledDaemon = fs.existsSync(path.join(REPO_ROOT, 'scripts', 'polykit-metal', 'poly-daemon-bundle.mjs'));
     const report = {
       ok: lic.allowEntries && manifestsOk && brainReady,
       brain,
+      bundledDaemon,
       license: { status: lic.status, tier: lic.claims?.tier ?? null, allowEntries: lic.allowEntries, closeOnly: lic.closeOnly },
       manifestsOk,
       metal8090: metalOk,
       qosGateway8091: gwOk,
     };
     outResult(report, asJson, [
-      `[qk doctor] brain=${brain} | license=${lic.status} (tier=${lic.claims?.tier ?? 'none'}) | manifests=${manifestsOk ? 'OK' : 'ERR'} | :8090=${metalOk ? 'UP' : 'DOWN'} | :8091=${gwOk ? 'UP' : 'DOWN'}`,
+      `[qk doctor] brain=${brain} | license=${lic.status} (tier=${lic.claims?.tier ?? 'none'}) | manifests=${manifestsOk ? 'OK' : 'ERR'} | :8090=${metalOk ? 'UP' : 'DOWN'} | :8091=${gwOk ? 'UP' : 'OPT'}`,
     ]);
     return report.ok ? 0 : lic.allowEntries ? 1 : lic.exitCode;
   }

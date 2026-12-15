@@ -10,8 +10,10 @@
 
 import type { Env } from '../edge-proxy-types';
 import { CORS, SECURITY_HEADERS } from '../edge-proxy-constants';
+import { sha256Hex } from './fleet-portal-crypto';
 
 const MANIFEST_KEY = 'fleet:manifest';
+const REVOKED_KV_KEY = 'fleet:revoked_jtis';
 const NODE_KEY_PREFIX = 'fleet:node:';
 const NODE_TTL_SEC = 86_400; // 24h
 const MAX_NODES = 500;
@@ -113,12 +115,17 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
 }
 
 export async function handleFleetManifestGet(env: Env): Promise<Response> {
-  const raw = await env.CACHE.get(MANIFEST_KEY);
+  const [raw, revokedRaw] = await Promise.all([env.CACHE.get(MANIFEST_KEY), env.CACHE.get(REVOKED_KV_KEY)]);
+  let revokedJtis: string[] = [];
+  try {
+    const parsedRev: unknown = revokedRaw ? JSON.parse(revokedRaw) : [];
+    if (Array.isArray(parsedRev)) revokedJtis = parsedRev.filter((x): x is string => typeof x === 'string');
+  } catch { /* ignore */ }
   try {
     const manifest = raw ? (JSON.parse(raw) as FleetManifest) : DEFAULT_MANIFEST;
-    return jsonResponse({ ok: true, manifest }, 200, { 'Cache-Control': 'public, max-age=60' });
+    return jsonResponse({ ok: true, manifest: { ...manifest, revokedJtis } }, 200, { 'Cache-Control': 'public, max-age=60' });
   } catch {
-    return jsonResponse({ ok: true, manifest: DEFAULT_MANIFEST }, 200, { 'Cache-Control': 'public, max-age=60' });
+    return jsonResponse({ ok: true, manifest: { ...DEFAULT_MANIFEST, revokedJtis } }, 200, { 'Cache-Control': 'public, max-age=60' });
   }
 }
 
@@ -151,13 +158,39 @@ export async function handleFleetManifestPut(request: Request, env: Env): Promis
 }
 
 export async function handleFleetHeartbeatPost(request: Request, env: Env): Promise<Response> {
-  const authErr = checkBearerAuth(request, env.FLEET_INGEST_TOKEN, 'fleet_ingest_token');
-  if (authErr) return authErr;
+  const sharedSecret = String(env.FLEET_INGEST_TOKEN ?? '').trim();
+  if (!sharedSecret && !env.FLEET_DB) {
+    return jsonResponse({ ok: false, error: 'fleet_ingest_token_unconfigured' }, 503);
+  }
+  const match = /^Bearer\s+(.+)$/i.exec((request.headers.get('Authorization') ?? '').trim());
+  const bearer = match ? match[1].trim() : '';
+  if (!bearer) return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
+
+  const isSharedValid = Boolean(sharedSecret) && constantTimeEquals(bearer, sharedSecret);
+  let boundNodeId: string | null = null;
+  if (!isSharedValid) {
+    const rawBound = await env.CACHE.get(`fleet:token:${await sha256Hex(bearer)}`);
+    if (!rawBound) return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
+    try {
+      const rec = JSON.parse(rawBound) as { nodeId?: string; expSec?: number };
+      if (typeof rec.expSec === 'number' && Math.floor(Date.now() / 1000) > rec.expSec) {
+        return jsonResponse({ ok: false, error: 'token_expired' }, 401);
+      }
+      boundNodeId = typeof rec.nodeId === 'string' ? rec.nodeId : null;
+    } catch {
+      return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
+    }
+    if (!boundNodeId) return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
+  }
+
   const body = await readJsonBody(request);
   if (!body) return jsonResponse({ ok: false, error: 'invalid_json_body' }, 400);
 
   const nodeId = strShort(body.nodeId, '', 64);
   if (!NODE_ID_RE.test(nodeId)) return jsonResponse({ ok: false, error: 'invalid_node_id' }, 400);
+  if (boundNodeId && boundNodeId !== nodeId) {
+    return jsonResponse({ ok: false, error: 'node_id_mismatch' }, 403);
+  }
 
   const nowMs = Date.now();
   const rawVer = strShort(body.version, 'unknown', 32);
