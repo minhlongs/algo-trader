@@ -21,6 +21,7 @@ import {
   isCryptoCandleMarketQuestion,
   isQwenGpuExcludedMarketQuestion,
   isSportsFlbMarketQuestion,
+  parseCryptoCandleDurationSec,
 } from './poly-rea-fast-fail';
 import type { TrackedMarket } from './poly-realtime-streamer-types';
 import { StreamerExecution } from './poly-realtime-streamer-engine-execution';
@@ -51,8 +52,9 @@ export class StreamerTick extends StreamerExecution {
       const capturedRatio = maxProfit > 0 ? mtmPnl / maxProfit : 0;
       const tradeStrat = String(trade.strategy || '').trim().toLowerCase();
       const isCalibrationHold = tradeStrat === 'calibration-hold';
-      const skipBrainReaudit = isCalibrationHold || UNCAPPED_REA_SHADOW_ARMS.has(tradeStrat);
-      if (!isCalibrationHold && (liqPrice >= 0.95 || (capturedRatio >= 0.78 && mtmPnl >= 7.5))) {
+      const isUncappedReaShadow = UNCAPPED_REA_SHADOW_ARMS.has(tradeStrat);
+      const skipBrainReaudit = isCalibrationHold || isUncappedReaShadow;
+      if (!isCalibrationHold && !isUncappedReaShadow && (liqPrice >= 0.95 || (capturedRatio >= 0.78 && mtmPnl >= 7.5))) {
         this.trackAsync(
           this.executeVerifiedEarlyExit(trade, tm, liqPrice >= 0.95 ? 'auto-tp-95c' : 'ws-take-profit', now),
         );
@@ -212,11 +214,15 @@ export class StreamerTick extends StreamerExecution {
     const sig = this.sigma1m[tm.barrierSpec.asset];
     if (!(spot > 0) || !(sig > 0)) return;
 
+    const refMid = tm.lastMid ?? 0.5;
+    const isExtremeSettledPrice = refMid <= 0.06 || refMid >= 0.94;
+    const barrierCooldownMs = isExtremeSettledPrice ? 4 * 60 * 60_000 : 15 * 60_000;
+
     const pYes = computeCryptoBarrierProbYes(tm.barrierSpec, spot, sig, { studentTDof: 5 });
     if (pYes === null) {
       const cdKey = `${tm.conditionId}:crossed`;
       const last = this.barrierBrainCooldown.get(cdKey);
-      if (last === undefined || now - last >= 15 * 60_000) {
+      if (last === undefined || now - last >= barrierCooldownMs) {
         this.barrierBrainCooldown.set(cdKey, now);
         this.enqueueBrainTask({
           conditionId: tm.conditionId,
@@ -228,12 +234,11 @@ export class StreamerTick extends StreamerExecution {
       return;
     }
 
-    const refMid = tm.lastMid ?? 0.5;
     const rawDiv = Math.abs(pYes - refMid);
     if (rawDiv > 0.28) {
       const cdKey = `${tm.conditionId}:div`;
       const last = this.barrierBrainCooldown.get(cdKey);
-      if (last === undefined || now - last >= 15 * 60_000) {
+      if (last === undefined || now - last >= barrierCooldownMs) {
         this.barrierBrainCooldown.set(cdKey, now);
         this.enqueueBrainTask({
           conditionId: tm.conditionId,
@@ -303,9 +308,7 @@ export class StreamerTick extends StreamerExecution {
     const endMs = Date.parse(tm.endDateIso);
     if (!Number.isFinite(endMs)) return;
     const remainingSec = (endMs - now) / 1000;
-    const qLower = tm.question.toLowerCase();
-    const candleDurationSec: 300 | 900 | 3600 =
-      /\b5\s*m(in)?\b/.test(qLower) ? 300 : /\b15\s*m(in)?\b/.test(qLower) ? 900 : 3600;
+    const candleDurationSec = parseCryptoCandleDurationSec(tm.question);
     const yesBid = tm.yesBestBid;
     const yesAsk = tm.yesBestAsk;
     const noBid = tm.noBestBid;

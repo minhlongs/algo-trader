@@ -63,6 +63,35 @@ export function isCryptoCandleMarketQuestion(question: string): boolean {
   return CRYPTO_CANDLE_RE.test(question);
 }
 
+/**
+ * Parse candle duration (300s / 900s / 3600s) from Polymarket "Up or Down" titles.
+ * Handles both explicit time windows (`"11:35AM-11:40AM ET"` -> 300s, `"11:30AM-11:45AM"` -> 900s)
+ * and shorthand labels (`"5m"`, `"15 min"`), defaulting to 3600s.
+ */
+export function parseCryptoCandleDurationSec(question: string): 300 | 900 | 3600 {
+  const rangeMatch = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*[-–]\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i.exec(question);
+  if (rangeMatch) {
+    const toMins = (hStr: string, mStr: string | undefined, mer: string): number => {
+      let h = Number.parseInt(hStr, 10) % 12;
+      if (mer.toLowerCase() === 'pm') h += 12;
+      return h * 60 + (mStr ? Number.parseInt(mStr, 10) : 0);
+    };
+    const endMer = rangeMatch[6];
+    const startMer = rangeMatch[3] ?? endMer;
+    const startMin = toMins(rangeMatch[1], rangeMatch[2], startMer);
+    let endMin = toMins(rangeMatch[4], rangeMatch[5], endMer);
+    if (endMin <= startMin) endMin += 24 * 60;
+    const diffMin = endMin - startMin;
+    if (diffMin <= 7) return 300;
+    if (diffMin <= 20) return 900;
+    return 3600;
+  }
+  const qLower = question.toLowerCase();
+  if (/\b5\s*m(in)?\b/.test(qLower)) return 300;
+  if (/\b15\s*m(in)?\b/.test(qLower)) return 900;
+  return 3600;
+}
+
 /** True for any market excluded from Qwen 4 GPU calibration (0ms REA arms + sports O/U/Spread props). */
 export function isQwenGpuExcludedMarketQuestion(question: string): boolean {
   return isSportsFlbMarketQuestion(question) || isCryptoCandleMarketQuestion(question) || isSportsPropMarketQuestion(question);

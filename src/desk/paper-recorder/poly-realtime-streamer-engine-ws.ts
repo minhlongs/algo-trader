@@ -127,10 +127,22 @@ export class StreamerWs extends StreamerTick {
 
       if (ref.side === 'YES') {
         if (bid !== null) tm.yesBestBid = bid;
-        if (ask !== null) tm.yesBestAsk = ask;
+        if (ask !== null) {
+          tm.yesBestAsk = ask;
+          if (tm.yesMinAsk === undefined || tm.yesMinAsk === null || ask <= tm.yesMinAsk) {
+            tm.yesMinAsk = ask;
+            tm.yesMinAskAt = now;
+          }
+        }
       } else {
         if (bid !== null) tm.noBestBid = bid;
-        if (ask !== null) tm.noBestAsk = ask;
+        if (ask !== null) {
+          tm.noBestAsk = ask;
+          if (tm.noMinAsk === undefined || tm.noMinAsk === null || ask <= tm.noMinAsk) {
+            tm.noMinAsk = ask;
+            tm.noMinAskAt = now;
+          }
+        }
       }
 
       const mid =

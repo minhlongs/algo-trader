@@ -155,7 +155,7 @@ describe('Sprint 1 (80% -> 90%): P1 Starvation Fix, Real Maker Ambush Sweep, 3 E
       ['fresh', { fairYes: 0.65, updatedAt: now - 60_000, source: 'kalshi' }],
     ]);
     const cdMap = new Map<string, number>([
-      ['old-cd', now - 2 * 3_600_000],
+      ['old-cd', now - 5 * 3_600_000],
       ['new-cd', now - 60_000],
     ]);
     expect(getFreshExternalFair(staleMap, 'stale', now)).toBeNull();

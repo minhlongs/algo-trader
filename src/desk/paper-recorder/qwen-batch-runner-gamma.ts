@@ -10,6 +10,8 @@ import type { GammaBinaryMarket, QwenBatchOptions } from './qwen-batch-runner-ty
 
 const GAMMA_BASE_URL =
   'https://gamma-api.polymarket.com/markets?closed=false&active=true&order=volume24hr&ascending=false&limit=100';
+const GAMMA_UP_DOWN_EVENTS_URL =
+  'https://gamma-api.polymarket.com/events?closed=false&active=true&tag_slug=up-or-down&limit=30';
 const GAMMA_OFFSETS = [0, 100, 200];
 
 function parseJsonStringArray(raw: unknown): string[] | null {
@@ -166,7 +168,58 @@ export async function fetchLiquidBinaryMarkets(
       }
     }
 
-    return parseGammaMarkets(merged, opts);
+    const baseMarkets = parseGammaMarkets(merged, opts);
+    if (opts.allowNonYesNoBinary !== true) {
+      return baseMarkets;
+    }
+
+    // Also sweep short-duration crypto Up/Down candle events (`tag_slug=up-or-down`),
+    // which open with low/zero 24h volume and are absent from the top-300 volume24hr feed.
+    // Must pass `end_date_min` + `order=endDate&ascending=true` so Gamma returns live upcoming
+    // candles instead of historical 2025/stale events with missing `outcomePrices`.
+    try {
+      const nowIso = encodeURIComponent(new Date(opts.now ?? Date.now()).toISOString());
+      const evResp = await fetch(
+        `${GAMMA_UP_DOWN_EVENTS_URL}&end_date_min=${nowIso}&order=endDate&ascending=true`,
+        {
+          headers: { 'User-Agent': 'algo-trader/3.1' },
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      if (evResp.ok) {
+        const evData = (await evResp.json()) as unknown;
+        const candleRaw: Array<Record<string, unknown>> = [];
+        if (Array.isArray(evData)) {
+          for (const ev of evData) {
+            if (!ev || typeof ev !== 'object') continue;
+            const markets = (ev as Record<string, unknown>)['markets'];
+            if (!Array.isArray(markets)) continue;
+            for (const item of markets) {
+              if (!item || typeof item !== 'object') continue;
+              const rec = item as Record<string, unknown>;
+              const cid = typeof rec['conditionId'] === 'string' ? rec['conditionId'].trim() : '';
+              if (!cid || seen.has(cid)) continue;
+              seen.add(cid);
+              candleRaw.push(rec);
+            }
+          }
+        }
+        if (candleRaw.length > 0) {
+          const parsedCandles = parseGammaMarkets(candleRaw, {
+            ...opts,
+            minVolume24h: 0,
+            minLiquidity: 0,
+            maxSpread: Math.max(opts.maxSpread ?? 0.05, 0.10),
+            minMinutesToExpiry: 1,
+            allowNonYesNoBinary: true,
+          });
+          return [...baseMarkets, ...parsedCandles];
+        }
+      }
+    } catch {
+      // Non-fatal: keep baseMarkets if up-or-down event sweep times out
+    }
+    return baseMarkets;
   } catch (err) {
     logger.warn('[QwenBatch] Gamma API fetch failed', { err: (err as Error).message });
     return [];

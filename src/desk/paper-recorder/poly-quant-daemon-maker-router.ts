@@ -186,14 +186,15 @@ export async function attemptMakerOnlyDaemonEntry(
   // Bayesian shrinkage toward live YES mid + walk-forward Brier reliability damping
   const isUncappedReaArm = UNCAPPED_REA_SHADOW_ARMS.has(armName);
   const yesMarketMid = computeReferenceMid(yesBid, yesAsk) ?? yesAsk;
-  const shrunk = shrinkProbabilityToMid({
-    rawPYes: candidate.pYes,
-    marketMid: yesMarketMid,
-    strategyArm: armName,
-    hasPrimarySourceOracle: candidate.hasPrimarySourceOracle,
-    brierObservations: collectRecentBrierObservations(store),
-  });
-  let effectivePYes = isUncappedReaArm ? candidate.pYes : shrunk.calibratedPYes;
+  let effectivePYes = isUncappedReaArm
+    ? candidate.pYes
+    : shrinkProbabilityToMid({
+        rawPYes: candidate.pYes,
+        marketMid: yesMarketMid,
+        strategyArm: armName,
+        hasPrimarySourceOracle: candidate.hasPrimarySourceOracle,
+        brierObservations: collectRecentBrierObservations(store),
+      }).calibratedPYes;
 
   const yesGap = yesAsk !== null ? effectivePYes - yesAsk : -1;
   const noGap = noAsk !== null ? 1 - effectivePYes - noAsk : -1;

@@ -121,6 +121,11 @@ export interface TrackedMarket {
   yesBestAsk: number | null;
   noBestBid: number | null;
   noBestAsk: number | null;
+  /** Lowest WS ask observed since the last 60s ambush sweep (prevents intra-minute strict-cross blindness). */
+  yesMinAsk?: number | null;
+  yesMinAskAt?: number;
+  noMinAsk?: number | null;
+  noMinAskAt?: number;
   lastMid: number | null;
   lastUpdateAt: number;
   midHistory: Array<{ ts: number; mid: number }>;
