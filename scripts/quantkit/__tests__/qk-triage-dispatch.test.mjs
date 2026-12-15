@@ -25,6 +25,7 @@ test('normalizer ignores empty findings[] and L3 advisory, emits BUG_P0 only for
     '"primitive"',
     JSON.stringify({ ts: '2026-12-15T08:00:00Z', sessionId: 's1', findings: [] }),
     JSON.stringify({ ts: '2026-12-15T08:01:00Z', sessionId: 's2', findings: [{ code: 'L3_IGNORED_THU_QUAN', severity: 'INFO', note: 'advisory only' }] }),
+    JSON.stringify({ ts: '2026-12-15T08:01:30Z', sessionId: 's2b', findings: [{ code: 'L2_MISSING_SUMMARY', severity: 'advisory', note: 'format hint only' }] }),
     JSON.stringify({ ts: '2026-12-15T08:02:00Z', sessionId: 's3', findings: [{ code: 'L1_MARGIN_BREACH', severity: 'ERROR', marketId: 'mkt-1' }] }),
     JSON.stringify({ tsMs: 1797321720000, level: 'L2', marketId: 'mkt-2' }),
     JSON.stringify({ tsMs: 1797321730000, note: 'missing level/code should not default to L1' }),
