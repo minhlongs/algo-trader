@@ -92,7 +92,19 @@ EOF
 chmod 755 "${QUANTKIT_BIN_DIR}/qk"
 
 printf '[quantkit-install] Installed QuantKit v%s -> %s\n' "$QUANTKIT_VERSION" "${QUANTKIT_BIN_DIR}/qk"
-printf '[quantkit-install] Next steps:\n'
-printf '  1. qk auth machine-id\n'
-printf '  2. qk auth activate <license-key>\n'
-printf '  3. qk\n'
+
+case ":${PATH:-}:" in
+  *":${QUANTKIT_BIN_DIR}:"*) ;;
+  *)
+    printf '[quantkit-install] Add to PATH for future shells: export PATH="%s:$PATH"\n' "$QUANTKIT_BIN_DIR"
+    ;;
+esac
+
+if [ -z "${CI:-}" ] && [ -z "${QUANTKIT_NO_LAUNCH:-}" ] && [ -z "${QUANTKIT_LOCAL_TARBALL:-}" ] && (true </dev/tty >/dev/tty) 2>/dev/null; then
+  printf '[quantkit-install] Launching QuantKit Smart Setup & War Room...\n'
+  cleanup
+  trap - EXIT INT TERM
+  exec "${QUANTKIT_BIN_DIR}/qk" </dev/tty >/dev/tty 2>&1
+fi
+
+printf '[quantkit-install] Run: %s\n' "${QUANTKIT_BIN_DIR}/qk"

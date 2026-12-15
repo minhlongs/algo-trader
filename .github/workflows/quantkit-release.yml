@@ -62,7 +62,10 @@ jobs:
             --version "$VER" \
             --repo "$REPO" \
             --out-dir /tmp/qk-release
-          cp scripts/quantkit/release/install.sh /tmp/qk-release/install.sh
+          sed "s/^QUANTKIT_VERSION=\"\${QUANTKIT_VERSION:-[^}]*}\"/QUANTKIT_VERSION=\"\${QUANTKIT_VERSION:-${VER}}\"/" \
+            scripts/quantkit/release/install.sh > /tmp/qk-release/install.sh
+          chmod 755 /tmp/qk-release/install.sh
+          grep -q "QUANTKIT_VERSION:-${VER}" /tmp/qk-release/install.sh
 
       - name: Smoke test install.sh with SHA-256 verification
         env:
@@ -70,10 +73,9 @@ jobs:
         run: |
           TMP_HOME=$(mktemp -d)
           HOME="$TMP_HOME" \
-          QUANTKIT_VERSION="$VER" \
           QUANTKIT_LOCAL_TARBALL="/tmp/qk-release/quantkit-v${VER}.tar.gz" \
           QUANTKIT_LOCAL_SHA256="/tmp/qk-release/SHA256SUMS" \
-          sh scripts/quantkit/release/install.sh
+          sh /tmp/qk-release/install.sh
           HOME="$TMP_HOME" "$TMP_HOME/.local/bin/qk" auth machine-id --json
           HOME="$TMP_HOME" "$TMP_HOME/.local/bin/qk" kit validate --json
           rm -rf "$TMP_HOME"
