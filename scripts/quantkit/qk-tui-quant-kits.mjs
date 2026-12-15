@@ -46,24 +46,30 @@ export function renderHyperForestHighQuantCanvas(state, detail, { cols = 120, ro
   const mCols = isMed ? splitWidths(width, [48, 52]) : [width];
   const spW = Math.max(8, mCols[0] - 24);
   const pnlCol = (rec.cumNetPnlUsd ?? 0) >= 0 ? pal.green : pal.red;
+  const eqSeries = Array.isArray(rec.equitySeries) && rec.equitySeries.length > 0 ? rec.equitySeries : series.hfRate;
   const ledgerBody = [
     `${pal.muted}EQUITY/CYC${pal.reset} ${pal.text}${pal.bold}$${fmtN(d.equityUsd ?? 0)}${pal.reset} ${pal.muted}│ Cyc ${d.cycles ?? 0} ${formatRateBadge(live.hfCyc)} │ seq #${d.seq ?? 0}${pal.reset}`,
-    `${pal.muted}HF RATE   ${pal.reset} ${pal.text}${`${(live.hfCyc?.ratePerSec || 0).toFixed(1)}/s`.padStart(7)}${pal.reset} ${renderBrailleSparkline(series.hfRate, spW, pal, 'amber')}`,
+    `${pal.muted}EQ CURVE  ${pal.reset} ${pnlCol}${fmtSignedUsd(rec.cumNetPnlUsd ?? 0, 3).padStart(8)}${pal.reset} ${renderBrailleSparkline(eqSeries, spW, pal, 'amber')}`,
     `${pal.muted}PROMOTE RT${pal.reset} ${renderBar(rtCount, 50, Math.max(8, mCols[0] - 26), pal)} ${rtCount}/50`,
     `${pal.muted}RECORDS   ${pal.reset} ${pal.text}${rec.totalRecords ?? 0}${pal.reset} ${pal.muted}│ Unwind ${rec.emergencyUnwinds ?? 0} (${uwPct}%) │ Delta ${rec.deltaAlerts ?? 0}${pal.reset}`,
     `${pal.muted}CUM PNL   ${pal.reset} ${pnlCol}${fmtSignedUsd(rec.cumNetPnlUsd ?? 0, 4)}${pal.reset} ${pal.muted}│ MaxResid ${fmtN(rec.maxResidual ?? 0, 6)} │ P0 ${hf.p0Count ?? 0}${pal.reset}`,
     `${pal.muted}HEARTBEAT ${pal.reset} ${pal.text}${d.heartbeatAgeText || 'n/a'}${pal.reset} ${pal.muted}│ OpenPairs ${d.openPairsCount ?? 0} │ Kill ${d.killFlag ? 'ON' : 'OFF'}${pal.reset}`,
   ];
-  const venueRows = coins.map((c) => ({
-    sym: `${pal.text}${c.symbol || 'SYM'}${pal.reset}`, bn: dot(c.binance), by: dot(c.bybit), hl: dot(c.hyperliquid),
-    edge: `${pal.accent}+${fmtN(c.maxEdgeBps ?? 0, 2)}bp${pal.reset}`,
-    bar: renderBar(c.maxEdgeBps ?? 0, 40, 8, pal),
-    veto: `${pal.muted}${c.lastVeto || 'none'}${pal.reset}`,
-  }));
+  const venueRows = coins.map((c) => {
+    const netStr = c.netEdgeBps !== null && c.netEdgeBps !== undefined
+      ? `${c.netEdgeBps >= 0 ? pal.green : pal.red}${c.netEdgeBps >= 0 ? '+' : ''}${fmtN(c.netEdgeBps, 1)}bp${pal.reset}`
+      : `${pal.muted}n/a${pal.reset}`;
+    return {
+      sym: `${pal.text}${c.symbol || 'SYM'}${pal.reset}`, bn: dot(c.binance), by: dot(c.bybit), hl: dot(c.hyperliquid),
+      edge: `${pal.accent}+${fmtN(c.maxEdgeBps ?? 0, 1)}bp${pal.reset}`,
+      net: netStr,
+      veto: `${c.vetoShort === 'PASS' ? pal.green : pal.muted}${c.vetoShort || c.lastVeto || 'none'}${pal.reset}`,
+    };
+  });
   const venueCols = [
     { key: 'sym', label: 'SYM', width: 5 }, { key: 'bn', label: 'BN', width: 2 }, { key: 'by', label: 'BY', width: 2 },
-    { key: 'hl', label: 'HL', width: 2 }, { key: 'edge', label: 'MAX_EDGE', width: 9, align: 'right' },
-    { key: 'bar', label: 'SPREAD', width: 8 }, { key: 'veto', label: 'LAST_VETO', width: 16 },
+    { key: 'hl', label: 'HL', width: 2 }, { key: 'edge', label: 'PEAK', width: 8, align: 'right' },
+    { key: 'net', label: 'NET_NOW', width: 8, align: 'right' }, { key: 'veto', label: 'REASON', width: 12 },
   ];
   if (isMed) {
     lines.push(...joinHorizontal([

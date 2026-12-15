@@ -1,132 +1,126 @@
 /**
- * qk-tui-quant-admin.mjs — 4-Tier 2D Bento Grid High-Quant Renderers for Admin Fleet & PolyKit.
- *
- * Uses btop/qterm visual grammar (rounded borders, TrueColor/256-color palette, aligned
- * columnar tables, 60s Braille sparklines, and dynamic proportional height fill).
+ * qk-tui-quant-admin.mjs — USMC Tactical Command Deck (OODA 3-Zone Focus Layout)
+ * for Admin Fleet & PolyKit High-Quant Live (`<= 200 LOC`, 0 fake data).
  */
 
 import { normalizeLang, t } from './qk-tui-glossary.mjs';
 import { clampCols, fitLine } from './qk-tui-primitives.mjs';
 import { buildBentoHeader, finalizeBentoRows, fmtSignedUsd, getPalette, joinHorizontal, renderBar, renderBox, renderBrailleSparkline, renderTable, splitWidths } from './qk-tui-bento.mjs';
-import { formatMoneyDelta, formatRateBadge } from './qk-tui-live.mjs';
+import { buildCommanderVerdict, buildDataTrustBadges, buildGateMatrix, buildSeverityTape, formatCompactAge } from './qk-tui-command.mjs';
+import { formatRateBadge } from './qk-tui-live.mjs';
 
 const fmtN = (n, d = 2) => (Number.isFinite(Number(n)) ? Number(n).toFixed(d) : 'n/a');
 const fmtK = (n) => { const v = Number(n) || 0; return v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}K` : String(v); };
 
-export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {}, env = process.env } = {}) {
+export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {}, env = process.env, tapeFilter = 'exc', zoomZone = 0 } = {}) {
   const norm = normalizeLang(lang);
   const width = clampCols(cols);
   const pal = getPalette(env);
   const targetRows = Number.isFinite(Number(rows)) && Number(rows) >= 14 ? Math.floor(Number(rows)) : 36;
+  const nowMs = state.nowMs || Date.now();
   const live = liveCtx.live || {};
-  const series = live.series || {};
   const polyD = liveCtx.polyDetail || {};
   const hfD = liveCtx.hfDetail || {};
   const ccD = liveCtx.ccDetail || {};
   const hfRec = hfD.records || {};
   const d = state.dossier || {};
-  const timeStr = new Date(state.nowMs || Date.now()).toTimeString().slice(0, 8);
+  const timeStr = new Date(nowMs).toTimeString().slice(0, 8);
   const pulse = live.pulse || `${pal.green}● LIVE 1s${pal.reset}`;
-  const isWide = !compact && width >= 120;
   const isMed = !compact && width >= 88;
-  const modeTag = `${state.isLive ? `${pal.red}${pal.bold}[LIVE]` : `${pal.accent}${pal.bold}[PAPER $0]`}${pal.reset} ${pal.muted}BRK:${pal.reset}${state.killAllActive ? `${pal.red}TRIP` : `${pal.green}OPEN`}${pal.reset}`;
+  const zoom = Number(zoomZone) || 0;
+
+  const trust = buildDataTrustBadges(state, liveCtx, nowMs);
+  const gates = buildGateMatrix(state, liveCtx);
+  const verdict = buildCommanderVerdict(state, liveCtx, norm);
+  const tape = buildSeverityTape(state, liveCtx, { filterMode: tapeFilter, pal });
+
+  const modeTag = `${state.isLive ? `${pal.red}${pal.bold}[LIVE]` : `${pal.accent}${pal.bold}[PAPER $0]`}${pal.reset} ${pal.muted}[e:${tapeFilter === 'all' ? 'ALL' : 'EXC'}] [z:${zoom || 'ALL'}]${pal.reset}`;
   const lines = [...buildBentoHeader('admin', modeTag, timeStr, pulse, busyText, width, pal, norm, state.entitledKits)];
 
-  const mtm = Number(ccD.openMtmUsd ?? 0);
-  const mtmCol = mtm >= 0 ? pal.green : pal.red;
-  const rtTotal = state.hyperforest?.roundTrips ?? hfRec.closedRoundTrips ?? 0;
-  const uwPct = hfRec.totalRecords > 0 ? ((hfRec.emergencyUnwinds / hfRec.totalRecords) * 100).toFixed(1) : fmtN(state.hyperforest?.unwindPct ?? 0, 1);
-  const heroDefs = [
-    ['EQUITY / PAPER MTM', [`${pal.text}${pal.bold}$${fmtN(ccD.equityUsd ?? 0)}${pal.reset}  ${mtmCol}${pal.bold}${fmtSignedUsd(mtm)}${pal.reset} ${formatMoneyDelta(live.mtmDelta)}`, `${pal.muted}Peak $${fmtN(ccD.peakEquityUsd ?? 0)} │ Pos ${(ccD.positions || []).length} │ $0 LOCK${pal.reset}`]],
-    ['PORTFOLIO RISK & DD', [`${pal.text}DD ${fmtN(ccD.mtmDdPct ?? 0)}%${pal.reset} ${renderBar(ccD.mtmDdPct ?? 0, 3, 8, pal, { warnRatio: 0.66, critRatio: 1 })} ${pal.muted}/3%${pal.reset}`, `${pal.muted}P0:${(d.fastTrackBugsP0 || []).length} │ Drift:${(d.statDriftClusters || []).length} │ Nodes:${(state.nodes || []).length}${pal.reset}`]],
-    ['POLYKIT EDGE & GATE', [`${pal.text}N=${state.poly?.resolvedN ?? 0}/30${pal.reset} ${renderBar(state.poly?.resolvedN ?? 0, 30, 8, pal)} ${pal.muted}B:${state.poly?.brier !== null && state.poly?.brier !== undefined ? fmtN(state.poly.brier, 3) : 'n/a'}${pal.reset}`, `${pal.muted}WS ${fmtK(polyD.wsMessages)} ${formatRateBadge(live.ws)} │ Mkts ${polyD.trackedMarkets ?? 0}${pal.reset}`]],
-    ['HYPERFOREST 3-VENUE', [`${pal.text}RT=${rtTotal}/50${pal.reset} ${renderBar(rtTotal, 50, 8, pal)} ${pal.muted}UW ${uwPct}%${pal.reset}`, `${pal.muted}Edge +${fmtN(state.hyperforest?.maxNearMissEdgeBps ?? 0, 1)}bp │ PnL ${fmtSignedUsd(hfRec.cumNetPnlUsd ?? 0, 3)}${pal.reset}`]],
+  // OODA Verdict Banner (border lights up red/amber on exception, green on nominal)
+  const vCol = pal[verdict.borderKey] || pal.border;
+  const trustLine = `TRUST: POLY:${trust.poly.label}(${trust.poly.age}) HF:${trust.hf.label}(${trust.hf.age})`;
+  const vBody = [
+    `${vCol}${pal.bold}[${verdict.code}]${pal.reset}  ${pal.text}${verdict.headline}${pal.reset}`,
+    `${pal.accent}${pal.bold}NEXT ACTION ▸${pal.reset} ${pal.text}${verdict.nextAction}${pal.reset}  ${pal.muted}│  PROMOTE: POLY ${gates.poly.ready ? '[READY]' : `[LOCKED ${gates.poly.resolvedN}/30]`} · HF ${gates.hf.ready ? '[READY]' : `[LOCKED ${gates.hf.roundTrips}/50]`}${pal.reset}`,
   ];
-
-  if (isWide) {
-    const ws = splitWidths(width, [1, 1, 1, 1]);
-    lines.push(...joinHorizontal(heroDefs.map(([tt, b], i) => renderBox(tt, b, ws[i], 4, pal))));
-  } else if (isMed && targetRows >= 28) {
-    const ws = splitWidths(width, [1, 1]);
-    lines.push(...joinHorizontal([renderBox(heroDefs[0][0], heroDefs[0][1], ws[0], 4, pal), renderBox(heroDefs[1][0], heroDefs[1][1], ws[1], 4, pal)]));
-    lines.push(...joinHorizontal([renderBox(heroDefs[2][0], heroDefs[2][1], ws[0], 4, pal), renderBox(heroDefs[3][0], heroDefs[3][1], ws[1], 4, pal)]));
-  } else {
-    lines.push(...renderBox('KPI SUMMARY', heroDefs.map((h) => h[1][0]), width, 6, pal));
-  }
+  lines.push(...renderBox(`! COMMANDER VERDICT (OODA)  ·  ${trustLine}`, vBody, width, 4, pal, { borderColor: vCol, titleColor: vCol }));
 
   const remH = Math.max(8, targetRows - lines.length - 2);
-  const midH = Math.max(4, Math.min(13, Math.floor(remH * 0.42)));
-  const botH = Math.max(3, remH - midH);
   const coins = (Array.isArray(hfD.coins) ? hfD.coins : []).filter((c) => c && typeof c === 'object');
   const dot = (ok) => (ok ? `${pal.green}●${pal.reset}` : `${pal.red}○${pal.reset}`);
-  const midCols = isWide ? splitWidths(width, [34, 33, 33]) : isMed ? splitWidths(width, [50, 50]) : [width];
-  const sparkW = Math.max(8, midCols[0] - 24);
-  const sparkBody = [
-    `${pal.muted}MTM${pal.reset} ${mtmCol}${fmtSignedUsd(mtm).padStart(9)}${pal.reset} ${renderBrailleSparkline(series.mtm, sparkW, pal, mtm >= 0 ? 'green' : 'red')}`,
-    `${pal.muted}WS ${pal.reset} ${pal.text}${`${Math.round(live.ws?.ratePerSec || 0)}/s`.padStart(9)}${pal.reset} ${renderBrailleSparkline(series.wsRate, sparkW, pal, 'accent')}`,
-    `${pal.muted}BN ${pal.reset} ${pal.text}${`${Math.round(live.bn?.ratePerSec || 0)}/s`.padStart(9)}${pal.reset} ${renderBrailleSparkline(series.bnRate, sparkW, pal, 'title')}`,
-    `${pal.muted}HF ${pal.reset} ${pal.text}${`${(live.hfCyc?.ratePerSec || 0).toFixed(1)}/s`.padStart(9)}${pal.reset} ${renderBrailleSparkline(series.hfRate, sparkW, pal, 'amber')}`,
-    `${pal.muted}POLY GATE${pal.reset} ${renderBar(state.poly?.resolvedN ?? 0, 30, Math.max(6, midCols[0] - 26), pal)} ${state.poly?.resolvedN ?? 0}/30`,
-    `${pal.muted}HF   GATE${pal.reset} ${renderBar(rtTotal, 50, Math.max(6, midCols[0] - 26), pal)} ${rtTotal}/50`,
-  ];
-  const venueRows = coins.map((c) => ({
-    sym: `${pal.text}${c.symbol || 'SYM'}${pal.reset}`, bn: dot(c.binance), by: dot(c.bybit), hl: dot(c.hyperliquid),
-    edge: `${pal.accent}+${fmtN(c.maxEdgeBps ?? 0, 1)}bp${pal.reset}`, bar: renderBar(c.maxEdgeBps ?? 0, 40, 6, pal),
-    veto: `${pal.muted}${String(c.lastVeto || 'none').replace('EDGE_OR_BOOK_', '').slice(0, 8)}${pal.reset}`,
-  }));
-  const venueCols = [{ key: 'sym', label: 'SYM', width: 5 }, { key: 'bn', label: 'BN', width: 2 }, { key: 'by', label: 'BY', width: 2 }, { key: 'hl', label: 'HL', width: 2 }, { key: 'edge', label: 'EDGE', width: 8, align: 'right' }, { key: 'bar', label: 'DEPTH', width: 6 }, { key: 'veto', label: 'VETO', width: 8 }];
-  const fleetRows = (Array.isArray(state.nodes) ? state.nodes : []).filter((n) => n && typeof n === 'object').map((n) => ({
-    node: `${n.ageLevel === 'CRITICAL' ? pal.red : pal.green}●${pal.reset} ${n.nodeId || 'node'}`,
-    age: `${pal.muted}${String(n.ageText || 'n/a').slice(0, 8)}${pal.reset}`, n: String(n.poly?.resolvedN ?? 0), rt: String(n.hfRoundTrips ?? 0),
-    dd: `${fmtN(n.ccDdPct ?? 0, 2)}%`, p0: n.p0Count > 0 ? `${pal.red}${n.p0Count}${pal.reset}` : `${pal.green}0${pal.reset}`,
-  }));
-  const fleetCols = [{ key: 'node', label: 'NODE', width: 13 }, { key: 'age', label: 'AGE', width: 8 }, { key: 'n', label: 'N', width: 3, align: 'right' }, { key: 'rt', label: 'RT', width: 3, align: 'right' }, { key: 'dd', label: 'DD%', width: 6, align: 'right' }, { key: 'p0', label: 'P0', width: 2, align: 'right' }];
+  const chk = (ok) => (ok ? `${pal.green}[✓]${pal.reset}` : `${pal.red}[✗]${pal.reset}`);
 
-  if (isWide) {
-    const fleetTbl = renderTable(fleetCols, fleetRows, midCols[2] - 4, Math.max(2, midH - 4), pal);
-    fleetTbl.push(`${pal.muted}SupVar:${d.suppressedCounts?.varianceInsufficientN ?? 0} │ NearMiss:${(d.nearMissClusters || []).length} │ Drift:${(d.statDriftClusters || []).length}${pal.reset}`);
-    lines.push(...joinHorizontal([
-      renderBox('1. LIVE SPARKLINES (60s BRAILLE)', sparkBody, midCols[0], midH, pal),
-      renderBox('2. 3-VENUE SPREAD MATRIX (BN·BY·HL)', renderTable(venueCols, venueRows, midCols[1] - 4, midH - 2, pal), midCols[1], midH, pal),
-      renderBox('3. M1 FLEET & R&D ANTI-OVERFIT', fleetTbl, midCols[2], midH, pal),
-    ]));
-  } else if (isMed) {
-    lines.push(...joinHorizontal([
-      renderBox('1. LIVE SPARKLINES (60s)', sparkBody, midCols[0], midH, pal),
-      renderBox('2. 3-VENUE SPREADS', renderTable(venueCols, venueRows, midCols[1] - 4, midH - 2, pal), midCols[1], midH, pal),
-    ]));
-  } else {
-    lines.push(...renderBox('1. LIVE TELEMETRY & 3-VENUE', [...sparkBody.slice(0, 3), ...renderTable(venueCols, venueRows, width - 4, Math.max(2, midH - 5), pal)], width, midH, pal));
-  }
+  // Zone 1: Active Missions & Live Promotion Gates (PolyKit + HyperForest)
+  const buildZone1 = (boxW, boxH) => {
+    const hudTag = polyD.hudEquityUsd !== null && polyD.hudEquityUsd !== undefined
+      ? `$${fmtN(polyD.hudEquityUsd, 0)} ${pal[trust.hud.colorKey]}[${trust.hud.label} ${trust.hud.age}]${pal.reset}`
+      : `${pal.muted}n/a${pal.reset}`;
+    const eqSeries = Array.isArray(hfRec.equitySeries) && hfRec.equitySeries.length > 0 ? hfRec.equitySeries : (live.series?.hfRate || []);
+    const venueRows = coins.map((c) => {
+      const netStr = c.netEdgeBps !== null && c.netEdgeBps !== undefined
+        ? `${c.netEdgeBps >= 0 ? pal.green : pal.red}${c.netEdgeBps >= 0 ? '+' : ''}${fmtN(c.netEdgeBps, 1)}bp${pal.reset}`
+        : `${pal.muted}n/a${pal.reset}`;
+      return {
+        sym: `${pal.text}${c.symbol || 'SYM'}${pal.reset}`, bn: dot(c.binance), by: dot(c.bybit), hl: dot(c.hyperliquid),
+        peak: `${pal.accent}+${fmtN(c.maxEdgeBps ?? 0, 1)}bp${pal.reset}`, net: netStr,
+        why: `${c.vetoShort === 'PASS' ? pal.green : pal.muted}${c.vetoShort || 'none'}${pal.reset}`,
+      };
+    });
+    const vCols = [
+      { key: 'sym', label: 'SYM', width: 5 }, { key: 'bn', label: 'BN', width: 2 }, { key: 'by', label: 'BY', width: 2 }, { key: 'hl', label: 'HL', width: 2 },
+      { key: 'peak', label: 'PEAK', width: 8, align: 'right' }, { key: 'net', label: 'NET_NOW', width: 8, align: 'right' }, { key: 'why', label: 'REASON', width: 12 },
+    ];
+    const body = [
+      `${pal.text}${pal.bold}[1] POLYKIT (PRIMARY)${pal.reset} ${pal[trust.poly.colorKey]}[${trust.poly.label} ${trust.poly.age}]${pal.reset}  ${pal.muted}HUD:${pal.reset} ${hudTag}`,
+      `    N=${gates.poly.resolvedN}/30 ${renderBar(gates.poly.resolvedN, 30, 8, pal)} B:${gates.poly.brier !== null ? fmtN(gates.poly.brier, 3) : 'n/a'} CLV:${gates.poly.clv !== null ? `${fmtN(gates.poly.clv, 1)}bp` : 'n/a'} P0:${gates.poly.p0} ${chk(gates.poly.p0 === 0)}`,
+      `    ${pal.muted}WS ${fmtK(polyD.wsMessages)} ${formatRateBadge(live.ws)} │ ${polyD.trackedMarkets ?? 0} mkts · ${polyD.openTrades ?? 0} open │ Block:${pal.reset} ${pal.amber}${gates.poly.blockers.join(', ') || 'READY'}${pal.reset}`,
+      `${pal.text}${pal.bold}[2] HYPERFOREST (PRIMARY)${pal.reset} ${pal[trust.hf.colorKey]}[${trust.hf.label} ${trust.hf.age}]${pal.reset}  ${pal.muted}PnL${pal.reset} ${(hfRec.cumNetPnlUsd ?? 0) >= 0 ? pal.green : pal.red}${fmtSignedUsd(hfRec.cumNetPnlUsd ?? 0, 3)}${pal.reset} ${renderBrailleSparkline(eqSeries, 10, pal, 'accent')}`,
+      `    RT=${gates.hf.roundTrips}/50 ${renderBar(gates.hf.roundTrips, 50, 8, pal)} UW:${gates.hf.unwindPct}%${chk(gates.hf.unwindPct <= 2)} Resid:${fmtN(gates.hf.maxResidual, 4)}${chk(gates.hf.maxResidual <= 1e-6)} P0:${gates.hf.p0}${chk(gates.hf.p0 === 0)}`,
+      ...renderTable(vCols, venueRows, boxW - 4, Math.max(2, boxH - 7), pal),
+    ];
+    return renderBox('ZONE 1: ACTIVE MISSIONS & LIVE PROMOTION GATES', body, boxW, boxH, pal);
+  };
 
-  const posRows = [
-    ...(Array.isArray(ccD.positions) ? ccD.positions : []).filter((p) => p && typeof p === 'object').map((p) => {
-      const s = String(p.side || 'OPEN').toUpperCase();
-      const sl = p.entryPrice > 0 && p.stopPrice > 0 ? (((s === 'SHORT' || s === 'SELL' ? p.entryPrice - p.stopPrice : p.stopPrice - p.entryPrice) / p.entryPrice) * 100).toFixed(2) : null;
-      return { kit: `${pal.accent}CC${pal.reset}`, sym: p.symbol || 'SYM', side: s === 'LONG' ? `${pal.green}${s}${pal.reset}` : `${pal.red}${s}${pal.reset}`, qty: fmtN(p.qty, 3), avg: fmtN(p.entryPrice, 2), sl: sl !== null ? `${Number(sl) < 0 ? pal.amber : pal.green}${sl}%${pal.reset}` : 'n/a' };
-    }),
-    ...(Array.isArray(polyD.watchPositions) ? polyD.watchPositions : []).filter((w) => w && (typeof w === 'string' || typeof w === 'object')).map((w) => ({
-      kit: `${pal.title}POLY${pal.reset}`, sym: typeof w === 'string' ? w : (w.slug || w.marketId || 'mkt'),
-      side: typeof w === 'object' ? String(w.side || 'WATCH') : 'WATCH', qty: '-', avg: typeof w === 'object' ? fmtN(w.price ?? w.entryPrice, 3) : '-', sl: typeof w === 'object' && w.edgeBps !== undefined ? `+${fmtN(w.edgeBps, 0)}bp` : '-',
-    })),
-  ];
-  const posCols = [{ key: 'kit', label: 'KIT', width: 4 }, { key: 'sym', label: 'SYMBOL', width: 14 }, { key: 'side', label: 'SIDE', width: 5 }, { key: 'qty', label: 'QTY', width: 7, align: 'right' }, { key: 'avg', label: 'AVG', width: 9, align: 'right' }, { key: 'sl', label: 'SL/EV', width: 8, align: 'right' }];
-  const tapeRows = [
-    ...(Array.isArray(d.fastTrackBugsP0) ? d.fastTrackBugsP0 : []).filter((b) => b && typeof b === 'object').map((b) => ({ tag: `${pal.red}[P0]${pal.reset}`, src: `${b.kit || 'kit'}/${b.nodeId || 'node'}`, msg: `${b.eventType || 'BUG'} ▸ ${b.rootCauseTag || ''}` })),
-    ...(Array.isArray(hfRec.tail) ? hfRec.tail : []).filter((r) => r && typeof r === 'object').slice().reverse().map((r) => { const p = Number(r.net_pnl_usd ?? r.pnl_usd ?? 0); return { tag: `${pal.accent}[${String(r.action || 'HF').toUpperCase().slice(0, 5)}]${pal.reset}`, src: `HF/${r.symbol || 'PAIR'}`, msg: `pnl=${p >= 0 ? pal.green : pal.red}${fmtSignedUsd(p, 4)}${pal.reset} resid=${fmtN(r.double_entry_residual ?? 0, 5)}` }; }),
-    ...(Array.isArray(d.nearMissClusters) ? d.nearMissClusters : []).filter((m) => m && typeof m === 'object').map((m) => ({ tag: `${pal.amber}[MISS]${pal.reset}`, src: `HF/${m.symbol || m.instrument || 'pair'}`, msg: `maxEdge=+${fmtN(m.maxObservedEdgeBps ?? 0, 2)}bp (thin book)` })),
-    ...(Array.isArray(polyD.linterTail) ? polyD.linterTail : []).filter((e) => e && typeof e === 'object').slice().reverse().map((e) => ({ tag: `${pal.muted}[LINT]${pal.reset}`, src: 'POLY', msg: `${e.code || e.rule || 'lint'} ${e.message || ''}` })),
-  ];
-  const tapeCols = [{ key: 'tag', label: 'TAG', width: 7 }, { key: 'src', label: 'SOURCE', width: 15 }, { key: 'msg', label: 'DETAIL', width: 32 }];
+  // Zone 2: Kill-Chain Risk Budget & Data Trust (+ Deprioritized Frozen CashClaw)
+  const buildZone2 = (boxW, boxH) => {
+    const nodeSummary = (Array.isArray(state.nodes) ? state.nodes : []).filter((n) => n && typeof n === 'object')
+      .map((n) => `${n.ageLevel === 'CRITICAL' ? pal.red : pal.green}●${pal.reset}${String(n.nodeId || 'n').slice(0, 7)} ${formatCompactAge(n.exportedAtMs, nowMs)}`)
+      .join(' · ') || 'none';
+    const mtm = Number(ccD.openMtmUsd ?? 0);
+    const body = [
+      `${pal.muted}BREAKER    ${pal.reset} ${state.killAllActive ? `${pal.red}${pal.bold}TRIPPED${pal.reset}` : `${pal.green}OPEN${pal.reset}`} ${pal.muted}(Fleet)${pal.reset}`,
+      `${pal.muted}P0 BUGS    ${pal.reset} ${(d.fastTrackBugsP0 || []).length > 0 ? `${pal.red}${pal.bold}${(d.fastTrackBugsP0 || []).length} ACTIVE [FIX NOW]${pal.reset}` : `${pal.green}0 CLEAN${pal.reset}`}`,
+      `${pal.muted}STAT DRIFT ${pal.reset} ${(d.statDriftClusters || []).length} verified ${pal.muted}(${d.suppressedCounts?.varianceInsufficientN ?? 0} noise sup.)${pal.reset}`,
+      `${pal.muted}HF UNWIND  ${pal.reset} ${renderBar(gates.hf.unwindPct, 2, 8, pal, { warnRatio: 0.5, critRatio: 1 })} ${gates.hf.unwindPct}%/2%`,
+      `${pal.muted}HF RESIDUAL${pal.reset} ${fmtN(gates.hf.maxResidual, 6)} ${chk(gates.hf.maxResidual <= 1e-6)}`,
+      `${pal.muted}NODE SYNC  ${pal.reset} ${nodeSummary}`,
+      `${pal.muted}── FROZEN PAPER LAB ($0 · DEPRIORITIZED) ──${pal.reset}`,
+      `${pal.muted}CASHCLAW [FROZEN $0] Eq $${fmtN(ccD.equityUsd ?? 0, 0)} (${fmtSignedUsd(mtm)}) │ DD ${fmtN(ccD.mtmDdPct ?? 0)}% · ${(ccD.positions || []).length} pos · [c]${pal.reset}`,
+    ];
+    return renderBox('ZONE 2: KILL-CHAIN RISK & DATA TRUST', body, boxW, boxH, pal);
+  };
 
-  if (isMed) {
-    const bCols = splitWidths(width, [48, 52]);
-    lines.push(...joinHorizontal([
-      renderBox(`4. OPEN POSITIONS & WATCH BLOTTER (${posRows.length})`, renderTable(posCols, posRows, bCols[0] - 4, botH - 2, pal), bCols[0], botH, pal),
-      renderBox(`5. LIVE EXECUTION / EXCEPTION / NEAR-MISS TAPE (${tapeRows.length})`, renderTable(tapeCols, tapeRows, bCols[1] - 4, botH - 2, pal), bCols[1], botH, pal),
-    ]));
-  } else {
-    lines.push(...renderBox(`4. LIVE BLOTTER & TAPE (${posRows.length}/${tapeRows.length})`, renderTable(tapeCols, tapeRows, width - 4, botH - 2, pal), width, botH, pal));
+  // Zone 3: Severity-Split Actionable Exceptions & Execution Tape
+  const buildZone3 = (boxW, boxH) => {
+    const tCols = [{ key: 'sev', label: 'SEV', width: 7 }, { key: 'src', label: 'SOURCE', width: 15 }, { key: 'ev', label: 'EVENT / FILL', width: 22 }, { key: 'msg', label: 'DETAIL / IMPACT', width: 36 }];
+    const filterLbl = tapeFilter === 'all' ? `ALL (${tape.totalCount})` : `EXC+CLOSES (${tape.shownCount}/${tape.totalCount})`;
+    return renderBox(`ZONE 3: ACTIONABLE TAPE [${filterLbl} · e=toggle, z=zoom]`, renderTable(tCols, tape.rows, boxW - 4, Math.max(2, boxH - 2), pal), boxW, boxH, pal);
+  };
+
+  if (zoom === 1) lines.push(...buildZone1(width, remH));
+  else if (zoom === 2) lines.push(...buildZone2(width, remH));
+  else if (zoom === 3) lines.push(...buildZone3(width, remH));
+  else {
+    const topH = Math.max(8, Math.min(13, Math.floor(remH * 0.56)));
+    const botH = Math.max(4, remH - topH);
+    if (isMed) {
+      const zCols = splitWidths(width, [62, 38]);
+      lines.push(...joinHorizontal([buildZone1(zCols[0], topH), buildZone2(zCols[1], topH)]));
+    } else {
+      lines.push(...buildZone1(width, topH));
+    }
+    lines.push(...buildZone3(width, botH));
   }
 
   lines.push(fitLine(` ${pal.text}${pal.bold}${t(norm, 'sopBar')}${pal.reset}`, width));
@@ -139,11 +133,13 @@ export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, com
   const width = clampCols(cols);
   const pal = getPalette(env);
   const targetRows = Number.isFinite(Number(rows)) && Number(rows) >= 14 ? Math.floor(Number(rows)) : 36;
+  const nowMs = state.nowMs || Date.now();
   const poly = state.poly || {};
   const d = detail || {};
   const live = liveCtx.live || {};
   const series = live.series || {};
-  const timeStr = new Date(state.nowMs || Date.now()).toTimeString().slice(0, 8);
+  const trust = buildDataTrustBadges(state, { ...liveCtx, polyDetail: d }, nowMs);
+  const timeStr = new Date(nowMs).toTimeString().slice(0, 8);
   const pulse = live.pulse || `${pal.green}● LIVE 1s${pal.reset}`;
   const isMed = !compact && width >= 88;
   const lines = [...buildBentoHeader('poly', `${pal.accent}${pal.bold}[PAPER $0]${pal.reset}`, timeStr, pulse, busyText, width, pal, norm, state.entitledKits)];
@@ -155,30 +151,31 @@ export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, com
   const linter = (Array.isArray(d.linterTail) ? d.linterTail : []).filter((e) => e && typeof e === 'object');
   const mCols = isMed ? splitWidths(width, [50, 50]) : [width];
   const spW = Math.max(8, mCols[0] - 24);
+  const hudStr = d.hudEquityUsd !== null && d.hudEquityUsd !== undefined ? `$${fmtN(d.hudEquityUsd)} ${pal[trust.hud.colorKey]}[${trust.hud.label} ${trust.hud.age}]${pal.reset}` : 'n/a';
   const leftBody = [
-    `${pal.muted}PID/EPOCH${pal.reset} ${pal.text}${d.pid ?? 'off'} │ ${d.epochLabel || 'default'} │ ${d.mode}${pal.reset}`,
+    `${pal.muted}PID/EPOCH${pal.reset} ${pal.text}${d.pid ?? 'off'} │ ${d.epochLabel || 'default'} │ ${pal[trust.poly.colorKey]}[${trust.poly.label} ${trust.poly.age}]${pal.reset}`,
     `${pal.muted}WS STREAM${pal.reset} ${pal.text}${fmtK(d.wsMessages).padStart(7)}${pal.reset} ${renderBrailleSparkline(series.wsRate, spW, pal, 'accent')}`,
     `${pal.muted}BN TICKS ${pal.reset} ${pal.text}${fmtK(d.binanceTicks).padStart(7)}${pal.reset} ${renderBrailleSparkline(series.bnRate, spW, pal, 'title')}`,
     `${pal.muted}MKTS/OPEN${pal.reset} ${pal.text}${d.trackedMarkets ?? 0} mkts │ ${d.openTrades ?? 0} open │ Skip ${d.skipActive ?? 0}/${d.skipTotal ?? 0}${pal.reset}`,
-    `${pal.muted}QWEN4 AI ${pal.reset} ${pal.text}${d.qwenCalibrations ?? 0} calibs │ Sniper ${d.sniperEntries ?? 0} │ HB ${d.heartbeatAgeText || 'n/a'}${pal.reset}`,
+    `${pal.muted}QWEN4 AI ${pal.reset} ${pal.text}${d.qwenCalibrations ?? 0} calibs │ Sniper ${d.sniperEntries ?? 0}${pal.reset}`,
   ];
   const rightBody = [
     `${pal.muted}REALIZED ${pal.reset} ${pal.text}${pal.bold}$${fmtN(poly.realizedPnlUsd ?? 0)}${pal.reset} ${pal.muted}(N=${poly.resolvedN ?? 0}/30 · P0=${poly.p0Count ?? 0})${pal.reset}`,
     `${pal.muted}BRIER/CLV${pal.reset} ${pal.text}${poly.brier !== null && poly.brier !== undefined ? fmtN(poly.brier, 4) : 'n/a'}${pal.reset} ${pal.muted}(<0.20) │ CLV ${poly.avgClvBps !== null && poly.avgClvBps !== undefined ? `${fmtN(poly.avgClvBps, 1)}bp` : 'n/a'}${pal.reset}`,
     `${pal.muted}LIVE GATE${pal.reset} ${renderBar(poly.resolvedN ?? 0, 30, Math.max(8, (mCols[1] || width) - 26), pal)} ${poly.resolvedN ?? 0}/30`,
     `${pal.muted}HANDOFF  ${pal.reset} ${pal.text}#${d.sessionSeq ?? 'n/a'} ${d.lastMode || 'idle'}→${d.recommendedNextMode || 'hold'} │ zeroStreak=${d.consecutiveZeroTradeTurns ?? 0}${pal.reset}`,
-    `${pal.muted}HUD EQ   ${pal.reset} ${pal.text}${d.hudState?.equityUsd !== undefined ? `$${fmtN(d.hudState.equityUsd)}` : 'n/a'}${pal.reset}`,
+    `${pal.muted}HUD EQ   ${pal.reset} ${pal.text}${hudStr}${pal.reset}`,
   ];
   if (isMed) lines.push(...joinHorizontal([renderBox('1. POLY DAEMON & STREAM (60s BRAILLE)', leftBody, mCols[0], topH, pal), renderBox('2. CALIBRATION & LIVE GATE', rightBody, mCols[1], topH, pal)]));
   else lines.push(...renderBox('1. POLYKIT HIGH-QUANT', [...leftBody.slice(0, 3), ...rightBody.slice(0, 2)], width, topH, pal));
 
   const wRows = watch.map((w) => (typeof w === 'string' ? { mkt: w, side: 'WATCH', px: '-', ev: '-' } : { mkt: w.slug || w.marketId || w.question || 'mkt', side: String(w.side || 'YES'), px: fmtN(w.price ?? w.entryPrice, 3), ev: `+${fmtN(w.edgeBps ?? w.evBps, 1)}bp` }));
-  const lRows = linter.slice().reverse().map((ev) => ({ ts: String(ev.ts || ev.timestamp || '').slice(11, 19) || 'n/a', sev: String(ev.severity || ev.level || 'INFO').toUpperCase(), code: String(ev.code || ev.rule || 'lint'), msg: String(ev.message || ev.detail || '') }));
+  const lRows = linter.slice().reverse().map((ev) => ({ ts: String(ev.ts || '').slice(11, 19) || 'n/a', sev: String(ev.severity || 'INFO'), code: String(ev.code || 'lint'), msg: String(ev.message || '') }));
   const wCols = [{ key: 'mkt', label: 'MARKET', width: 22 }, { key: 'side', label: 'SIDE', width: 6 }, { key: 'px', label: 'PX', width: 7, align: 'right' }, { key: 'ev', label: 'EDGE', width: 8, align: 'right' }];
-  const lCols = [{ key: 'ts', label: 'TIME', width: 8 }, { key: 'sev', label: 'SEV', width: 5 }, { key: 'code', label: 'RULE', width: 12 }, { key: 'msg', label: 'MESSAGE', width: 24 }];
+  const lCols = [{ key: 'ts', label: 'TIME', width: 8 }, { key: 'sev', label: 'SEV', width: 6 }, { key: 'code', label: 'RULE', width: 18 }, { key: 'msg', label: 'MESSAGE', width: 24 }];
   if (isMed) {
-    const bCols = splitWidths(width, [48, 52]);
-    lines.push(...joinHorizontal([renderBox(`3. WATCH POSITIONS BLOTTER (${watch.length})`, renderTable(wCols, wRows, bCols[0] - 4, botH - 2, pal), bCols[0], botH, pal), renderBox(`4. QUANT-LINTER EVENT TAIL (${linter.length})`, renderTable(lCols, lRows, bCols[1] - 4, botH - 2, pal), bCols[1], botH, pal)]));
+    const bCols = splitWidths(width, [44, 56]);
+    lines.push(...joinHorizontal([renderBox(`3. WATCH POSITIONS (${watch.length})`, renderTable(wCols, wRows, bCols[0] - 4, botH - 2, pal), bCols[0], botH, pal), renderBox(`4. QUANT-LINTER TAIL (${linter.length})`, renderTable(lCols, lRows, bCols[1] - 4, botH - 2, pal), bCols[1], botH, pal)]));
   } else {
     lines.push(...renderBox(`3. QUANT-LINTER TAIL (${linter.length})`, renderTable(lCols, lRows, width - 4, botH - 2, pal), width, botH, pal));
   }
