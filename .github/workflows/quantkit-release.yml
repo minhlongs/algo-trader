@@ -1,0 +1,114 @@
+name: QuantKit Release ($0 Tarball + Homebrew Formula)
+
+on:
+  push:
+    tags:
+      - 'qk-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'QuantKit semantic version (e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: Build & Verify QuantKit Release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run QuantKit test suite
+        run: node --no-warnings --test scripts/quantkit/__tests__/*.test.mjs
+
+      - name: Shellcheck install.sh
+        run: shellcheck -S warning scripts/quantkit/release/install.sh
+
+      - name: Resolve and validate version
+        id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            VER="$INPUT_VERSION"
+          else
+            VER="${REF_NAME#qk-v}"
+          fi
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid version: $VER" >&2
+            exit 1
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build deterministic tarball, SHA256SUMS, and Formula/qk.rb
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          node --no-warnings scripts/quantkit/release/build-release.mjs \
+            --version "$VER" \
+            --repo "$REPO" \
+            --out-dir /tmp/qk-release
+          cp scripts/quantkit/release/install.sh /tmp/qk-release/install.sh
+
+      - name: Smoke test install.sh with SHA-256 verification
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          TMP_HOME=$(mktemp -d)
+          HOME="$TMP_HOME" \
+          QUANTKIT_VERSION="$VER" \
+          QUANTKIT_LOCAL_TARBALL="/tmp/qk-release/quantkit-v${VER}.tar.gz" \
+          QUANTKIT_LOCAL_SHA256="/tmp/qk-release/SHA256SUMS" \
+          sh scripts/quantkit/release/install.sh
+          HOME="$TMP_HOME" "$TMP_HOME/.local/bin/qk" auth machine-id --json
+          HOME="$TMP_HOME" "$TMP_HOME/.local/bin/qk" kit validate --json
+          rm -rf "$TMP_HOME"
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quantkit-release-bundle
+          path: /tmp/qk-release
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: build-and-verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/qk-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: quantkit-release-bundle
+          path: /tmp/qk-release
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          VER: ${{ needs.build-and-verify.outputs.version }}
+        run: |
+          gh release create "$TAG" \
+            "/tmp/qk-release/quantkit-v${VER}.tar.gz" \
+            "/tmp/qk-release/SHA256SUMS" \
+            "/tmp/qk-release/Formula/qk.rb" \
+            "/tmp/qk-release/install.sh" \
+            --title "QuantKit ${TAG}" \
+            --notes "Pure Node.js ESM QuantKit CLI & Binh Phap TUI release (${TAG}). Zero native binaries; install via Homebrew Tap or curl + SHA-256 install.sh."
