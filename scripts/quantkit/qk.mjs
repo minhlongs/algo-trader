@@ -15,8 +15,9 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   activateLicenseKey,
@@ -24,6 +25,9 @@ import {
   defaultLicensePath,
   readAndVerifyLocalLicense,
 } from './ed25519-license-runtime.mjs';
+import { ALERT_EVENTS, sendAlert } from './qk-alert.mjs';
+import { runBackup } from './qk-backup.mjs';
+import { auditSecrets } from './qk-secrets.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -70,6 +74,42 @@ export function resolveHyperforestCli(manifest, env = process.env) {
   const unique = [...new Set(candidates)];
   return unique.find((p) => fs.existsSync(p)) || unique[0];
 }
+
+export function resolveCashclawCli(manifest, env = process.env, { sub } = {}) {
+  const legacyCli = path.join(REPO_ROOT, 'dist', 'desk', 'cli', 'cashclaw-cli.js');
+  if (sub === 'paper-ledger') return legacyCli;
+  const envCli = env.CASHCLAW_METAL_CLI?.trim();
+  if (envCli) return path.resolve(envCli);
+  const homeDir = env.HOME || os.homedir();
+  const candidates = [];
+  const manifestCli = manifest?.entrypoints?.cli;
+  if (typeof manifestCli === 'string' && manifestCli.trim()) {
+    candidates.push(path.isAbsolute(manifestCli) ? manifestCli : path.resolve(REPO_ROOT, manifestCli));
+  }
+  candidates.push(
+    path.join(homeDir, 'trade-bot', 'scripts', 'cashclaw-metal', 'cashclaw-metal.mjs'),
+    path.join(homeDir, 'projects', 'trade-bot', 'scripts', 'cashclaw-metal', 'cashclaw-metal.mjs'),
+    legacyCli,
+  );
+  const unique = [...new Set(candidates)];
+  return unique.find((p) => fs.existsSync(p)) || unique[0];
+}
+
+function getFlagValue(list, flag) {
+  const idx = list.indexOf(flag);
+  if (idx < 0 || idx + 1 >= list.length) return undefined;
+  return list[idx + 1];
+}
+
+function writeAtomicJson0600(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, filePath);
+}
+
+const REMOTE_TARGET_RE = /^[a-zA-Z0-9][a-zA-Z0-9._@-]*$/;
 
 function outResult(payload, asJson, lines) {
   if (asJson) {
@@ -204,16 +244,18 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       );
       return lic.exitCode;
     }
-    const cliPath = path.join(REPO_ROOT, 'dist', 'desk', 'cli', 'cashclaw-cli.js');
+    const manifest = loadKitManifests().find((k) => k.data?.id === 'cashclawkit')?.data;
+    const cliPath = resolveCashclawCli(manifest, env, { sub });
     if (!fs.existsSync(cliPath)) {
       outResult(
-        { ok: false, reason: `CashClaw CLI not built at ${cliPath}; run pnpm run build:fast` },
+        { ok: false, reason: `CashClaw CLI not found at ${cliPath}` },
         asJson,
-        [`[qk] CashClaw CLI not found at ${cliPath}. Run \`pnpm run build:fast\` first.`],
+        [`[qk] CashClaw CLI not found at ${cliPath}.`],
       );
       return 1;
     }
-    const child = spawnSync(process.execPath, [cliPath, ...(sub ? [sub] : []), ...rest], { stdio: 'inherit', env });
+    const forwardArgs = [...(sub ? [sub] : []), ...rest, ...(asJson ? ['--json'] : [])];
+    const child = spawnSync(process.execPath, [cliPath, ...forwardArgs], { stdio: 'inherit', env });
     return child.status ?? 1;
   }
 
@@ -250,6 +292,188 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return child.status ?? 1;
   }
 
+  if (group === 'kill-all') {
+    const subArgs = [sub, ...rest].filter(Boolean);
+    const remote = getFlagValue(subArgs, '--remote');
+    const reason = getFlagValue(subArgs, '--reason') || 'manual_kill_all';
+    if (remote && !REMOTE_TARGET_RE.test(remote)) {
+      outResult({ ok: false, reason: 'invalid_remote_target' }, asJson, ['[qk kill-all] Invalid --remote target.']);
+      return 2;
+    }
+    const homeDir = env.HOME || os.homedir();
+    const stateDir = env.QUANTKIT_STATE_DIR || path.join(homeDir, '.local', 'share', 'quantkit');
+    const flagPath = path.join(stateDir, 'KILL_ALL.flag');
+    const createdSideEffects = [];
+
+    const polyPause = path.join(
+      env.POLYKIT_STATE_DIR || path.join(homeDir, '.local', 'share', 'polykit-metal', 'state'),
+      'quant-daemon.pause',
+    );
+    if (fs.existsSync(path.dirname(polyPause)) && !fs.existsSync(polyPause)) {
+      writeAtomicJson0600(polyPause, { pausedAt: new Date().toISOString(), reason, source: 'qk-kill-all' });
+      createdSideEffects.push(polyPause);
+    }
+
+    const hfRoot = path.resolve(REPO_ROOT, '..', 'hyperforest_ai_fund');
+    const hfFlag = path.join(hfRoot, 'data', 'kill_switch.flag');
+    if (fs.existsSync(hfRoot) && !fs.existsSync(hfFlag)) {
+      writeAtomicJson0600(hfFlag, { activatedAt: new Date().toISOString(), reason, source: 'qk-kill-all' });
+      createdSideEffects.push(hfFlag);
+    }
+
+    const payload = {
+      activatedAt: new Date().toISOString(),
+      reason,
+      host: os.hostname(),
+      createdSideEffects,
+    };
+    writeAtomicJson0600(flagPath, payload);
+
+    let remoteResult = null;
+    if (remote) {
+      const remoteCmd =
+        'mkdir -p ~/.local/share/quantkit && umask 077 && printf \'{"activatedAt":"%s","reason":"remote_kill_all"}\\n\' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > ~/.local/share/quantkit/KILL_ALL.flag';
+      try {
+        execFileSync(
+          'ssh',
+          ['-o', 'IdentitiesOnly=yes', '-i', path.join(homeDir, '.ssh', 'id_ed25519'), '-o', 'BatchMode=yes', '--', remote, remoteCmd],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        remoteResult = { ok: true, target: remote };
+      } catch (err) {
+        remoteResult = { ok: false, target: remote, reason: err instanceof Error ? err.message : 'ssh_failed' };
+      }
+    }
+
+    const alertRes = await sendAlert({
+      event: 'KILL_SWITCH',
+      message: `kill-all activated: ${reason}`,
+      stateDir,
+      env,
+    });
+
+    const ok = !remoteResult || remoteResult.ok;
+    outResult(
+      { ok, flagPath, ...payload, remote: remoteResult, alert: alertRes },
+      asJson,
+      [`[qk kill-all] KILL_ALL.flag written at ${flagPath} (reason=${reason})`],
+    );
+    return ok ? 0 : 1;
+  }
+
+  if (group === 'revive-all') {
+    const subArgs = [sub, ...rest].filter(Boolean);
+    const remote = getFlagValue(subArgs, '--remote');
+    if (remote && !REMOTE_TARGET_RE.test(remote)) {
+      outResult({ ok: false, reason: 'invalid_remote_target' }, asJson, ['[qk revive-all] Invalid --remote target.']);
+      return 2;
+    }
+    const homeDir = env.HOME || os.homedir();
+    const stateDir = env.QUANTKIT_STATE_DIR || path.join(homeDir, '.local', 'share', 'quantkit');
+    const flagPath = path.join(stateDir, 'KILL_ALL.flag');
+    const clearedSideEffects = [];
+
+    if (fs.existsSync(flagPath)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(flagPath, 'utf8'));
+        for (const p of Array.isArray(data?.createdSideEffects) ? data.createdSideEffects : []) {
+          if (typeof p === 'string' && fs.existsSync(p)) {
+            fs.rmSync(p, { force: true });
+            clearedSideEffects.push(p);
+          }
+        }
+      } catch {
+        // Ignore malformed flag JSON; still remove the flag file
+      }
+      fs.rmSync(flagPath, { force: true });
+    }
+
+    let remoteResult = null;
+    if (remote) {
+      try {
+        execFileSync(
+          'ssh',
+          [
+            '-o',
+            'IdentitiesOnly=yes',
+            '-i',
+            path.join(homeDir, '.ssh', 'id_ed25519'),
+            '-o',
+            'BatchMode=yes',
+            '--',
+            remote,
+            'rm -f ~/.local/share/quantkit/KILL_ALL.flag',
+          ],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        remoteResult = { ok: true, target: remote };
+      } catch (err) {
+        remoteResult = { ok: false, target: remote, reason: err instanceof Error ? err.message : 'ssh_failed' };
+      }
+    }
+
+    const ok = !remoteResult || remoteResult.ok;
+    outResult(
+      { ok, flagPath, clearedSideEffects, remote: remoteResult },
+      asJson,
+      [`[qk revive-all] Cleared ${flagPath}`],
+    );
+    return ok ? 0 : 1;
+  }
+
+  if (group === 'alert' && (sub === 'test' || sub === 'send')) {
+    const event = getFlagValue(rest, '--event') || (sub === 'test' ? 'DAEMON_CRASH' : '');
+    const message = getFlagValue(rest, '--message') || (sub === 'test' ? 'QuantKit test alert' : '');
+    if (!ALERT_EVENTS.includes(event)) {
+      outResult(
+        { ok: false, reason: `invalid_event`, supported: ALERT_EVENTS },
+        asJson,
+        [`[qk alert] --event must be one of: ${ALERT_EVENTS.join(', ')}`],
+      );
+      return 2;
+    }
+    const res = await sendAlert({ event, message, isTest: sub === 'test', env });
+    outResult(res, asJson, [
+      `[qk alert] event=${res.event} deduplicated=${res.deduplicated} telegram=${res.telegramStatus}`,
+    ]);
+    return res.ok ? 0 : 1;
+  }
+
+  if (group === 'backup') {
+    const subArgs = [sub, ...rest].filter(Boolean);
+    const retentionRaw = getFlagValue(subArgs, '--retention-days');
+    const retentionDays = retentionRaw ? Number(retentionRaw) : 7;
+    if (!Number.isFinite(retentionDays) || retentionDays < 1) {
+      outResult({ ok: false, reason: 'invalid_retention_days' }, asJson, ['[qk backup] --retention-days must be >= 1']);
+      return 2;
+    }
+    const homeDir = env.HOME || os.homedir();
+    const res = runBackup({
+      repoRoot: REPO_ROOT,
+      homeDir,
+      backupRoot: env.QUANTKIT_BACKUP_DIR,
+      retentionDays,
+    });
+    outResult(res, asJson, [
+      `[qk backup] ok=${res.ok} backedUp=${res.backedUp.length} failed=${res.failed.length} pruned=${res.pruned.length}`,
+    ]);
+    return res.ok ? 0 : 1;
+  }
+
+  if (group === 'secrets' && sub === 'check') {
+    const homeDir = env.HOME || os.homedir();
+    const res = auditSecrets({
+      configFiles: [path.join(homeDir, '.config', 'quantkit', 'alert.json')],
+      repoRoots: [REPO_ROOT],
+      env,
+    });
+    outResult(res, asJson, [
+      `[qk secrets check] ok=${res.ok} checked=${res.checked}`,
+      ...res.results.map((r) => `- ${r.filePath}: ${r.ok ? 'OK' : r.reason}`),
+    ]);
+    return res.ok ? 0 : 1;
+  }
+
   if (group === 'doctor') {
     const lic = readAndVerifyLocalLicense({ licensePath, machineHash });
     const kits = loadKitManifests();
@@ -271,7 +495,7 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return report.ok ? 0 : lic.allowEntries ? 1 : lic.exitCode;
   }
 
-  outResult({ usage: 'qk <auth activate|auth status|auth machine-id|kit list|kit validate|poly|cashclaw|hyperforest|doctor> [--json]' }, asJson, [
+  outResult({ usage: 'qk <auth|kit|poly|cashclaw|hyperforest|kill-all|revive-all|alert|backup|secrets|doctor> [--json]' }, asJson, [
     'QuantKit CLI (qk) — Multi-Kit Solo High Quant Platform',
     '  qk auth activate <key-or-file> [--json]',
     '  qk auth status [--kit <id>] [--json]',
@@ -280,6 +504,11 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     '  qk poly daemon <start|stop|status> | hud [--once]',
     '  qk cashclaw <subcmd> [args...]',
     '  qk hyperforest <status|doctor|hud|start|stop|...> [args...]',
+    '  qk kill-all [--remote <ssh-target>] [--reason <text>] [--json]',
+    '  qk revive-all [--remote <ssh-target>] [--json]',
+    '  qk alert <test|send> [--event <EVENT>] [--message <text>] [--json]',
+    '  qk backup [--retention-days <N>] [--json]',
+    '  qk secrets check [--json]',
     '  qk doctor [--json]',
   ]);
   return 0;

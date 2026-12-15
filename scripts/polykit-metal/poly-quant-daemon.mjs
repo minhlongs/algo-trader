@@ -148,7 +148,14 @@ async function loadRuntimeModules(repoRoot) {
 }
 
 export async function cmdRun(cfg) {
-  process.env.LIVE_TRADING_ENABLED = 'false';
+  const requestedMode = String(process.env.POLYKIT_EXECUTION_MODE || 'paper').trim().toLowerCase();
+  const executionMode = requestedMode === 'live' && process.env.LIVE_TRADING_ENABLED === 'true' ? 'live' : 'paper';
+  if (executionMode !== 'live') {
+    process.env.LIVE_TRADING_ENABLED = 'false';
+  }
+  const globalKillFlagPath = path.resolve(
+    process.env.QUANTKIT_KILL_ALL_FLAG || path.join(os.homedir(), '.local', 'share', 'quantkit', 'KILL_ALL.flag'),
+  );
   fs.mkdirSync(cfg.stateDir, { recursive: true, mode: 0o700 });
   if (cfg.epochPath && !fs.existsSync(cfg.epochPath)) {
     const epochNow = Date.now();
@@ -177,7 +184,15 @@ export async function cmdRun(cfg) {
   const store = new SqlitePaperStore(cfg.dbPath);
   const apiKey = readApiKeySilent(cfg.apiKeyFile);
   const applyLicenseGate = () => {
+    const globalKilled = fs.existsSync(globalKillFlagPath);
     const lic = readAndVerifyLocalLicense({ licensePath: cfg.licensePath, requiredKit: 'polykit' });
+    if (globalKilled) {
+      if (!fs.existsSync(cfg.pausePath)) {
+        fs.writeFileSync(cfg.pausePath, `${new Date().toISOString()} global-kill-switch\n`, { mode: 0o600 });
+      }
+      console.warn(`[poly-quant-daemon] global KILL_ALL.flag active (${globalKillFlagPath}) — entries paused`);
+      return;
+    }
     if (!lic.allowEntries) {
       // Preserve an existing manual user pause so restoring a license never clears manual pause
       if (!fs.existsSync(cfg.pausePath)) {
@@ -186,19 +201,22 @@ export async function cmdRun(cfg) {
       console.warn(`[poly-quant-daemon] license ${lic.status} (${lic.reason}) — safe close-only mode active`);
     } else {
       try {
-        if (fs.existsSync(cfg.pausePath) && fs.readFileSync(cfg.pausePath, 'utf8').includes('license-close-only:')) {
-          fs.unlinkSync(cfg.pausePath);
+        if (fs.existsSync(cfg.pausePath)) {
+          const content = fs.readFileSync(cfg.pausePath, 'utf8');
+          if (content.includes('license-close-only:') || content.includes('global-kill-switch')) {
+            fs.unlinkSync(cfg.pausePath);
+          }
         }
       } catch { /* non-fatal */ }
       console.log(`[poly-quant-daemon] license status=${lic.status} tier=${lic.claims?.tier ?? 'unknown'}${lic.graceDaysLeft !== null ? ` graceDaysLeft=${lic.graceDaysLeft}` : ''}`);
     }
   };
   applyLicenseGate();
-  const licenseTimer = setInterval(applyLicenseGate, 3_600_000);
+  const licenseTimer = setInterval(applyLicenseGate, 60_000);
   licenseTimer.unref?.();
 
   console.log(
-    `[poly-quant-daemon] starting pid=${process.pid} mode=100%-paper-maker-only llm=${cfg.llmUrl} model=${cfg.llmModel} anchors=${cfg.activeAnchorArms.join(',')}`,
+    `[poly-quant-daemon] starting pid=${process.pid} mode=${executionMode === 'live' ? 'live-2lock-maker-only' : '100%-paper-maker-only'} llm=${cfg.llmUrl} model=${cfg.llmModel} anchors=${cfg.activeAnchorArms.join(',')}`,
   );
   const streamer = new PolyRealtimeStreamer(store, {
     llmUrl: cfg.llmUrl,
