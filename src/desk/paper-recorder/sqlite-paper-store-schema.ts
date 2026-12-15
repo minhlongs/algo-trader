@@ -92,4 +92,29 @@ export function migrateColumns(db: DatabaseSync): void {
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_paper_trades_v3_strategy_mode ON paper_trades_v3(strategy, mode, status);',
   );
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS uma_semantic_cache (
+      condition_id TEXT NOT NULL,
+      desc_hash TEXT NOT NULL,
+      label TEXT NOT NULL CHECK (label IN ('CLEAN', 'AMBIGUOUS', 'TRAP_MISMATCH')),
+      oracle_type TEXT NOT NULL DEFAULT 'unknown',
+      cross_venue_mismatch INTEGER NOT NULL DEFAULT 0,
+      reason TEXT NOT NULL DEFAULT '',
+      confidence REAL NOT NULL DEFAULT 0.5,
+      model_id TEXT NOT NULL DEFAULT 'qwen4-offline',
+      audited_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (condition_id, desc_hash)
+    );
+    CREATE INDEX IF NOT EXISTS idx_uma_semantic_cache_exp ON uma_semantic_cache (expires_at);
+    CREATE TABLE IF NOT EXISTS uma_semantic_queue (
+      condition_id TEXT NOT NULL,
+      desc_hash TEXT NOT NULL,
+      question TEXT NOT NULL,
+      description TEXT NOT NULL,
+      cross_venue_rules TEXT,
+      queued_at INTEGER NOT NULL,
+      PRIMARY KEY (condition_id, desc_hash)
+    );
+  `);
 }
