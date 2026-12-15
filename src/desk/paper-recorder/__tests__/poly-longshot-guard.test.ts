@@ -907,5 +907,30 @@ describe('poly-longshot-guard (P0-A: NO-side mirror, entry-vs-mid cap, <0.25 Tak
       const allowed = checkMakerCalibrationFloor(disciplinedYes, 0.05, false);
       expect(allowed.allowed).toBe(true);
     });
+
+    it('rejects thin oracle-backed sub-0.15 extreme penny longshots while allowing >=1000bps deep oracle arbs', () => {
+      // Observed live losses: barrier-vol-quant YES@0.04..0.09 with thin 540..700bps edges (0/4 wins)
+      const thinOraclePenny = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.09,
+        rawNetEdge: 0.055,
+        executionStyle: 'MAKER',
+        hasPrimarySourceOracle: true,
+      });
+      const blocked = checkMakerCalibrationFloor(thinOraclePenny, 0.05, true);
+      expect(blocked.allowed).toBe(false);
+      expect(blocked.reason).toContain('extreme penny longshot');
+
+      // Deep oracle mispricing (>=1000bps after confidence shrink) remains allowed
+      const deepOraclePenny = evaluateLongshotCalibrationGuard({
+        side: 'YES',
+        entryPrice: 0.09,
+        rawNetEdge: 0.18,
+        executionStyle: 'MAKER',
+        hasPrimarySourceOracle: true,
+      });
+      const allowed = checkMakerCalibrationFloor(deepOraclePenny, 0.05, true);
+      expect(allowed.allowed).toBe(true);
+    });
   });
 });

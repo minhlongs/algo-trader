@@ -441,6 +441,12 @@ export function formatLongshotCalibrationLine(res: LongshotGuardResult): string 
 }
 
 export const MAX_UNORACLE_LONGSHOT_MAKER_EDGE = 0.25;
+export const EXTREME_LONGSHOT_ORACLE_MIN_EDGE = 0.10;
+
+const EXTREME_LONGSHOT_BANDS: ReadonlySet<LongshotBand> = new Set([
+  'EXTREME_LONGSHOT_YES',
+  'EXTREME_LONGSHOT_NO',
+]);
 
 const SUB25_LONGSHOT_BANDS: ReadonlySet<LongshotBand> = new Set([
   'EXTREME_LONGSHOT_YES',
@@ -452,7 +458,8 @@ const SUB25_LONGSHOT_BANDS: ReadonlySet<LongshotBand> = new Set([
 /**
  * Enforces the arm's `requiredEdge` floor against both the favorite-longshot-adjusted edge and
  * the Jon-Becker confidence-shrunk edge for MAKER-only routers when no primary-source oracle backs
- * the claim, and caps implausible un-oracle-backed sub-0.25 longshot base-rate-neglect claims.
+ * the claim, caps implausible un-oracle-backed sub-0.25 longshot base-rate-neglect claims, and
+ * enforces a structural tail floor on sub-0.15 extreme penny longshots even when oracle-backed.
  */
 export function checkMakerCalibrationFloor(
   guard: LongshotGuardResult,
@@ -473,6 +480,19 @@ export function checkMakerCalibrationFloor(
       effectiveEdge,
       reason: `maker longshot base-rate neglect: edge ${bpsOf(effectiveEdge)}bps > ${bpsOf(MAX_UNORACLE_LONGSHOT_MAKER_EDGE)}bps cap (${guard.band}) without primary-source oracle`,
     };
+  }
+  if (EXTREME_LONGSHOT_BANDS.has(guard.band)) {
+    const tailFloor = Math.max(
+      EXTREME_LONGSHOT_ORACLE_MIN_EDGE,
+      Number.isFinite(requiredEdge) && requiredEdge > 0 ? requiredEdge : 0,
+    );
+    if (!Number.isFinite(effectiveEdge) || effectiveEdge < tailFloor - 1e-6) {
+      return {
+        allowed: false,
+        effectiveEdge,
+        reason: `maker extreme penny longshot (<0.15) effective edge ${bpsOf(effectiveEdge)}bps < ${bpsOf(tailFloor)}bps tail floor (${guard.band})`,
+      };
+    }
   }
   if (hasPrimarySourceOracle || !Number.isFinite(requiredEdge) || requiredEdge <= 0) {
     return { allowed: true, effectiveEdge };
