@@ -38,6 +38,12 @@ import {
 } from './fleet-dossier-builder.mjs';
 import { runQuantKitCanvas } from './qk-tui.mjs';
 import { dispatchFleetTriage } from './qk-triage-dispatch.mjs';
+import {
+  defaultProviderPath,
+  detectHardwareProfile,
+  readProviderConfig,
+  runFirstRunBootstrap,
+} from './qk-bootstrap.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -676,6 +682,7 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     const res = auditSecrets({
       configFiles: [
         path.join(homeDir, '.config', 'quantkit', 'alert.json'),
+        defaultProviderPath(env),
         path.join(homeDir, '.local', 'share', 'quantkit', 'license.key'),
         path.join(homeDir, '.local', 'share', 'quantkit', 'issuer-private.pem'),
         path.join(homeDir, '.local', 'share', 'polykit-metal', 'api-key.secret'),
@@ -693,6 +700,28 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     return res.ok ? 0 : 1;
   }
 
+  if (group === 'setup') {
+    if (asJson) {
+      const hw = await detectHardwareProfile();
+      const cfg = readProviderConfig(env);
+      outResult({
+        ok: true,
+        hardware: hw,
+        provider: cfg ? { brain: cfg.brain, provider: cfg.provider ?? null, hasApiKey: Boolean(cfg.apiKey), configuredAt: cfg.configuredAt ?? null } : null,
+      }, true, []);
+      return 0;
+    }
+    const res = await runFirstRunBootstrap({
+      env,
+      force: true,
+      licensePath,
+      machineHash,
+      activateFn: activateLicenseKey,
+      readLicenseFn: readAndVerifyLocalLicense,
+    });
+    return res.ok ? 0 : 1;
+  }
+
   if (group === 'canvas' || group === 'tui') {
     const subArgs = [sub, ...rest].filter(Boolean);
     return await launchCanvas(subArgs, null);
@@ -702,26 +731,44 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     const lic = readAndVerifyLocalLicense({ licensePath, machineHash });
     const kits = loadKitManifests();
     const manifestsOk = kits.every(({ data }) => validateKitManifest(data).length === 0);
+    const providerCfg = readProviderConfig(env);
     const [metalOk, gwOk] = await Promise.all([
       fetch('http://127.0.0.1:8090/health', { signal: AbortSignal.timeout(800) }).then((r) => r.ok).catch(() => false),
       fetch('http://127.0.0.1:8091/gateway/health', { signal: AbortSignal.timeout(800) }).then((r) => r.ok).catch(() => false),
     ]);
+    const brain = providerCfg?.brain ?? (metalOk ? 'local-metal' : 'unconfigured');
+    const brainReady = brain === 'observer' || brain === 'cloud-byok' ? true : (metalOk && gwOk);
     const report = {
-      ok: lic.allowEntries && manifestsOk && metalOk && gwOk,
+      ok: lic.allowEntries && manifestsOk && brainReady,
+      brain,
       license: { status: lic.status, tier: lic.claims?.tier ?? null, allowEntries: lic.allowEntries, closeOnly: lic.closeOnly },
       manifestsOk,
       metal8090: metalOk,
       qosGateway8091: gwOk,
     };
     outResult(report, asJson, [
-      `[qk doctor] license=${lic.status} (tier=${lic.claims?.tier ?? 'none'}) | manifests=${manifestsOk ? 'OK' : 'ERR'} | :8090=${metalOk ? 'UP' : 'DOWN'} | :8091=${gwOk ? 'UP' : 'DOWN'}`,
+      `[qk doctor] brain=${brain} | license=${lic.status} (tier=${lic.claims?.tier ?? 'none'}) | manifests=${manifestsOk ? 'OK' : 'ERR'} | :8090=${metalOk ? 'UP' : 'DOWN'} | :8091=${gwOk ? 'UP' : 'DOWN'}`,
     ]);
     return report.ok ? 0 : lic.allowEntries ? 1 : lic.exitCode;
   }
 
-  outResult({ usage: 'qk <canvas|tui|auth|kit|poly|cashclaw|hyperforest|fleet|rd|kill-all|revive-all|alert|backup|secrets|doctor> [--json]' }, asJson, [
+  if (!group && process.stdin.isTTY && !asJson && !argv.includes('--help') && !argv.includes('-h')) {
+    await runFirstRunBootstrap({
+      env,
+      force: false,
+      licensePath,
+      machineHash,
+      activateFn: activateLicenseKey,
+      readLicenseFn: readAndVerifyLocalLicense,
+    });
+    return await launchCanvas(['--mode', 'war-room'], null);
+  }
+
+  outResult({ usage: 'qk [setup|canvas|tui|auth|kit|poly|cashclaw|hyperforest|fleet|rd|kill-all|revive-all|alert|backup|secrets|doctor] [--json]' }, asJson, [
     'QuantKit CLI (qk) — Multi-Kit Solo High Quant Platform',
-    '  qk canvas | tui [--kit admin|poly|hyperforest|cashclaw] [--mode non-quant|quant|--quant] [--once] [--compact] [--lang bi|vi|en] [--sop 1-5] [--cols N] [--rows N]',
+    '  qk                                       Smart First-Run Setup + open War Room Binh Phap TUI',
+    '  qk setup [--json]                        Re-run hardware/AI Brain/license setup wizard',
+    '  qk canvas | tui [--kit admin|poly|hyperforest|cashclaw] [--mode non-quant|quant|war-room] [--once] [--compact] [--lang bi|vi|en] [--sop 1-5] [--cols N] [--rows N]',
     '  qk poly|hyperforest|cashclaw canvas [--mode non-quant|quant|--quant] [--once] [--compact] [--lang bi|vi|en] [--sop 1-5] [--cols N] [--rows N]',
     '  qk auth activate <key-or-file> [--json]',
     '  qk auth status [--kit <id>] [--json]',
