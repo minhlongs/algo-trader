@@ -16,7 +16,8 @@ import {
 } from '../qk-tui-render.mjs';
 import { loadKitCanvasDetail } from '../qk-tui-kit-data.mjs';
 import { getKitSopPlaybooks, renderKitCanvas } from '../qk-tui-kit-cashclaw.mjs';
-import { createLiveTracker, readJsonCached } from '../qk-tui-live.mjs';
+import { computeSlDistPct, renderHighQuantCanvas } from '../qk-tui-quant-kits.mjs';
+import { createLiveTracker, readJsonCached, readJsonlTailCached, summarizeHfRecordsCached } from '../qk-tui-live.mjs';
 import { renderTopTabBar } from '../qk-tui-primitives.mjs';
 import { appendSopAudit, getSopPlaybooks, validateTwoStepConfirm } from '../qk-tui-sops.mjs';
 import { spawnSync } from 'node:child_process';
@@ -288,6 +289,167 @@ test('Unicode NFC/NFD displayWidth aligns strictly to exact cols across bi/vi/en
     assert.deepEqual(readJsonCached(jPath), { ok: true, seq: 7 });
     fs.writeFileSync(jPath, '{"ok": true, "seq":'); // partial write (different size)
     assert.deepEqual(readJsonCached(jPath), { ok: true, seq: 7 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('High-Quant Live dual-depth view, 3 loader fixes (hf-shadow-records, CashClaw avgEntry/live-precedence, Poly linter), and Fluid 2D macOS viewport fill (40..240 cols x 24/36/50 rows)', () => {
+  const dir = mkTempDir('qk-highquant-');
+  try {
+    const nowMs = Date.now();
+    const lakeDir = path.join(dir, 'lake');
+    const nodeDir = path.join(lakeDir, 'nodes', 'node1-local');
+    const polyStateDir = path.join(dir, 'poly-state');
+    const ccStateDir = path.join(dir, 'cc-state');
+    const hfRepo = path.join(dir, 'hf-repo');
+    fs.mkdirSync(path.join(lakeDir, 'dossiers'), { recursive: true });
+    fs.mkdirSync(nodeDir, { recursive: true });
+    fs.mkdirSync(polyStateDir, { recursive: true });
+    fs.mkdirSync(ccStateDir, { recursive: true });
+    fs.mkdirSync(path.join(hfRepo, 'data', 'cross_venue_shadow'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(lakeDir, 'dossiers', 'latest-research-dossier.json'),
+      JSON.stringify({
+        nodeSummaries: [{ nodeId: 'node1-local', gitHeadSha: 'abc1234', exportedAtMs: nowMs - 20_000, poly: { resolvedN: 34, wins: 22, realizedPnlUsd: 42.5, brier: 0.172, avgClvBps: 28.5 } }],
+        fastTrackBugsP0: [],
+        nearMissClusters: [{ symbol: 'SOL', maxObservedEdgeBps: 14.2, count: 5 }],
+        statDriftClusters: [],
+      }),
+    );
+
+    // Fix #1: hf-shadow-records.jsonl with is_round_trip & action=CLOSE & emergency_unwind
+    fs.writeFileSync(
+      path.join(hfRepo, 'data', 'cross_venue_shadow', 'shadow_state.json'),
+      JSON.stringify({
+        cycles: 888,
+        seq: 12,
+        equity_usd: 10025.5,
+        heartbeat_ts_ms: nowMs - 5000,
+        open_pairs: { BTC: { legA: 'binance', legB: 'hyperliquid' } },
+        fresh_quotes_by_venue_symbol: { BTC: { binance: true, bybit: true, hyperliquid: true }, SOL: { binance: true, bybit: true, hyperliquid: true } },
+        max_observed_edge_bps_by_symbol: { BTC: 9.5, SOL: 14.2 },
+        last_veto_reason_by_symbol: { BTC: 'none', SOL: 'thin_book' },
+      }),
+    );
+    const hfRecords = [
+      JSON.stringify({ ts: '2026-12-15T10:00:00Z', symbol: 'BTC', action: 'OPEN', is_round_trip: false, net_pnl_usd: 0, edge_bps: 8.1, double_entry_residual: 0 }),
+      JSON.stringify({ ts: '2026-12-15T10:05:00Z', symbol: 'BTC', action: 'CLOSE', is_round_trip: true, net_pnl_usd: 1.25, edge_bps: 9.5, double_entry_residual: 0.0001 }),
+      JSON.stringify({ ts: '2026-12-15T10:10:00Z', symbol: 'SOL', action: 'CLOSE', is_round_trip: true, emergency_unwind: true, net_pnl_usd: -0.35, edge_bps: 11.0, double_entry_residual: 0.0002 }),
+    ].join('\n');
+    fs.writeFileSync(path.join(hfRepo, 'data', 'cross_venue_shadow', 'hf-shadow-records.jsonl'), hfRecords);
+    fs.writeFileSync(path.join(nodeDir, 'hf-shadow-records.jsonl'), hfRecords);
+
+    // Fix #2 & #3: CashClaw live state precedence over stale fleet-sync copy + avgEntry + SHORT/LONG SL_DIST%
+    fs.writeFileSync(path.join(nodeDir, 'cc-binh-phap-telemetry.json'), JSON.stringify({ posture: 'STALE_COPY', equityUsd: 1, openMtmUsd: -999, mtmDdPct: 9.9, updatedAtMs: nowMs - 7_200_000 }));
+    fs.writeFileSync(path.join(ccStateDir, 'binh-phap-telemetry.json'), JSON.stringify({ posture: 'LIVE_LOCAL_PAPER', equityUsd: 10500, openMtmUsd: 24.5, mtmDdPct: 0.42, updatedAtMs: nowMs - 2000, bots: [{ botId: 'trend-v2', terrain: 'THONG_DIA', action: 'LONG', reason: 'breakout' }] }));
+    fs.writeFileSync(
+      path.join(ccStateDir, 'binh-phap-positions.json'),
+      JSON.stringify({
+        peakEquityUsd: 10600,
+        equityAtUtcMidnight: 10480,
+        positions: {
+          'BTC/USDT': { symbol: 'BTC/USDT', side: 'LONG', qty: 0.25, avgEntry: 100, stopPrice: 98, accruedFundingUsd: 0.12 },
+          'ETH/USDT': { symbol: 'ETH/USDT', side: 'SHORT', qty: 1.5, avgEntry: 100, stopPrice: 102, accruedFundingUsd: -0.05 },
+        },
+      }),
+    );
+    fs.writeFileSync(path.join(ccStateDir, 'regime-advisor.json'), JSON.stringify({ regime: 'BULL_LOW_VOL' }));
+    fs.writeFileSync(path.join(ccStateDir, 'ticker-heartbeat.json'), JSON.stringify({ count: 14 }));
+
+    // PolyKit detail + quant-linter.jsonl + watchPositions + skipMarkets
+    fs.writeFileSync(path.join(polyStateDir, 'quant-daemon.json'), JSON.stringify({ pid: 4242, mode: 'paper-daemon', trackedMarkets: 85, openTrades: 4, wsMessages: 250000, binanceTicks: 180000, qwenCalibrations: 90, sniperEntries: 3, updatedAtMs: nowMs - 1000 }));
+    fs.writeFileSync(path.join(polyStateDir, 'quant-daemon-epoch.json'), JSON.stringify({ label: 'epoch-7' }));
+    fs.writeFileSync(path.join(polyStateDir, 'hud-state.json'), JSON.stringify({ equityUsd: 5042.5 }));
+    fs.writeFileSync(path.join(polyStateDir, 'quant-linter.jsonl'), `${JSON.stringify({ ts: '2026-12-15T10:12:00Z', severity: 'WARN', code: 'EV_LOW', message: 'edge below floor' })}\n`);
+    fs.writeFileSync(path.join(dir, 'data', 'poly-next-input.json'), JSON.stringify({ sessionSeq: 19, lastMode: 'scan', recommendedNextMode: 'hold', watchPositions: [{ slug: 'btc-100k', side: 'YES', price: 0.62, edgeBps: 45 }], skipMarkets: { m1: { expiresAt: nowMs + 60_000 }, m2: { expiresAt: nowMs - 1000 } } }));
+
+    const env = {
+      ...process.env,
+      HOME: dir,
+      QUANTKIT_STATE_DIR: path.join(dir, 'qk-state'),
+      QUANTKIT_FLEET_LAKE_DIR: lakeDir,
+      POLYKIT_STATE_DIR: polyStateDir,
+      CASHCLAW_STATE_DIR: ccStateDir,
+      HYPERFOREST_REPO_ROOT: hfRepo,
+    };
+
+    const state = loadCanvasState({ repoRoot: dir, env, nowMs, lang: 'bi' });
+    assert.equal(state.hyperforest.roundTrips, 2, 'must count closed round trips from hf-shadow-records.jsonl');
+    assert.equal(state.hyperforest.unwindCount, 1);
+
+    const polyDetail = loadKitCanvasDetail('poly', state, { repoRoot: dir, env, nowMs, lang: 'bi' });
+    const hfDetail = loadKitCanvasDetail('hyperforest', state, { repoRoot: dir, env, nowMs, lang: 'bi' });
+    const ccDetail = loadKitCanvasDetail('cashclaw', state, { repoRoot: dir, env, nowMs, lang: 'bi' });
+
+    assert.equal(polyDetail.epochLabel, 'epoch-7');
+    assert.equal(polyDetail.skipActive, 1);
+    assert.equal(polyDetail.linterTail.length, 1);
+    assert.equal(hfDetail.records.closedRoundTrips, 2);
+    assert.equal(hfDetail.records.emergencyUnwinds, 1);
+    assert.equal(ccDetail.posture, 'LIVE_LOCAL_PAPER', 'live local CashClaw state must beat stale fleet copy');
+    assert.equal(ccDetail.positions[0].entryPrice, 100, 'must read avgEntry');
+    assert.equal(computeSlDistPct('LONG', 100, 98), -2);
+    assert.equal(computeSlDistPct('SHORT', 100, 102), -2);
+    assert.equal(computeSlDistPct('SHORT', 100, 98.5), 1.5);
+
+    // Fluid 2D macOS Viewport Fill matrix: 40..240 cols x 24/36/50 rows on BOTH Non-Quant & High-Quant across all 4 tabs
+    const liveCtx = { polyDetail, hfDetail, ccDetail };
+    for (const cols of [40, 80, 120, 200, 240]) {
+      for (const rows of [24, 36, 50]) {
+        const frames = [
+          renderMainCanvas(state, { cols, rows, lang: 'bi', liveCtx }),
+          renderKitCanvas('poly', state, polyDetail, { cols, rows, lang: 'bi', liveCtx }),
+          renderKitCanvas('hyperforest', state, hfDetail, { cols, rows, lang: 'bi', liveCtx }),
+          renderKitCanvas('cashclaw', state, ccDetail, { cols, rows, lang: 'bi', liveCtx }),
+          renderHighQuantCanvas('admin', state, null, { cols, rows, lang: 'bi', liveCtx }),
+          renderHighQuantCanvas('poly', state, polyDetail, { cols, rows, lang: 'bi', liveCtx }),
+          renderHighQuantCanvas('hyperforest', state, hfDetail, { cols, rows, lang: 'bi', liveCtx }),
+          renderHighQuantCanvas('cashclaw', state, ccDetail, { cols, rows, lang: 'bi', liveCtx }),
+        ];
+        for (const frame of frames) {
+          const flines = frame.split('\n');
+          assert.equal(flines.length, rows, `expected exact ${rows} rows @${cols} cols, got ${flines.length}`);
+          for (const line of flines) {
+            assert.equal(displayWidth(line), cols, `width mismatch @${cols}x${rows}: got ${displayWidth(line)}`);
+          }
+        }
+      }
+    }
+
+    // CLI routing smoke checks for --quant / --mode quant / --rows / wide --cols 220
+    const qkPath = path.resolve(import.meta.dirname, '..', 'qk.mjs');
+    const qAdmin = spawnSync(process.execPath, ['--no-warnings', qkPath, 'canvas', '--once', '--quant', '--cols', '220', '--rows', '40'], { env, encoding: 'utf8' });
+    assert.equal(qAdmin.status, 0, qAdmin.stderr);
+    assert.ok(qAdmin.stdout.includes('HIGH-QUANT LIVE'));
+    assert.equal(qAdmin.stdout.trimEnd().split('\n').length, 40);
+
+    const qHf = spawnSync(process.execPath, ['--no-warnings', qkPath, 'hyperforest', 'canvas', '--once', '--mode', 'quant', '--cols', '200', '--rows', '36'], { env, encoding: 'utf8' });
+    assert.equal(qHf.status, 0, qHf.stderr);
+    assert.ok(qHf.stdout.includes('EXECUTION TAPE'));
+    assert.equal(qHf.stdout.trimEnd().split('\n').length, 36);
+
+    // Regression: malformed/null/array JSONL lines, boolean net_pnl_usd, and deleted-file cache eviction
+    const badPath = path.join(dir, 'bad.jsonl');
+    fs.writeFileSync(badPath, ['null', '[1,2]', '{"symbol":"BTC","action":"CLOSE","is_round_trip":true,"net_pnl_usd":true}', '{"symbol":"ETH","action":"CLOSE","is_round_trip":true,"net_pnl_usd":2.5}'].join('\n'));
+    const tailRows = readJsonlTailCached(badPath, 5);
+    assert.equal(tailRows.length, 2, 'must ignore null/array JSONL lines');
+    const hfSum = summarizeHfRecordsCached(badPath, 1);
+    assert.equal(hfSum.totalRecords, 2, 'must not count null/array lines');
+    assert.equal(hfSum.cumNetPnlUsd, 2.5, 'must not coerce boolean net_pnl_usd to 1');
+    assert.equal(hfSum.tail.length, 1, 'must respect bounded tailLimit');
+    fs.unlinkSync(badPath);
+    assert.deepEqual(readJsonlTailCached(badPath, 5), [], 'must evict deleted file from tail cache');
+    assert.equal(summarizeHfRecordsCached(badPath, 1).totalRecords, 0, 'must evict deleted file from summary cache');
+
+    // Negative MTM currency formatting & null watchPositions/linterTail resilience
+    const negFrame = stripAnsi(renderHighQuantCanvas('cashclaw', state, { ...ccDetail, openMtmUsd: -12.34 }, { cols: 120, rows: 24, lang: 'bi', liveCtx }));
+    assert.ok(negFrame.includes('-$12.34'), 'negative MTM must format as -$12.34');
+    assert.ok(!negFrame.includes('$-12.34'));
+    const nullSafePoly = renderHighQuantCanvas('poly', state, { ...polyDetail, watchPositions: [null, 'ok-str'], linterTail: [null] }, { cols: 120, rows: 24, lang: 'bi', liveCtx });
+    assert.equal(nullSafePoly.split('\n').length, 24);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -18,9 +18,11 @@ import {
   clampCols,
   colorLevel,
   displayWidth,
+  fitFrameToRows,
   midRule,
   renderSideBySide,
   renderTopTabBar,
+  renderViewModeBadge,
   splitRule,
   stripAnsi,
   topRule,
@@ -94,7 +96,7 @@ function buildFourCards(state, lang, liveCtx = {}) {
   return [card1, card2, card3, card4];
 }
 
-export function renderMainCanvas(state, { cols = 120, compact = false, lang = 'bi', selectedCard = -1, busyText = '', liveCtx = {} } = {}) {
+export function renderMainCanvas(state, { cols = 120, rows, compact = false, lang = 'bi', selectedCard = -1, busyText = '', liveCtx = {} } = {}) {
   const norm = normalizeLang(lang);
   const width = clampCols(cols);
   const useCompact = compact || width < 100;
@@ -111,7 +113,7 @@ export function renderMainCanvas(state, { cols = 120, compact = false, lang = 'b
 
   const lines = [
     topRule(width),
-    renderTopTabBar('admin', `${modeBadge} ${statusBadge} ${pulse}`, width, { lang: norm, entitledKits: state.entitledKits }),
+    renderTopTabBar('admin', `${modeBadge} ${statusBadge} ${renderViewModeBadge('non-quant')} ${pulse}`, width, { lang: norm, entitledKits: state.entitledKits }),
     renderLiveTickerTape(state, liveCtx, width),
     midRule(width),
     boxRow(
@@ -169,7 +171,7 @@ export function renderMainCanvas(state, { cols = 120, compact = false, lang = 'b
   lines.push(boxRow(`${C.bold}${t(norm, 'sopBar')}${C.reset}`, width));
   lines.push(boxRow(`${C.dim}${t(norm, 'ctrlBar')}${C.reset}`, width));
   lines.push(botRule(width));
-  return lines.join('\n');
+  return fitFrameToRows(lines, width, rows).join('\n');
 }
 
 export function renderSopDrawer(state, { sopId = 1, kit = 'admin', selectedStep = 0, stepResults = {}, confirmState = null, cols = 120, lang = 'bi', busyText = '' } = {}) {

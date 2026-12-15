@@ -12,7 +12,7 @@ import path from 'node:path';
 import { defaultFleetConfigPath, defaultFleetLakeDir, loadFleetConfig, NODE_ID_RE } from './fleet-sync.mjs';
 import { defaultLicensePath, readAndVerifyLocalLicense } from './ed25519-license-runtime.mjs';
 import { formatSyncAge } from './qk-tui-glossary.mjs';
-import { countJsonlClosedRoundTripsCached, readJsonCached } from './qk-tui-live.mjs';
+import { readJsonCached, summarizeHfRecordsCached } from './qk-tui-live.mjs';
 
 const KIT_ID_MAP = {
   polykit: 'poly',
@@ -131,7 +131,13 @@ export function loadCanvasState({
     const safeNodeId = NODE_ID_RE.test(String(n.nodeId || '')) ? String(n.nodeId) : null;
     const nodeDir = safeNodeId ? path.join(lakeDir, 'nodes', safeNodeId) : null;
     const hfState = nodeDir ? readJsonCached(path.join(nodeDir, 'hf-shadow-state.json')) : null;
-    const hfRoundTrips = nodeDir ? countJsonlClosedRoundTripsCached(path.join(nodeDir, 'hf-shadow-trades.jsonl')) : 0;
+    const hfRecPath = nodeDir
+      ? (fs.existsSync(path.join(nodeDir, 'hf-shadow-records.jsonl'))
+          ? path.join(nodeDir, 'hf-shadow-records.jsonl')
+          : path.join(nodeDir, 'hf-shadow-trades.jsonl'))
+      : null;
+    const hfRecSummary = hfRecPath ? summarizeHfRecordsCached(hfRecPath, 4) : { totalRecords: 0, closedRoundTrips: 0, emergencyUnwinds: 0 };
+    const hfRoundTrips = hfRecSummary.closedRoundTrips;
     const ccTel = nodeDir ? readJsonCached(path.join(nodeDir, 'cc-binh-phap-telemetry.json')) : null;
     return {
       nodeId: safeNodeId || 'invalid-node',
@@ -144,6 +150,8 @@ export function loadCanvasState({
       p0Count: nodeBugs,
       hfCycles: hfState?.cycles ?? 0,
       hfRoundTrips,
+      hfUnwindCount: hfRecSummary.emergencyUnwinds,
+      hfRecordCount: hfRecSummary.totalRecords,
       hfOpenPairs: hfState?.open_pairs ? Object.keys(hfState.open_pairs).length : 0,
       ccDdPct: Number(ccTel?.mtmDdPct ?? 0),
     };
@@ -156,6 +164,9 @@ export function loadCanvasState({
   const maxCcDdPct = nodes.reduce((mx, n) => Math.max(mx, n.ccDdPct || 0), 0);
   const totalHfOpen = nodes.reduce((acc, n) => acc + (n.hfOpenPairs || 0), 0);
   const totalHfRoundTrips = nodes.reduce((acc, n) => acc + (n.hfRoundTrips || 0), 0);
+  const totalHfUnwinds = nodes.reduce((acc, n) => acc + (n.hfUnwindCount || 0), 0);
+  const totalHfRecords = nodes.reduce((acc, n) => acc + (n.hfRecordCount || 0), 0);
+  const hfUnwindPct = totalHfRecords > 0 ? Number(((totalHfUnwinds / totalHfRecords) * 100).toFixed(2)) : 0;
   const nearMisses = Array.isArray(dossier?.nearMissClusters) ? dossier.nearMissClusters : [];
   const maxNearMissEdge = nearMisses.reduce((mx, m) => Math.max(mx, Number(m.maxObservedEdgeBps) || 0), 0);
 
@@ -184,6 +195,9 @@ export function loadCanvasState({
     hyperforest: {
       openPairs: totalHfOpen,
       roundTrips: totalHfRoundTrips,
+      unwindCount: totalHfUnwinds,
+      recordCount: totalHfRecords,
+      unwindPct: hfUnwindPct,
       nearMissCount: nearMisses.length,
       maxNearMissEdgeBps: Number(maxNearMissEdge.toFixed(2)),
       p0Count: p0Bugs.filter((b) => b.kit === 'hyperforestkit').length,

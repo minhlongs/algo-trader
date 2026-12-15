@@ -10,14 +10,17 @@ import {
   C,
   clampCols,
   colorLevel,
+  fitFrameToRows,
   midRule,
   renderSideBySide,
   renderTopTabBar,
+  renderViewModeBadge,
   splitRule,
   topRule,
 } from './qk-tui-primitives.mjs';
 import { formatMoneyDelta, renderLiveTickerTape } from './qk-tui-live.mjs';
 import { renderHyperForestCanvas, renderPolyCanvas } from './qk-tui-kit-poly-hf.mjs';
+import { computeSlDistPct } from './qk-tui-quant-kits.mjs';
 import { getSopPlaybooks } from './qk-tui-sops.mjs';
 
 function translateTerrain(raw, isEn) {
@@ -28,7 +31,7 @@ function translateTerrain(raw, isEn) {
   return s;
 }
 
-export function renderCashClawCanvas(state, detail, { cols = 120, compact = false, lang = 'bi', busyText = '', liveCtx = {} } = {}) {
+export function renderCashClawCanvas(state, detail, { cols = 120, rows, compact = false, lang = 'bi', busyText = '', liveCtx = {} } = {}) {
   const norm = normalizeLang(lang);
   const width = clampCols(cols);
   const useCompact = compact || width < 100;
@@ -38,7 +41,7 @@ export function renderCashClawCanvas(state, detail, { cols = 120, compact = fals
   const pulse = live.pulse || `${C.green}● LIVE 1s${C.reset}`;
   const mtmDelta = formatMoneyDelta(live.mtmDelta);
   const level = state.killAllActive || d.killSwitchTriggered ? 'CRITICAL' : d.mtmDdPct >= 3 || d.pauseFlag ? 'WARN' : 'SAFE';
-  const badge = `${C.cyan}${C.bold}[${isEn ? 'FROZEN PAPER $0' : 'ĐÓNG BĂNG PAPER $0'}]${C.reset} ${colorLevel(level, `[${t(norm, level === 'CRITICAL' ? 'statusCritical' : level === 'WARN' ? 'statusWarn' : 'statusSafe')}]`)} ${pulse}`;
+  const badge = `${C.cyan}${C.bold}[${isEn ? 'FROZEN PAPER $0' : 'ĐÓNG BĂNG PAPER $0'}]${C.reset} ${colorLevel(level, `[${t(norm, level === 'CRITICAL' ? 'statusCritical' : level === 'WARN' ? 'statusWarn' : 'statusSafe')}]`)} ${renderViewModeBadge('non-quant')} ${pulse}`;
   const timeStr = new Date(state.nowMs || Date.now()).toTimeString().slice(0, 8);
 
   const lines = [
@@ -74,9 +77,8 @@ export function renderCashClawCanvas(state, detail, { cols = 120, compact = fals
     ...(positions.length === 0
       ? [`   (${isEn ? '0 open paper positions' : 'Không có vị thế paper đang mở'})`]
       : positions.slice(0, 5).map((p) => {
-          const slDist = p.entryPrice > 0 && p.stopPrice > 0
-            ? ` (${(((p.stopPrice - p.entryPrice) / p.entryPrice) * 100).toFixed(1)}%)`
-            : '';
+          const slPct = computeSlDistPct(p.side, p.entryPrice, p.stopPrice);
+          const slDist = slPct !== null ? ` (${slPct >= 0 ? '+' : ''}${slPct.toFixed(1)}%)` : '';
           return `   • ${String(p.symbol).slice(0, 16).padEnd(16)} [${p.side}] sl=${p.stopPrice ? Number(p.stopPrice).toFixed(4) : 'n/a'}${slDist}`;
         })),
   ];
@@ -109,7 +111,7 @@ export function renderCashClawCanvas(state, detail, { cols = 120, compact = fals
   lines.push(boxRow(`${C.bold}${isEn ? 'CC SOPs: [1] Paper Posture  [2] Pause CC (2-step)  [3] Secrets 0600  [4] Scorecard  [5] Backup DB' : 'SOP CC: [1] Kiểm tra Posture  [2] Tạm dừng CC (2 bước)  [3] Khóa 0600  [4] Scorecard  [5] Sao lưu'}${C.reset}`, width));
   lines.push(boxRow(`${C.dim}${t(norm, 'ctrlBar')}${C.reset}`, width));
   lines.push(botRule(width));
-  return lines.join('\n');
+  return fitFrameToRows(lines, width, rows).join('\n');
 }
 
 export function renderKitCanvas(kit, state, detail, opts) {
