@@ -10,3 +10,4 @@ export * from './signal-rest-cache';
 export * from './signal-publisher';
 export { sseBroadcaster } from './sse-signal-broadcaster';
 export { telegramSignalPusher } from './telegram-signal-pusher';
+export * from './insights';

@@ -39,6 +39,7 @@ import { trialDripRouter } from './routes/trial-drip-routes';
 import { abTestRoutes } from '../ab-testing/ab-test-routes';
 import { nowpaymentsWebhookRouter } from './routes/webhooks/nowpayments-webhook';
 import { openCoreRouter } from './routes/open-core-routes';
+import { raasInsightsRouter } from './routes/raas-insights-routes';
 
 export function registerCoreRoutes(app: Application): void {
   // Trading & market data
@@ -91,5 +92,6 @@ export function registerCoreRoutes(app: Application): void {
   app.use('/api/v1/trial-drip', trialDripRouter);
   app.use('/api/v1/ab-test', abTestRoutes);
   app.use('/api/v1/open-core', openCoreRouter);
+  app.use('/api/v1/raas/insights', raasInsightsRouter);
   app.use('/api/webhooks/nowpayments', nowpaymentsWebhookRouter);
 }
