@@ -5,24 +5,41 @@
 
 import { type ExchangeBalance } from '../arbitrage/connectors/types';
 import type { LiveOrderManager } from './live-order-manager';
+import type { PolymarketCollateralLocks } from './polymarket-collateral-locks';
 import type { PolymarketConnectorOptions } from './polymarket-connector-types';
+
+function applyLocksToUsdc(
+  total: number,
+  baseUsed: number,
+  locks?: PolymarketCollateralLocks,
+): { free: number; used: number; total: number } {
+  const used = locks
+    ? Math.max(baseUsed, locks.getReservedOrdersUsdc()) + locks.getUnsettledBuySpendUsdc()
+    : baseUsed;
+  return { free: Math.max(0, total - used), used, total };
+}
 
 export async function fetchPolymarketBalance(
   options: PolymarketConnectorOptions,
-  liveOrderManager?: LiveOrderManager
+  liveOrderManager?: LiveOrderManager,
+  collateralLocks?: PolymarketCollateralLocks,
 ): Promise<ExchangeBalance> {
   if (options.balanceProvider) {
-    return options.balanceProvider();
+    const provided = await options.balanceProvider();
+    if (collateralLocks && provided.USDC) {
+      return { ...provided, USDC: applyLocksToUsdc(provided.USDC.total, provided.USDC.used, collateralLocks) };
+    }
+    return provided;
   }
 
   const balances: ExchangeBalance = {};
   const defaultUsdc = options.defaultUsdcBalance ?? 10_000;
-  let usedUsdc = 0;
+  let orderReservedUsdc = 0;
 
   if (liveOrderManager) {
     for (const order of liveOrderManager.getActiveOrders()) {
       if (order.side === 'BUY' && (order.status === 'pending' || order.status === 'delayed')) {
-        usedUsdc += order.size * order.price;
+        orderReservedUsdc += order.size * order.price;
       }
     }
 
@@ -40,12 +57,6 @@ export async function fetchPolymarketBalance(
     }
   }
 
-  const freeUsdc = Math.max(0, defaultUsdc - usedUsdc);
-  balances.USDC = {
-    free: freeUsdc,
-    used: usedUsdc,
-    total: defaultUsdc,
-  };
-
+  balances.USDC = applyLocksToUsdc(defaultUsdc, orderReservedUsdc, collateralLocks);
   return balances;
 }

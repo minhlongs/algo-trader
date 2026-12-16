@@ -9,6 +9,7 @@
 import {
   IntegerMicroUnitFifoLedger,
   MICRO_PER_PUSD,
+  mulDivMicro,
   type OpenLot,
   type UnrealizedMtmResult,
 } from './integer-micro-unit-fifo-ledger';
@@ -33,6 +34,28 @@ export interface ReconcilerFifoSummary {
   totalRealizedNetPnlMicro: number;
   openSharesMicroByToken: Record<string, number>;
   openCostBasisMicroByToken: Record<string, number>;
+}
+
+interface SellDisposalRecord {
+  eventId: string; orderId: string; sharesMicro: number; disposedLots: OpenLot[]; disposedCostMicro: number;
+}
+
+const sellDisposalsByLedger = new WeakMap<IntegerMicroUnitFifoLedger, SellDisposalRecord[]>();
+
+function previewFifoDisposal(ledger: IntegerMicroUnitFifoLedger, tokenId: string, sharesMicro: number) {
+  const lots = ledger.openLots.get(tokenId) ?? [];
+  const disposedLots: OpenLot[] = [];
+  let remaining = sharesMicro;
+  let disposedCostMicro = 0;
+  for (let i = 0; i < lots.length && remaining > 0; i++) {
+    const lot = lots[i]!;
+    const take = Math.min(lot.sharesMicro, remaining);
+    const allocatedEntryFeeMicro = Math.floor((lot.entryFeeMicro * take) / lot.sharesMicro);
+    disposedLots.push({ sharesMicro: take, priceMicro: lot.priceMicro, entryFeeMicro: allocatedEntryFeeMicro });
+    disposedCostMicro += mulDivMicro(take, lot.priceMicro) + allocatedEntryFeeMicro;
+    remaining -= take;
+  }
+  return { disposedLots, disposedCostMicro };
 }
 
 /**
@@ -63,7 +86,121 @@ export function recordFillInFifoLedger(
   }
 
   ensureSufficientLots(ledger, order.tokenId, sharesMicro, priceMicro);
+  const { disposedLots, disposedCostMicro } = previewFifoDisposal(ledger, order.tokenId, sharesMicro);
   ledger.apply({ kind: 'sell', tokenId: order.tokenId, sharesMicro, priceMicro, feeMicro, rebateMicro, liquidityRewardMicro });
+  const records = sellDisposalsByLedger.get(ledger) ?? [];
+  records.push({ eventId: event.eventId, orderId: order.orderId, sharesMicro, disposedLots, disposedCostMicro });
+  sellDisposalsByLedger.set(ledger, records);
+}
+
+export interface VoidFillFifoParams {
+  fillSize: number;
+  fillPrice?: number;
+  feeUsdc?: number;
+  rebateUsdc?: number;
+  liquidityRewardUsdc?: number;
+  originalEventId?: string;
+}
+
+/**
+ * Compensating reversal of a previously recorded fill in `IntegerMicroUnitFifoLedger`.
+ * Reverses cash, fee/rebate/reward accruals, realized PnL, and FIFO open lots cleanly.
+ */
+export function voidFillInFifoLedger(
+  ledger: IntegerMicroUnitFifoLedger,
+  order: ReconciledOrderRecord,
+  params: VoidFillFifoParams,
+): void {
+  if (!Number.isFinite(params.fillSize) || params.fillSize <= 0) return;
+
+  const fillPrice = params.fillPrice ?? (order.avgFillPrice || order.limitPrice);
+  const rawFeeUsdc = params.feeUsdc ?? 0;
+  const positiveFeeUsdc = rawFeeUsdc > 0 ? rawFeeUsdc : 0;
+  const implicitMakerRebateUsdc = rawFeeUsdc < 0 ? -rawFeeUsdc : 0;
+  const sharesMicro = Math.round(params.fillSize * MICRO_PER_PUSD);
+  const priceMicro = Math.round(fillPrice * MICRO_PER_PUSD);
+  const feeMicro = Math.round(positiveFeeUsdc * MICRO_PER_PUSD);
+  const rebateMicro = Math.round(((params.rebateUsdc ?? 0) + implicitMakerRebateUsdc) * MICRO_PER_PUSD);
+  const liquidityRewardMicro = Math.round((params.liquidityRewardUsdc ?? 0) * MICRO_PER_PUSD);
+  const notionalMicro = mulDivMicro(sharesMicro, priceMicro);
+
+  if (order.side === 'BUY') {
+    const openSharesMicro = ledger.openSharesMicro(order.tokenId);
+    if (openSharesMicro < sharesMicro) {
+      throw new Error(`Cannot void BUY fill of ${sharesMicro} micro-shares for ${order.tokenId}: only ${openSharesMicro} open`);
+    }
+    ledger.totalTakerFeesPaidMicro -= feeMicro;
+    ledger.accruedRebateIncomeMicro -= rebateMicro;
+    ledger.accruedLiquidityRewardMicro -= liquidityRewardMicro;
+    ledger.realizableCashMicro -= rebateMicro + liquidityRewardMicro - notionalMicro - feeMicro;
+    removeBuyLotsPreferringPrice(ledger, order.tokenId, sharesMicro, priceMicro);
+    return;
+  }
+
+  ledger.totalTakerFeesPaidMicro -= feeMicro;
+  ledger.accruedRebateIncomeMicro -= rebateMicro;
+  ledger.accruedLiquidityRewardMicro -= liquidityRewardMicro;
+  ledger.realizableCashMicro -= notionalMicro - feeMicro + rebateMicro + liquidityRewardMicro;
+
+  const disposal = consumeSellDisposal(ledger, order.orderId, sharesMicro, params.originalEventId);
+  const lots = ledger.openLots.get(order.tokenId) ?? [];
+  if (disposal) {
+    lots.unshift(...disposal.disposedLots.map((l) => ({ ...l })));
+    ledger.openLots.set(order.tokenId, lots);
+    ledger.realizedTradingPnlMicro -= notionalMicro - feeMicro - disposal.disposedCostMicro;
+  } else {
+    lots.unshift({ sharesMicro, priceMicro, entryFeeMicro: 0 });
+    ledger.openLots.set(order.tokenId, lots);
+    ledger.realizedTradingPnlMicro -= -feeMicro;
+  }
+}
+
+function removeBuyLotsPreferringPrice(
+  ledger: IntegerMicroUnitFifoLedger,
+  tokenId: string,
+  sharesMicro: number,
+  priceMicro: number,
+): void {
+  const lots = ledger.openLots.get(tokenId);
+  if (!lots || lots.length === 0) return;
+  let remaining = sharesMicro;
+  for (const matchPriceOnly of [true, false]) {
+    for (let i = lots.length - 1; i >= 0 && remaining > 0; i--) {
+      const lot = lots[i]!;
+      if (matchPriceOnly && lot.priceMicro !== priceMicro) continue;
+      const remove = Math.min(lot.sharesMicro, remaining);
+      const removeFee = Math.floor((lot.entryFeeMicro * remove) / lot.sharesMicro);
+      lot.sharesMicro -= remove;
+      lot.entryFeeMicro -= removeFee;
+      remaining -= remove;
+      if (lot.sharesMicro === 0) lots.splice(i, 1);
+    }
+  }
+  if (lots.length === 0) ledger.openLots.delete(tokenId);
+}
+
+function consumeSellDisposal(
+  ledger: IntegerMicroUnitFifoLedger,
+  orderId: string,
+  sharesMicro: number,
+  originalEventId?: string,
+): SellDisposalRecord | undefined {
+  const records = sellDisposalsByLedger.get(ledger);
+  if (!records || records.length === 0) return undefined;
+  let idx = -1;
+  if (originalEventId) {
+    idx = records.findIndex((r) => r.eventId === originalEventId && r.sharesMicro === sharesMicro);
+  }
+  if (idx === -1) {
+    for (let i = records.length - 1; i >= 0; i--) {
+      if (records[i]!.orderId === orderId && records[i]!.sharesMicro === sharesMicro) {
+        idx = i;
+        break;
+      }
+    }
+  }
+  if (idx === -1) return undefined;
+  return records.splice(idx, 1)[0];
 }
 
 function ensureSufficientLots(
@@ -153,6 +290,7 @@ export function hydrateFifoLedger(
   orders: ReconciledOrderRecord[],
 ): void {
   ledger.openLots.clear();
+  sellDisposalsByLedger.delete(ledger);
   if (fifoSnapshot) {
     ledger.realizableCashMicro = fifoSnapshot.realizableCashMicro;
     ledger.realizedTradingPnlMicro = fifoSnapshot.realizedTradingPnlMicro;
