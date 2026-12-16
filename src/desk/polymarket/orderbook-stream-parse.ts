@@ -23,6 +23,46 @@ export function parseWsMessage(raw: string): ParsedEvent[] {
 
   for (const event of events) {
     const type = event.event_type ?? event.type ?? '';
+
+    if (Array.isArray(event.price_changes)) {
+      const rawTs = event.timestamp;
+      const parsedTs = rawTs !== undefined && rawTs !== '' ? Number(rawTs) : undefined;
+      const timestampMs = parsedTs !== undefined && Number.isFinite(parsedTs) ? parsedTs : undefined;
+      const rawSeq = event.seq ?? event.sequence;
+      const seq = typeof rawSeq === 'number' && Number.isFinite(rawSeq) ? rawSeq : undefined;
+      for (const item of event.price_changes) {
+        if (!item || typeof item !== 'object') continue;
+        const entry = item as Record<string, unknown>;
+        const assetId = String(entry.asset_id ?? event.asset_id ?? event.market ?? '');
+        if (!assetId) continue;
+        let bestBid = entry.best_bid !== undefined ? parseFloat(String(entry.best_bid)) : 0;
+        let bestAsk = entry.best_ask !== undefined ? parseFloat(String(entry.best_ask)) : 0;
+        const hasPositiveSize = entry.size === undefined || parseFloat(String(entry.size)) > 0;
+        if (!(bestBid > 0) && !(bestAsk > 0) && entry.price !== undefined && hasPositiveSize) {
+          const p = parseFloat(String(entry.price));
+          const side = String(entry.side ?? '').toUpperCase();
+          if (Number.isFinite(p) && p > 0) {
+            if (side === 'BUY') bestBid = p;
+            else if (side === 'SELL') bestAsk = p;
+          }
+        }
+        const safeBid = Number.isFinite(bestBid) && bestBid > 0 ? bestBid : 0;
+        const safeAsk = Number.isFinite(bestAsk) && bestAsk > 0 ? bestAsk : 0;
+        if (safeBid > 0 || safeAsk > 0) {
+          results.push({
+            tokenId: assetId,
+            bestBid: safeBid,
+            bestAsk: safeAsk,
+            eventType: 'price_change',
+            publisherEpoch: event.publisher_epoch ?? event.epoch,
+            seq,
+            timestampMs,
+          });
+        }
+      }
+      continue;
+    }
+
     const tokenId = (event.asset_id ?? event.market ?? '') as string;
 
     if (!tokenId) continue;

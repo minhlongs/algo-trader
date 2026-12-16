@@ -20,6 +20,7 @@ import type {
 } from './poly-live-clob-post-only-adapter';
 import type { PolyLiveOrdersStore } from './poly-live-orders-store';
 import type { PolyOwnOrderBook } from './poly-own-orderbook';
+import type { PolymarketCollateralLocks } from '../execution/polymarket-collateral-locks';
 
 export type PolyExecutionMode = 'paper' | 'live';
 
@@ -30,6 +31,7 @@ export interface PolyExecutionRouterOptions {
   readonly liveAdapter?: LiveClobPostOnlyAdapter;
   readonly liveOrdersStore?: PolyLiveOrdersStore;
   readonly ownOrderBook?: PolyOwnOrderBook;
+  readonly collateralLocks?: PolymarketCollateralLocks;
   readonly paperSubmit: (req: LivePostOnlyOrderRequest) => Promise<LivePostOnlySubmitResult>;
   readonly nowMs?: () => number;
 }
@@ -49,10 +51,12 @@ export class PolyExecutionRouter {
   private readonly liveAdapter?: LiveClobPostOnlyAdapter;
   private readonly liveOrdersStore?: PolyLiveOrdersStore;
   private readonly ownOrderBook?: PolyOwnOrderBook;
+  private readonly collateralLocks?: PolymarketCollateralLocks;
   private readonly paperSubmit: (req: LivePostOnlyOrderRequest) => Promise<LivePostOnlySubmitResult>;
   private readonly clock: () => number;
   private startupReconciled = false;
   private readonly inFlightConditions = new Set<string>();
+  private tempIdSeq = 0;
 
   constructor(opts: PolyExecutionRouterOptions) {
     this.mode = opts.executionMode === 'live' ? 'live' : 'paper';
@@ -61,8 +65,14 @@ export class PolyExecutionRouter {
     this.liveAdapter = opts.liveAdapter;
     this.liveOrdersStore = opts.liveOrdersStore;
     this.ownOrderBook = opts.ownOrderBook;
+    this.collateralLocks = opts.collateralLocks;
     this.paperSubmit = opts.paperSubmit;
     this.clock = opts.nowMs ?? (() => Date.now());
+  }
+
+  releaseTrackedOrder(orderId: string): void {
+    this.ownOrderBook?.removeOrder(orderId);
+    this.collateralLocks?.releaseOrder(orderId);
   }
 
   getExecutionMode(): PolyExecutionMode {
@@ -107,7 +117,7 @@ export class PolyExecutionRouter {
     }
 
     if (this.mode === 'paper') {
-      const res = await this.paperSubmit(req);
+      const res = await this.executeTrackedSubmit(req, () => this.paperSubmit(req));
       return { ...res, routedMode: 'paper' };
     }
 
@@ -153,7 +163,9 @@ export class PolyExecutionRouter {
 
     this.inFlightConditions.add(cid);
     try {
-      const res = await this.liveAdapter.submitPostOnlyMakerOrder(enrichedReq);
+      const res = await this.executeTrackedSubmit(req, () =>
+        this.liveAdapter!.submitPostOnlyMakerOrder(enrichedReq),
+      );
       const now = this.clock();
       const clientOrderId = req.clientOrderId ?? `live-${cid.slice(0, 12)}-${now}`;
       this.liveOrdersStore.upsertOrder({
@@ -173,6 +185,68 @@ export class PolyExecutionRouter {
       return { ...res, routedMode: 'live' };
     } finally {
       this.inFlightConditions.delete(cid);
+    }
+  }
+
+  private async executeTrackedSubmit(
+    req: LivePostOnlyOrderRequest & { readonly clientOrderId?: string },
+    submitFn: () => Promise<LivePostOnlySubmitResult & { readonly status?: string }>,
+  ): Promise<LivePostOnlySubmitResult> {
+    const now = this.clock();
+    const tempId = req.clientOrderId ?? `inflight-${req.tokenId.slice(0, 12)}-${now}-${++this.tempIdSeq}`;
+    const validPrice = Number.isFinite(req.limitPrice) && req.limitPrice > 0 && req.limitPrice < 1;
+    const shareSize = validPrice && Number.isFinite(req.sizeUsd) && req.sizeUsd > 0 ? req.sizeUsd / req.limitPrice : 0;
+
+    if (this.ownOrderBook && validPrice && shareSize > 0) {
+      this.ownOrderBook.upsertOrder({
+        orderId: tempId,
+        tokenId: req.tokenId,
+        side: req.side,
+        price: req.limitPrice,
+        size: shareSize,
+        status: 'IN_FLIGHT',
+        updatedAtMs: now,
+      });
+    }
+    if (this.collateralLocks && req.side === 'BUY' && Number.isFinite(req.sizeUsd) && req.sizeUsd > 0) {
+      this.collateralLocks.reserveOrder(tempId, req.sizeUsd);
+    }
+
+    try {
+      const res = await submitFn();
+      const status = typeof res.status === 'string' ? res.status.toLowerCase() : undefined;
+      const isRestingAck =
+        res.accepted &&
+        typeof res.orderId === 'string' &&
+        res.orderId.length > 0 &&
+        (status === undefined || status === 'accepted' || status === 'resting' || status === 'open' || status === 'live');
+
+      if (isRestingAck && res.orderId) {
+        if (this.ownOrderBook && validPrice && shareSize > 0) {
+          if (res.orderId !== tempId) this.ownOrderBook.removeOrder(tempId);
+          this.ownOrderBook.upsertOrder({
+            orderId: res.orderId,
+            tokenId: req.tokenId,
+            side: req.side,
+            price: req.limitPrice,
+            size: shareSize,
+            status: 'RESTING',
+            updatedAtMs: this.clock(),
+          });
+        }
+        if (this.collateralLocks && req.side === 'BUY') {
+          const reserved = this.collateralLocks.releaseOrder(tempId);
+          if (reserved > 0) this.collateralLocks.reserveOrder(res.orderId, reserved);
+        }
+      } else {
+        this.ownOrderBook?.removeOrder(tempId);
+        this.collateralLocks?.releaseOrder(tempId);
+      }
+      return res;
+    } catch (err) {
+      this.ownOrderBook?.removeOrder(tempId);
+      this.collateralLocks?.releaseOrder(tempId);
+      throw err;
     }
   }
 }

@@ -19,10 +19,15 @@ export interface PolyMarketWsPoolOptions {
   maxSubscriptionsPerShard?: number;
   socketFactory?: SocketFactory;
   isGlobalEvent?: (raw: string) => boolean;
+  pingIntervalMs?: number;
+  autoReconnect?: boolean;
+  reconnectBaseMs?: number;
+  reconnectMaxMs?: number;
   onMessage?: (raw: string, shardId: number) => void;
   onGlobalEvent?: (raw: string, shardId: number) => void;
   onError?: (err: Error, shardId: number) => void;
   onClose?: (code: number, shardId: number) => void;
+  onShardReconnect?: (shardId: number, assets: readonly string[]) => void;
 }
 
 export interface PolyWsPoolStats {
