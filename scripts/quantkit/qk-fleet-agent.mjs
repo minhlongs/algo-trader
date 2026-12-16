@@ -24,6 +24,18 @@ function readJsonSafe(filePath) {
   try { return fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : null; } catch { return null; }
 }
 
+function classifyNetworkError(err) {
+  const code = String(err?.cause?.code || err?.code || '').trim();
+  const msg = String(err?.cause?.message || err?.message || 'network_error').trim();
+  if (code === 'ENOTFOUND' || /ENOTFOUND/i.test(msg)) {
+    return { reason: 'dns_enotfound', code: 'ENOTFOUND', transient: true };
+  }
+  if (['EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)) {
+    return { reason: `network_${code.toLowerCase()}`, code, transient: true };
+  }
+  return { reason: 'network_fetch_failed', code: code || 'FETCH_ERROR', transient: true };
+}
+
 function writeAtomic0600(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${process.pid}.tmp`;
@@ -204,11 +216,16 @@ export async function pushFleetHeartbeat({ env = process.env, fetchImpl = global
   const cfg = readFleetAgentConfig(env);
   if (!cfg.ingestToken) return { ok: false, reason: 'missing_ingest_token' };
   const payload = buildLocalHeartbeatPayload({ env, nowMs });
-  const res = await fetchImpl(`${cfg.apiUrl}/v1/fleet/heartbeat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.ingestToken}` },
-    body: JSON.stringify(payload),
-  });
+  let res;
+  try {
+    res = await fetchImpl(`${cfg.apiUrl}/v1/fleet/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.ingestToken}` },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    return { ok: false, nodeId: payload.nodeId, ...classifyNetworkError(err) };
+  }
   const body = await res.json().catch(() => ({}));
   if (res.ok && typeof body.command === 'string' && body.command) {
     const home = env.HOME || os.homedir();
@@ -242,7 +259,12 @@ export async function pollFleetOta({
   const polyStateDir = env.POLYKIT_STATE_DIR || path.join(home, '.local', 'share', 'polykit-metal', 'state');
   let manifest = manifestOverride;
   if (!manifest) {
-    const res = await fetchImpl(`${cfg.apiUrl}/v1/fleet/manifest`, { method: 'GET' });
+    let res;
+    try {
+      res = await fetchImpl(`${cfg.apiUrl}/v1/fleet/manifest`, { method: 'GET' });
+    } catch (err) {
+      return { ok: false, ...classifyNetworkError(err) };
+    }
     if (!res.ok) return { ok: false, status: res.status, reason: 'manifest_fetch_failed' };
     manifest = (await res.json().catch(() => ({})))?.manifest || {};
   }
@@ -280,7 +302,12 @@ export async function pollFleetOta({
   const doVerify = verifyDaemonHealthyFn || ((swapStartedAtMs) => defaultVerifyDaemonHealthy({ polyStateDir, swapStartedAtMs }));
   let daemonRestarted = false;
   try {
-    const dl = await fetchImpl(tarballUrl);
+    let dl;
+    try {
+      dl = await fetchImpl(tarballUrl);
+    } catch (err) {
+      return { ok: false, ...classifyNetworkError(err) };
+    }
     if (!dl.ok) return { ok: false, reason: `tarball_download_${dl.status}` };
     fs.writeFileSync(tmpTar, Buffer.from(await dl.arrayBuffer()), { mode: 0o600 });
     if (!verifyFileSha256(tmpTar, sha256)) return { ok: false, reason: 'sha256_mismatch' };
@@ -311,7 +338,12 @@ export async function pollFleetOta({
 export async function pullFleetNodesCache({ env = process.env, fetchImpl = globalThis.fetch } = {}) {
   const cfg = readFleetAgentConfig(env);
   if (!cfg.adminToken) return { ok: false, reason: 'missing_admin_token' };
-  const res = await fetchImpl(`${cfg.apiUrl}/v1/fleet/nodes`, { method: 'GET', headers: { Authorization: `Bearer ${cfg.adminToken}` } });
+  let res;
+  try {
+    res = await fetchImpl(`${cfg.apiUrl}/v1/fleet/nodes`, { method: 'GET', headers: { Authorization: `Bearer ${cfg.adminToken}` } });
+  } catch (err) {
+    return { ok: false, ...classifyNetworkError(err) };
+  }
   if (!res.ok) return { ok: false, status: res.status, reason: 'nodes_fetch_failed' };
   const data = await res.json().catch(() => ({}));
   const cachePath = defaultRemoteNodesCachePath(env);

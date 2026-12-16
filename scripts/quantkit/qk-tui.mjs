@@ -48,6 +48,46 @@ function summarizeSopResult(stepId, res) {
 
 const VALID_KITS = new Set(['admin', 'poly', 'hyperforest', 'cashclaw']);
 const LANG_CYCLE = ['bi', 'vi', 'en'];
+export const QK_TUI_RELOAD_EXIT_CODE = 75;
+
+export async function runSupervisedReloadLoop({
+  qkScriptPath = DEFAULT_QK_PATH,
+  argv = process.argv,
+  env = process.env,
+  initialRestorePayload = '',
+  spawnImpl = spawn,
+  resolveCmdImpl = resolveReloadCommand,
+} = {}) {
+  const restoreFile = path.join(os.tmpdir(), `qk-tui-restore-${process.pid}-${Date.now()}.json`);
+  let payload = initialRestorePayload;
+  try {
+    while (true) {
+      const { cmd, args } = resolveCmdImpl({ qkScriptPath, argv, env });
+      const exitCode = await new Promise((resolveExit) => {
+        const child = spawnImpl(cmd, args, {
+          stdio: 'inherit',
+          env: {
+            ...env,
+            QK_TUI_SUPERVISED: '1',
+            QK_TUI_RESTORE_JSON: payload,
+            QK_TUI_RESTORE_FILE: restoreFile,
+          },
+        });
+        child.on('exit', (code) => resolveExit(code ?? 0));
+        child.on('error', () => resolveExit(1));
+      });
+      if (exitCode !== QK_TUI_RELOAD_EXIT_CODE) return exitCode;
+      try {
+        if (fs.existsSync(restoreFile)) {
+          payload = fs.readFileSync(restoreFile, 'utf8');
+          fs.unlinkSync(restoreFile);
+        }
+      } catch { /* keep previous payload */ }
+    }
+  } finally {
+    try { if (fs.existsSync(restoreFile)) fs.unlinkSync(restoreFile); } catch { /* ignore */ }
+  }
+}
 const VIEW_MODES = ['non-quant', 'quant', 'war-room'];
 const VALID_ORDER_FILTERS = new Set(['all', 'open', 'closed']);
 const VALID_TAPE_FILTERS = new Set(['exc', 'all']);
@@ -385,13 +425,19 @@ export async function runQuantKitCanvas({
         selectedUnitIdx,
         studyOpen,
       });
-      const { cmd, args } = resolveReloadCommand({ qkScriptPath, argv: process.argv, env });
-      const child = spawn(cmd, args, {
-        stdio: 'inherit',
-        env: { ...env, QK_TUI_RESTORE_JSON: restorePayload },
-      });
-      child.on('exit', (code) => resolve(code ?? 0));
-      child.on('error', () => resolve(1));
+      if (env.QK_TUI_SUPERVISED === '1') {
+        if (env.QK_TUI_RESTORE_FILE) {
+          try { fs.writeFileSync(env.QK_TUI_RESTORE_FILE, restorePayload, { mode: 0o600 }); } catch { /* ignore */ }
+        }
+        resolve(QK_TUI_RELOAD_EXIT_CODE);
+        return;
+      }
+      runSupervisedReloadLoop({
+        qkScriptPath,
+        argv: process.argv,
+        env,
+        initialRestorePayload: restorePayload,
+      }).then((code) => resolve(code), () => resolve(1));
     };
     reloadHandler = triggerInPlaceReload;
 

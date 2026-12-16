@@ -80,7 +80,11 @@ function bundlePolyDaemon(repoRoot, outFile) {
   const entryLines = [
     `export { PolyRealtimeStreamer } from ${JSON.stringify(srcStreamer)};`,
     `export { SqlitePaperStore } from ${JSON.stringify(srcStore)};`,
-    ...(fs.existsSync(srcWiring) ? [`export { createPolyDaemonExecutionRuntime } from ${JSON.stringify(srcWiring)};`] : []),
+    ...(fs.existsSync(srcWiring)
+      ? [
+          `export { createPolyDaemonExecutionRuntime, PolyBookIntegrityGate, PolyMarketWsPool, PolyResolveWatchlist, PreTradeRiskThrottler, CompositeRiskManagementPipeline, PreTradeThrottleRiskModel } from ${JSON.stringify(srcWiring)};`,
+        ]
+      : []),
     ...(fs.existsSync(srcTearsheet) ? [`export { buildPolyTearsheetBundle } from ${JSON.stringify(srcTearsheet)};`] : []),
   ].join('\n');
   esbuild.buildSync({

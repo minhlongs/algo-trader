@@ -39,6 +39,23 @@ import { PolymarketFillTracker } from '../execution/polymarket-fill-tracker';
 import { PolymarketCollateralLocks } from '../execution/polymarket-collateral-locks';
 import type { PolymarketOrderReconciler, ReconciledOrderRecord } from '../execution/polymarket-order-reconciler';
 import { PolyOwnOrderBook } from './poly-own-orderbook';
+import { PolyBookIntegrityGate } from './poly-book-integrity';
+import { PolyMarketWsPool } from './poly-ws-connection-pool';
+import { PolyResolveWatchlist } from './poly-resolve-watchlist';
+import { PreTradeRiskThrottler } from '../risk/pre-trade-risk-throttler';
+import {
+  CompositeRiskManagementPipeline,
+  PreTradeThrottleRiskModel,
+} from '../../shared/portfolio-targets/index';
+
+export {
+  PolyBookIntegrityGate,
+  PolyMarketWsPool,
+  PolyResolveWatchlist,
+  PreTradeRiskThrottler,
+  CompositeRiskManagementPipeline,
+  PreTradeThrottleRiskModel,
+};
 
 export interface SettlementVoidFillInput {
   readonly orderId: string;
@@ -81,6 +98,11 @@ export interface PolyDaemonExecutionRuntimeOptions {
   readonly collateralLocks?: PolymarketCollateralLocks;
   readonly ownOrderBook?: PolyOwnOrderBook;
   readonly reconciler?: PolymarketOrderReconciler;
+  readonly bookIntegrityGate?: PolyBookIntegrityGate;
+  readonly marketWsPool?: PolyMarketWsPool;
+  readonly resolveWatchlist?: PolyResolveWatchlist;
+  readonly preTradeRiskThrottler?: PreTradeRiskThrottler;
+  readonly riskPipeline?: CompositeRiskManagementPipeline;
 }
 
 export interface PolyDaemonExecutionRuntime {
@@ -93,6 +115,11 @@ export interface PolyDaemonExecutionRuntime {
   readonly fillTracker: PolymarketFillTracker;
   readonly collateralLocks: PolymarketCollateralLocks;
   readonly ownOrderBook: PolyOwnOrderBook;
+  readonly bookIntegrityGate: PolyBookIntegrityGate;
+  readonly marketWsPool: PolyMarketWsPool;
+  readonly resolveWatchlist: PolyResolveWatchlist;
+  readonly preTradeRiskThrottler: PreTradeRiskThrottler;
+  readonly riskPipeline: CompositeRiskManagementPipeline;
   applySettlementRestVerdict: (
     tradeId: string,
     verdict: 'REST_CONFIRMED' | 'REST_FAILED',
@@ -207,6 +234,19 @@ export function createPolyDaemonExecutionRuntime(
   const fillTracker = opts.fillTracker ?? new PolymarketFillTracker({ settlementRegistry });
   const collateralLocks = opts.collateralLocks ?? new PolymarketCollateralLocks();
   const ownOrderBook = opts.ownOrderBook ?? new PolyOwnOrderBook();
+  const bookIntegrityGate = opts.bookIntegrityGate ?? new PolyBookIntegrityGate();
+  const marketWsPool = opts.marketWsPool ?? new PolyMarketWsPool();
+  const resolveWatchlist = opts.resolveWatchlist ?? new PolyResolveWatchlist();
+  const preTradeRiskThrottler = opts.preTradeRiskThrottler ?? new PreTradeRiskThrottler({
+    maxOrdersPerWindow: 20,
+    windowMs: 60_000,
+    maxOrderNotionalUsdc: 250,
+    maxTotalExposureUsdc: 2_500,
+    binaryMarket: true,
+  });
+  const riskPipeline = opts.riskPipeline ?? new CompositeRiskManagementPipeline([
+    new PreTradeThrottleRiskModel(preTradeRiskThrottler),
+  ]);
 
   const router = new PolyExecutionRouter({
     executionMode: mode,
@@ -236,6 +276,11 @@ export function createPolyDaemonExecutionRuntime(
     fillTracker,
     collateralLocks,
     ownOrderBook,
+    bookIntegrityGate,
+    marketWsPool,
+    resolveWatchlist,
+    preTradeRiskThrottler,
+    riskPipeline,
 
     applySettlementRestVerdict(
       tradeId: string,
