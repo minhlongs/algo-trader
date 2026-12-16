@@ -5,6 +5,7 @@
  */
 
 import {
+  HarnessConfigSchema,
   applyHarnessPatch,
   type HarnessAxis,
   type HarnessConfig,
@@ -14,7 +15,7 @@ import {
   type HarnessRunMode,
 } from './harness-config-schema';
 import { assertNoLeakageInContext } from './leakage-guard';
-import { BudgetLedger, type BudgetLedgerSummary } from './budget-ledger';
+import { BudgetLedger, BudgetLedgerError, type BudgetLedgerSummary } from './budget-ledger';
 import {
   selectWinner,
   type AnonymizedTieBreaker,
@@ -106,7 +107,7 @@ export async function runHarnessRecursion(
       })
     : [];
 
-  let activeBase = options.baseConfig;
+  let activeBase = HarnessConfigSchema.parse(options.baseConfig);
   const allCandidates: HarnessRolloutResult[] = [];
   let baseRollout: HarnessRolloutResult | undefined;
 
@@ -202,16 +203,17 @@ export async function runHarnessRecursion(
 
   let distilledExperience: ExperienceEntry | undefined;
   if (options.experienceLibrary && selection.winner.label !== baseRollout!.label) {
+    const rawEvidence = `${selection.winner.label}: ${selection.winner.outputSummary}`.trim();
     distilledExperience = options.experienceLibrary.add({
       id: `${options.taskId}:${selection.winner.label}`,
       domain: options.domain,
       taskId: options.taskId,
-      cue: `Domain ${options.domain} task ${options.taskId} (${options.mode}, k=${options.k})`,
-      lesson: `Adopted ${selection.winner.config.id} (${selection.rationale})`,
-      evidence: selection.winner.outputSummary.slice(0, 500),
+      cue: `Domain ${options.domain} task ${options.taskId} (${options.mode}, k=${options.k})`.slice(0, 500),
+      lesson: `Adopted ${selection.winner.config.id} (${selection.rationale})`.slice(0, 1000),
+      evidence: (rawEvidence.length >= 3 ? rawEvidence : `${rawEvidence} ok`).slice(0, 1000),
       confidence: 0.75,
       createdAtMs: options.asOfTimestampMs ?? Date.now(),
-      editsSummary: `thresholds=${JSON.stringify(selection.winner.config.thresholds)}`,
+      editsSummary: `thresholds=${JSON.stringify(selection.winner.config.thresholds)}`.slice(0, 1000),
     });
   }
 
@@ -294,8 +296,11 @@ async function proposeWithRetry(
       );
       ledger.recordSession({ label: sessionLabel, stage: axis, costUsd, tokensUsed, attempts });
       return nextConfig;
-    } catch {
-      // Retry once, then fall back neutrally to baseConfig
+    } catch (err) {
+      if (err instanceof BudgetLedgerError) {
+        throw err;
+      }
+      // Retry once on malformed proposal/patch, then fall back neutrally to baseConfig
     }
   }
 
@@ -342,8 +347,11 @@ async function composeWithRetry(
         attempts,
       });
       return nextConfig;
-    } catch {
-      // Retry once, then fall back neutrally to baseConfig
+    } catch (err) {
+      if (err instanceof BudgetLedgerError) {
+        throw err;
+      }
+      // Retry once on malformed compose patch, then fall back neutrally to baseConfig
     }
   }
 

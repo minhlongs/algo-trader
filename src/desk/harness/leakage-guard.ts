@@ -47,10 +47,16 @@ export function assertNoLeakageInContext(
   forbiddenMarkers: readonly string[] = DEFAULT_FORBIDDEN_LEAKAGE_MARKERS,
 ): void {
   const normalizedMarkers = forbiddenMarkers.map((m) => m.toLowerCase());
-  inspectValue(payload, normalizedMarkers, 'root');
+  const seen = new WeakSet<object>();
+  inspectValue(payload, normalizedMarkers, 'root', seen);
 }
 
-function inspectValue(value: unknown, markers: readonly string[], path: string): void {
+function inspectValue(
+  value: unknown,
+  markers: readonly string[],
+  path: string,
+  seen: WeakSet<object>,
+): void {
   if (typeof value === 'string') {
     const lower = value.toLowerCase();
     for (const marker of markers) {
@@ -64,26 +70,52 @@ function inspectValue(value: unknown, markers: readonly string[], path: string):
     return;
   }
 
+  if (value === null || typeof value !== 'object') {
+    return;
+  }
+
+  if (seen.has(value)) {
+    return;
+  }
+  seen.add(value);
+
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
-      inspectValue(value[i], markers, `${path}[${i}]`);
+      inspectValue(value[i], markers, `${path}[${i}]`, seen);
     }
     return;
   }
 
-  if (value !== null && typeof value === 'object') {
-    for (const [key, nested] of Object.entries(value)) {
-      const lowerKey = key.toLowerCase();
-      for (const marker of markers) {
-        if (lowerKey.includes(marker)) {
-          throw new LeakageGuardError(
-            `Lookahead/grader leakage detected in key "${path}.${key}" (matched marker "${marker}")`,
-            marker,
-          );
-        }
-      }
-      inspectValue(nested, markers, `${path}.${key}`);
+  if (value instanceof Map) {
+    let idx = 0;
+    for (const [k, v] of value.entries()) {
+      inspectValue(k, markers, `${path}.mapKey[${idx}]`, seen);
+      inspectValue(v, markers, `${path}.mapVal[${idx}]`, seen);
+      idx++;
     }
+    return;
+  }
+
+  if (value instanceof Set) {
+    let idx = 0;
+    for (const item of value.values()) {
+      inspectValue(item, markers, `${path}.set[${idx}]`, seen);
+      idx++;
+    }
+    return;
+  }
+
+  for (const [key, nested] of Object.entries(value)) {
+    const lowerKey = key.toLowerCase();
+    for (const marker of markers) {
+      if (lowerKey.includes(marker)) {
+        throw new LeakageGuardError(
+          `Lookahead/grader leakage detected in key "${path}.${key}" (matched marker "${marker}")`,
+          marker,
+        );
+      }
+    }
+    inspectValue(nested, markers, `${path}.${key}`, seen);
   }
 }
 

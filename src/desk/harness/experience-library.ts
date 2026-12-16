@@ -4,10 +4,11 @@
  * replay isolation, and pluggable storage backends.
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { z } from 'zod';
-import { assertNoLeakageInContext } from './leakage-guard';
+import { assertNoLeakageInContext, TemporalCausalityError } from './leakage-guard';
 
 export const ExperienceEntrySchema = z
   .object({
@@ -82,9 +83,21 @@ export class JsonFileExperienceStore implements ExperienceStore {
     const validated = entries.map((e) => ExperienceEntrySchema.parse(e));
     const dir = path.dirname(this.filePath);
     fs.mkdirSync(dir, { recursive: true });
-    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpPath, `${JSON.stringify(validated, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmpPath, this.filePath);
+    const suffix = crypto.randomBytes(6).toString('hex');
+    const tmpPath = `${this.filePath}.${process.pid}.${suffix}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, `${JSON.stringify(validated, null, 2)}\n`, 'utf8');
+      fs.renameSync(tmpPath, this.filePath);
+    } catch (err) {
+      if (fs.existsSync(tmpPath)) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // Best-effort cleanup of temp file
+        }
+      }
+      throw err;
+    }
   }
 }
 
@@ -117,13 +130,15 @@ export class ExperienceLibrary {
       editsSummary: entry.editsSummary,
     });
 
-    const existingIdx = this.entries.findIndex((e) => e.id === entry.id);
+    const nextEntries = [...this.entries];
+    const existingIdx = nextEntries.findIndex((e) => e.id === entry.id);
     if (existingIdx >= 0) {
-      this.entries[existingIdx] = entry;
+      nextEntries[existingIdx] = entry;
     } else {
-      this.entries.push(entry);
+      nextEntries.push(entry);
     }
-    this.store.saveAll(this.entries);
+    this.store.saveAll(nextEntries);
+    this.entries = nextEntries;
     return { ...entry };
   }
 
@@ -132,7 +147,13 @@ export class ExperienceLibrary {
    * (strictly before `asOfTimestampMs`) and sorting deterministically by confidence then recency.
    */
   query(options: ExperienceQueryOptions): ExperienceEntry[] {
+    if (options.asOfTimestampMs !== undefined && !Number.isFinite(options.asOfTimestampMs)) {
+      throw new TemporalCausalityError(0, options.asOfTimestampMs);
+    }
     const minConfidence = options.minConfidence ?? 0;
+    if (!Number.isFinite(minConfidence) || minConfidence < 0 || minConfidence > 1) {
+      throw new RangeError(`Invalid minConfidence: ${String(minConfidence)}`);
+    }
     const limit = options.limit ?? 5;
 
     return this.entries
@@ -158,9 +179,10 @@ export class ExperienceLibrary {
    */
   retain(allowedTaskIds: ReadonlySet<string>): number {
     const before = this.entries.length;
-    this.entries = this.entries.filter((e) => allowedTaskIds.has(e.taskId));
-    this.store.saveAll(this.entries);
-    return before - this.entries.length;
+    const nextEntries = this.entries.filter((e) => allowedTaskIds.has(e.taskId));
+    this.store.saveAll(nextEntries);
+    this.entries = nextEntries;
+    return before - nextEntries.length;
   }
 
   /**
@@ -168,9 +190,10 @@ export class ExperienceLibrary {
    */
   forget(excludedTaskIds: ReadonlySet<string>): number {
     const before = this.entries.length;
-    this.entries = this.entries.filter((e) => !excludedTaskIds.has(e.taskId));
-    this.store.saveAll(this.entries);
-    return before - this.entries.length;
+    const nextEntries = this.entries.filter((e) => !excludedTaskIds.has(e.taskId));
+    this.store.saveAll(nextEntries);
+    this.entries = nextEntries;
+    return before - nextEntries.length;
   }
 
   /** Return all stored entries (copy). */

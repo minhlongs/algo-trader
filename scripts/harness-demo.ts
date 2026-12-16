@@ -51,7 +51,7 @@ function createDeterministicProposer(): HarnessProposer {
         tokensUsed: 340,
       };
     },
-    async compose({ baseConfig, invRollout, domRollout, iteration }) {
+    async compose({ invRollout, domRollout, iteration }) {
       return {
         patch: {
           axis: 'INV',

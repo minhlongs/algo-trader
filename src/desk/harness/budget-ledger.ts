@@ -62,8 +62,16 @@ export class BudgetLedger {
   private readonly sessionLabels = new Set<string>();
 
   constructor(options: BudgetLedgerOptions = {}) {
-    this.maxBudgetUsd = options.maxBudgetUsd ?? Number.POSITIVE_INFINITY;
-    this.maxTokens = options.maxTokens ?? Number.POSITIVE_INFINITY;
+    const maxUsd = options.maxBudgetUsd ?? Number.POSITIVE_INFINITY;
+    const maxTok = options.maxTokens ?? Number.POSITIVE_INFINITY;
+    if (Number.isNaN(maxUsd) || maxUsd < 0) {
+      throw new BudgetLedgerError('BUDGET_EXCEEDED', `Invalid maxBudgetUsd: ${String(maxUsd)}`);
+    }
+    if (Number.isNaN(maxTok) || maxTok < 0) {
+      throw new BudgetLedgerError('BUDGET_EXCEEDED', `Invalid maxTokens: ${String(maxTok)}`);
+    }
+    this.maxBudgetUsd = maxUsd;
+    this.maxTokens = maxTok;
   }
 
   recordRollout(record: RolloutRecord): void {
@@ -142,6 +150,18 @@ export class BudgetLedger {
   }
 
   private assertWithinCaps(addedUsd: number, addedTokens: number): void {
+    if (!Number.isFinite(addedUsd) || addedUsd < 0) {
+      throw new BudgetLedgerError(
+        'BUDGET_EXCEEDED',
+        `Invalid rollout/session costUsd: ${String(addedUsd)} (must be finite and >= 0)`,
+      );
+    }
+    if (!Number.isFinite(addedTokens) || addedTokens < 0) {
+      throw new BudgetLedgerError(
+        'BUDGET_EXCEEDED',
+        `Invalid rollout/session tokensUsed: ${String(addedTokens)} (must be finite and >= 0)`,
+      );
+    }
     const summary = this.getSummary();
     if (summary.totalUsd + addedUsd > this.maxBudgetUsd) {
       throw new BudgetLedgerError(

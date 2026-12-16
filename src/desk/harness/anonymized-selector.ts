@@ -28,7 +28,7 @@ export interface SelectionOptions {
   mode: HarnessRunMode;
   baseLabel: string;
   candidates: readonly HarnessRolloutResult[];
-  /** Relative score delta within which top candidates are considered empirically tied. */
+  /** Absolute score delta within which top candidates are considered empirically tied. */
   tieEpsilon?: number;
   tieBreaker?: AnonymizedTieBreaker;
 }
@@ -45,12 +45,14 @@ export interface SelectionOutcome {
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 function indexToAnonymousId(idx: number): string {
-  if (idx < ALPHABET.length) {
-    return ALPHABET[idx];
+  let n = idx + 1;
+  let result = '';
+  while (n > 0) {
+    const rem = (n - 1) % ALPHABET.length;
+    result = ALPHABET[rem] + result;
+    n = Math.floor((n - 1) / ALPHABET.length);
   }
-  const major = Math.floor(idx / ALPHABET.length) - 1;
-  const minor = idx % ALPHABET.length;
-  return `${ALPHABET[major]}${ALPHABET[minor]}`;
+  return result;
 }
 
 /**
@@ -87,6 +89,9 @@ export function assignIds(
  */
 export async function selectWinner(options: SelectionOptions): Promise<SelectionOutcome> {
   const tieEpsilon = options.tieEpsilon ?? 1e-6;
+  if (!Number.isFinite(tieEpsilon) || tieEpsilon < 0) {
+    throw new RangeError(`Invalid tieEpsilon: ${String(tieEpsilon)}`);
+  }
   const labels = options.candidates.map((c) => c.label);
   const idMap = assignIds(options.taskId, options.k, options.mode, labels);
 

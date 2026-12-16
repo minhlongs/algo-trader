@@ -40,6 +40,9 @@ export class LlmRouterSubstrate implements HarnessSubstrate {
   private readonly cloudUsdPer1kTokens: number;
 
   constructor(router: LlmRouterLike, cloudUsdPer1kTokens = 0.003) {
+    if (!Number.isFinite(cloudUsdPer1kTokens) || cloudUsdPer1kTokens < 0) {
+      throw new RangeError(`Invalid cloudUsdPer1kTokens: ${String(cloudUsdPer1kTokens)}`);
+    }
     this.router = router;
     this.cloudUsdPer1kTokens = cloudUsdPer1kTokens;
   }

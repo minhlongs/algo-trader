@@ -59,6 +59,18 @@ describe('Leakage & Temporal Causality Guards', () => {
     expect(() =>
       assertNoLeakageInContext({ market: 'BTC > 100k', spreadBps: 18 }),
     ).not.toThrow();
+
+    // Cyclic objects do not overflow stack; Map and Set entries are inspected
+    const cyclic: Record<string, unknown> = { ok: true };
+    cyclic.self = cyclic;
+    expect(() => assertNoLeakageInContext(cyclic)).not.toThrow();
+
+    expect(() =>
+      assertNoLeakageInContext(new Map([['meta', 'contains grader_verdict']])),
+    ).toThrow(LeakageGuardError);
+    expect(() =>
+      assertNoLeakageInContext(new Set(['future_outcome'])),
+    ).toThrow(LeakageGuardError);
   });
 
   it('enforces strict temporal causality (entry < decision)', () => {
@@ -133,9 +145,12 @@ describe('ExperienceLibrary', () => {
       createdAtMs: 1000,
     });
 
-    // Temporal guard: asOf=1500 must NOT return e2 (createdAt=2000)
+    // Temporal guard: asOf=1500 must NOT return e2 (createdAt=2000); NaN must throw
     const pastOnly = library.query({ domain: 'polymarket:crypto', asOfTimestampMs: 1500 });
     expect(pastOnly.map((e) => e.id)).toEqual(['e1']);
+    expect(() =>
+      library.query({ domain: 'polymarket:crypto', asOfTimestampMs: Number.NaN }),
+    ).toThrow(TemporalCausalityError);
 
     // Domain isolation: politics excluded from crypto query
     const allCrypto = library.query({ domain: 'polymarket:crypto', asOfTimestampMs: 3000 });
@@ -206,6 +221,14 @@ describe('BudgetLedger', () => {
 
     expect(() =>
       ledger.assertIdentity({ expectedRollouts: 4, expectedSessions: 3 }),
+    ).toThrow(BudgetLedgerError);
+
+    expect(() => new BudgetLedger({ maxBudgetUsd: -1 })).toThrow(BudgetLedgerError);
+    expect(() =>
+      ledger.recordRollout({ label: 'neg', costUsd: -0.5, tokensUsed: 10, cached: false, attempts: 1 }),
+    ).toThrow(BudgetLedgerError);
+    expect(() =>
+      ledger.recordSession({ label: 'nan', stage: 'INV', costUsd: Number.NaN, tokensUsed: 10, attempts: 1 }),
     ).toThrow(BudgetLedgerError);
   });
 });

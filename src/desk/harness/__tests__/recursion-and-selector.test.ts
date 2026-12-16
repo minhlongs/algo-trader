@@ -267,6 +267,56 @@ describe('Propose-Probe-Compose Recursion & LlmRouterSubstrate', () => {
     expect(res.ledgerSummary.sessionCount).toBe(3);
   });
 
+  it('does not swallow BudgetLedgerError or burn extra proposer calls on budget exhaustion', async () => {
+    const baseConfig = createDefaultHarnessConfig('polymarket:crypto', 'base');
+    let proposeCalls = 0;
+
+    const expensiveProposer: HarnessProposer = {
+      async propose({ axis }) {
+        proposeCalls++;
+        return {
+          patch: { axis, rationale: 'Expensive edit' },
+          costUsd: 1.0,
+          tokensUsed: 100,
+        };
+      },
+      async compose() {
+        return {
+          patch: { axis: 'INV', rationale: 'Compose' },
+          costUsd: 1.0,
+          tokensUsed: 100,
+        };
+      },
+    };
+
+    const probeRunner: HarnessProbeRunner = {
+      async probe(cfg, label) {
+        return {
+          valid: true,
+          outputSummary: `${label}:${cfg.id}`,
+          metrics: { empiricalScore: 1.0 },
+          costUsd: 0.1,
+          tokensUsed: 10,
+        };
+      },
+    };
+
+    const tightLedger = new BudgetLedger({ maxBudgetUsd: 0.5 });
+    await expect(
+      runHarnessRecursion({
+        taskId: 'budget-stop',
+        domain: 'polymarket:crypto',
+        k: 1,
+        mode: 'parallel',
+        baseConfig,
+        proposer: expensiveProposer,
+        probeRunner,
+        ledger: tightLedger,
+      }),
+    ).rejects.toThrow(/USD budget cap exceeded/);
+    expect(proposeCalls).toBe(1);
+  });
+
   it('wraps LlmRouter via LlmRouterSubstrate with local=$0 and cloud cost estimation', async () => {
     const mockRouter: LlmRouterLike = {
       async chat() {
