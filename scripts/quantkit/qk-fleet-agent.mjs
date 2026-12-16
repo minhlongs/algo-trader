@@ -116,9 +116,32 @@ export function pruneOldReleases(stateDir, keepCount = 3, activeTarget = null) {
   return removed;
 }
 
-function defaultKickstartQuantDaemon({ home }) {
+function resolveRealOsHome() {
+  try {
+    const info = os.userInfo();
+    if (info && typeof info.homedir === 'string' && info.homedir.trim()) {
+      return path.resolve(info.homedir);
+    }
+  } catch { /* passwd entry unavailable */ }
+  return null;
+}
+
+export function isRealUserHomeForLaunchd(home, env = process.env) {
   if (process.platform !== 'darwin' || typeof process.getuid !== 'function') return false;
-  if (path.resolve(home) !== path.resolve(os.homedir())) return false;
+  if (String(env?.QUANTKIT_NO_LAUNCHD ?? process.env.QUANTKIT_NO_LAUNCHD ?? '').trim() === '1') return false;
+  if (!home || typeof home !== 'string') return false;
+  const resolvedHome = path.resolve(home);
+  const realHome = resolveRealOsHome();
+  if (!realHome || resolvedHome !== realHome) return false;
+  const tmpRoots = [os.tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
+    .filter(Boolean)
+    .map((p) => path.resolve(p));
+  if (tmpRoots.some((t) => resolvedHome === t || resolvedHome.startsWith(`${t}${path.sep}`))) return false;
+  return true;
+}
+
+function defaultKickstartQuantDaemon({ home, env = process.env }) {
+  if (!isRealUserHomeForLaunchd(home, env)) return false;
   const label = 'com.polykit.quant-daemon';
   const plistPath = path.join(home, 'Library', 'LaunchAgents', `${label}.plist`);
   if (!fs.existsSync(plistPath)) return false;
@@ -253,7 +276,7 @@ export async function pollFleetOta({
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-ota-'));
   const tmpTar = path.join(tmpDir, `quantkit-v${version}.tar.gz`);
   const releaseDir = path.join(stateDir, 'releases', version);
-  const doRestart = restartDaemonFn || (() => defaultKickstartQuantDaemon({ home }));
+  const doRestart = restartDaemonFn || (() => defaultKickstartQuantDaemon({ home, env }));
   const doVerify = verifyDaemonHealthyFn || ((swapStartedAtMs) => defaultVerifyDaemonHealthy({ polyStateDir, swapStartedAtMs }));
   let daemonRestarted = false;
   try {
@@ -340,7 +363,7 @@ export function installFleetAgentLaunchd({ env = process.env, qkScriptPath, load
   ].join('\n');
   fs.writeFileSync(plistPath, plist, 'utf8');
   let bootstrapped = false;
-  if (loadLaunchd && process.platform === 'darwin' && typeof process.getuid === 'function' && path.resolve(home) === path.resolve(os.homedir())) {
+  if (loadLaunchd && isRealUserHomeForLaunchd(home, env)) {
     const domain = `gui/${process.getuid()}`;
     try { execFileSync('launchctl', ['bootout', `${domain}/${label}`], { stdio: 'ignore' }); } catch { /* not loaded */ }
     try {
