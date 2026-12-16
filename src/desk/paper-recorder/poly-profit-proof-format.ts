@@ -6,6 +6,7 @@
  * audit block. Public API unchanged — re-exported from `poly-profit-proof.ts`.
  */
 import type { PolyProfitProofReport } from './poly-profit-proof-types';
+import type { TradeStatistics } from '../analytics';
 
 /**
  * USD money formatter. The auditor is the "honest evidence" CLI surface, so a
@@ -48,6 +49,23 @@ export function formatPolyProfitProofReport(report: PolyProfitProofReport): stri
     'Evidence & Diagnostics:',
     ...(Array.isArray(report.reasons) ? report.reasons : []).map((r) => `  - ${r}`),
     `Proof Verdict      : ${report.verdict}`,
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Pure formatter for Lean-style trade forensics (MAE/MFE/End-Trade DD + streaks).
+ * Additive helper; `formatPolyProfitProofReport` is unchanged.
+ */
+export function formatTradeForensicsBlock(stats: TradeStatistics): string {
+  const winPct = Number.isFinite(stats.winRate) ? `${(stats.winRate * 100).toFixed(1)}%` : 'n/a';
+  const pf = Number.isFinite(stats.profitFactor) ? stats.profitFactor.toFixed(2) : 'n/a';
+  const lines = [
+    'Trade Forensics:',
+    `  - Trades / WinRate : ${stats.totalTrades} (${stats.winningTrades}W/${stats.losingTrades}L/${stats.breakevenTrades}BE) | WR=${winPct} | PF=${pf}`,
+    `  - Expectancy / Net : ${usd(stats.expectancy)}/trade | Net=${usd(stats.netProfit)} | Fees=${usd(stats.totalFees)}`,
+    `  - Avg MAE / MFE    : MAE=${usd(stats.avgMae)} | MFE=${usd(stats.avgMfe)} | EndTradeDD=${usd(stats.avgEndTradeDrawdown)}`,
+    `  - Streaks (W / L)  : maxWin=${stats.maxConsecutiveWins} | maxLoss=${stats.maxConsecutiveLosses}`,
   ];
   return `${lines.join('\n')}\n`;
 }
