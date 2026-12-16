@@ -126,6 +126,7 @@ export class EulerSearchOptimizer {
     }
 
     const currentSteps = this.parameters.map((p) => p.step);
+    let prevSteps = [...currentSteps];
 
     for (let pass = 0; pass < this.maxPasses; pass++) {
       if (history.length >= this.maxEvaluations) break;
@@ -136,8 +137,18 @@ export class EulerSearchOptimizer {
         if (history.length >= this.maxEvaluations) break;
         const param = this.parameters[i];
         const step = currentSteps[i];
+        const min =
+          pass >= 1
+            ? roundFloat(Math.max(param.min, anchor[param.name] - prevSteps[i]))
+            : param.min;
+        const max =
+          pass >= 1
+            ? roundFloat(Math.min(param.max, anchor[param.name] + prevSteps[i]))
+            : param.max;
         const axisValues = enumerateAxisValues({
           ...param,
+          min,
+          max,
           step,
         });
 
@@ -153,6 +164,7 @@ export class EulerSearchOptimizer {
       }
 
       // Shrink steps for next pass; stop if all axes hit minStep with no improvement
+      prevSteps = [...currentSteps];
       let anyStepShrunk = false;
       for (let i = 0; i < this.parameters.length; i++) {
         const minStep = this.parameters[i].minStep ?? this.parameters[i].step * 1e-3;

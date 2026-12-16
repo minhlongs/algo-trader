@@ -102,9 +102,23 @@ describe('TradeBuilder', () => {
     const [trade] = tb.getClosedTrades();
     expect(trade.mae).toBeCloseTo(-20, 8);
     expect(trade.mfe).toBeCloseTo(60, 8);
-    // grossPnl = 30, fees = 4, netPnl = 26 -> endTradeDrawdown = 26 - 60 = -34
+    // grossPnl = 30, fees = 4, netPnl = 26 -> endTradeDrawdown = grossPnl - mfe = 30 - 60 = -30
     expect(trade.netPnl).toBeCloseTo(26, 8);
-    expect(trade.endTradeDrawdown).toBeCloseTo(-34, 8);
+    expect(trade.endTradeDrawdown).toBeCloseTo(-30, 8);
     expect(trade.durationMs).toBe(3_000);
+  });
+
+  it('reports endTradeDrawdown === 0 when exiting at exact peak even with non-zero fees', () => {
+    const tb = new TradeBuilder('FIFO');
+    tb.processFill({ symbol: 'BTC', side: 'BUY', quantity: 2, price: 100, fee: 5, timestampMs: 1_000 });
+    tb.setMarketPrice('BTC', 120);
+    tb.processFill({ symbol: 'BTC', side: 'SELL', quantity: 2, price: 120, fee: 5, timestampMs: 2_000 });
+
+    const [trade] = tb.getClosedTrades();
+    expect(trade.grossPnl).toBeCloseTo(40, 8);
+    expect(trade.fees).toBeCloseTo(10, 8);
+    expect(trade.netPnl).toBeCloseTo(30, 8);
+    expect(trade.mfe).toBeCloseTo(40, 8);
+    expect(trade.endTradeDrawdown).toBe(0);
   });
 });

@@ -44,6 +44,8 @@ export interface Insight {
   referenceValueFinal: number;
   magnitude?: number;
   confidence?: number;
+  /** Explicit predicted P(YES) in [0, 1] for binary probability markets */
+  predictedProbYes?: number;
   weight?: number;
   tag?: string;
   score: InsightScore;
@@ -54,6 +56,7 @@ export interface InsightSourceSummary {
   sourceModel: string;
   totalInsights: number;
   scoredInsights: number;
+  unscoredExpired: number;
   activeInsights: number;
   avgDirectionScore: number;
   avgMagnitudeScore: number;
@@ -74,6 +77,11 @@ export function createInitialInsightScore(updatedTimeMs: number): InsightScore {
   };
 }
 
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
 /**
  * Bridge an existing Signal into a Lean-compatible Insight.
  * Maps BUY -> UP, SELL -> DOWN, and uses signal.expiresAt - signal.ts for periodMs.
@@ -85,6 +93,12 @@ export function createInsightFromSignal(
 ): Insight {
   const periodMs = Math.max(0, signal.expiresAt - signal.ts);
   const direction: InsightDirection = signal.side === 'BUY' ? 'UP' : 'DOWN';
+  const predictedProbYes =
+    type === 'PROBABILITY'
+      ? signal.side === 'SELL'
+        ? 1 - clamp01(signal.confidence)
+        : clamp01(signal.confidence)
+      : undefined;
 
   return {
     id: signal.id,
@@ -98,6 +112,7 @@ export function createInsightFromSignal(
     referenceValue,
     referenceValueFinal: referenceValue,
     confidence: signal.confidence,
+    ...(predictedProbYes !== undefined ? { predictedProbYes } : {}),
     weight: signal.size,
     score: createInitialInsightScore(signal.ts),
   };

@@ -36,8 +36,21 @@ export interface RiskPipelineResult {
   readonly auditTrail: RiskAuditEntry[];
 }
 
-function upsertTarget(map: Map<string, PortfolioTarget>, target: PortfolioTarget): void {
-  map.set(target.symbol, target);
+function liquidateTarget(
+  symbol: string,
+  pos: PositionRiskSnapshot,
+  existing: PortfolioTarget | undefined,
+  tag: string,
+): PortfolioTarget {
+  const sector = existing?.sector ?? pos.sector;
+  return {
+    symbol,
+    quantity: 0,
+    targetType: existing?.targetType ?? 'QUANTITY',
+    ...(sector ? { sector } : {}),
+    tag,
+    ...(existing?.expiresAtMs !== undefined ? { expiresAtMs: existing.expiresAtMs } : {}),
+  };
 }
 
 /**
@@ -57,22 +70,11 @@ export class MaxDrawdownPerSecurityRiskModel implements RiskManagementModel {
 
   manageRisk(targets: readonly PortfolioTarget[], context: RiskContext): PortfolioTarget[] {
     const bySymbol = new Map<string, PortfolioTarget>(targets.map((t) => [t.symbol, t]));
-
     for (const [symbol, pos] of Object.entries(context.positions)) {
-      if (pos.quantity === 0) continue;
-      if (pos.unrealizedPnlPct <= -this.maxDrawdownPct) {
-        const existing = bySymbol.get(symbol);
-        upsertTarget(bySymbol, {
-          symbol,
-          quantity: 0,
-          targetType: existing?.targetType ?? 'QUANTITY',
-          ...(existing?.sector ?? pos.sector ? { sector: existing?.sector ?? pos.sector } : {}),
-          tag: 'risk:max-drawdown',
-          ...(existing?.expiresAtMs !== undefined ? { expiresAtMs: existing.expiresAtMs } : {}),
-        });
+      if (pos.quantity !== 0 && pos.unrealizedPnlPct <= -this.maxDrawdownPct) {
+        bySymbol.set(symbol, liquidateTarget(symbol, pos, bySymbol.get(symbol), 'risk:max-drawdown'));
       }
     }
-
     return Array.from(bySymbol.values());
   }
 }
@@ -95,25 +97,12 @@ export class TrailingStopRiskModel implements RiskManagementModel {
 
   manageRisk(targets: readonly PortfolioTarget[], context: RiskContext): PortfolioTarget[] {
     const bySymbol = new Map<string, PortfolioTarget>(targets.map((t) => [t.symbol, t]));
-
     for (const [symbol, pos] of Object.entries(context.positions)) {
-      if (pos.quantity === 0) continue;
       const peak = pos.peakUnrealizedPnlPct;
-      if (peak === undefined || peak <= 0) continue;
-
-      if (peak - pos.unrealizedPnlPct >= this.trailingDrawdownPct) {
-        const existing = bySymbol.get(symbol);
-        upsertTarget(bySymbol, {
-          symbol,
-          quantity: 0,
-          targetType: existing?.targetType ?? 'QUANTITY',
-          ...(existing?.sector ?? pos.sector ? { sector: existing?.sector ?? pos.sector } : {}),
-          tag: 'risk:trailing-stop',
-          ...(existing?.expiresAtMs !== undefined ? { expiresAtMs: existing.expiresAtMs } : {}),
-        });
+      if (pos.quantity !== 0 && peak !== undefined && peak > 0 && peak - pos.unrealizedPnlPct >= this.trailingDrawdownPct) {
+        bySymbol.set(symbol, liquidateTarget(symbol, pos, bySymbol.get(symbol), 'risk:trailing-stop'));
       }
     }
-
     return Array.from(bySymbol.values());
   }
 }

@@ -124,12 +124,46 @@ describe('BinaryMarketBrierClvScorer', () => {
       symbol: 'POLY-NO',
       direction: 'DOWN',
       referenceValue: 0.6,
-      confidence: 0.2,
+      predictedProbYes: 0.2,
     });
     const downWin = scorer.score(downNo, 0, 2_000);
     expect(downWin.brierScore).toBeCloseTo(0.04, 6); // (0.2 - 0)^2
     expect(downWin.clvBps).toBeCloseTo(6_000, 6); // -(0 - 0.6) * 10_000
     expect(downWin.direction).toBe(1);
+  });
+
+  it('scores winning SELL binary insight using directional side-confidence correctly', () => {
+    const sellSignal: Signal = {
+      id: 'sig-sell-poly',
+      ts: 1_000,
+      market: 'POLY-NO-WIN',
+      side: 'SELL',
+      size: 1,
+      confidence: 0.85,
+      strategy: 'poly-model',
+      ttl: 60,
+      expiresAt: 2_000,
+    };
+    const insight = createInsightFromSignal(sellSignal, 0.55, 'PROBABILITY');
+    expect(insight.confidence).toBe(0.85);
+    expect(insight.predictedProbYes).toBeCloseTo(0.15, 6);
+
+    const score = scorer.score(insight, 0, 2_000);
+    expect(score.brierScore).toBeCloseTo(0.0225, 6); // (0.15 - 0)^2
+    expect(score.magnitude).toBeCloseTo(0.85, 6);
+    expect(score.direction).toBe(1);
+
+    // Also verify DOWN insight without explicit predictedProbYes falls back to 1 - confidence
+    const downFallback = makeInsight({
+      type: 'PROBABILITY',
+      symbol: 'POLY-NO-FALLBACK',
+      direction: 'DOWN',
+      referenceValue: 0.55,
+      confidence: 0.85,
+    });
+    const fallbackScore = scorer.score(downFallback, 0, 2_000);
+    expect(fallbackScore.brierScore).toBeCloseTo(0.0225, 6);
+    expect(fallbackScore.magnitude).toBeCloseTo(0.85, 6);
   });
 });
 
@@ -207,6 +241,30 @@ describe('InsightManager', () => {
     const closed = manager.getClosedInsights();
     expect(closed).toHaveLength(2);
     expect(closed.map((c) => c.id)).toEqual(['i2', 'i3']);
+  });
+
+  it('excludes unpriced expired insights from scoredInsights/hitRate and increments unscoredExpired', () => {
+    const manager = new InsightManager();
+    manager.addInsights([
+      makeInsight({ id: 'priced-1', sourceModel: 'desk-a', symbol: 'BTC-USD', closeTimeMs: 1_500 }),
+      makeInsight({ id: 'unpriced-1', sourceModel: 'desk-a', symbol: 'MISSING-USD', closeTimeMs: 1_500 }),
+    ]);
+
+    manager.step(2_000, { 'BTC-USD': 110 });
+
+    expect(manager.getActiveInsights()).toHaveLength(0);
+    expect(manager.getClosedInsights()).toHaveLength(2);
+
+    const [summary] = manager.getSummaryBySource();
+    expect(summary).toMatchObject({
+      sourceModel: 'desk-a',
+      totalInsights: 2,
+      scoredInsights: 1,
+      unscoredExpired: 1,
+      activeInsights: 0,
+      avgDirectionScore: 1,
+      hitRate: 1,
+    });
   });
 });
 
