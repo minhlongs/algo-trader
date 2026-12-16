@@ -181,7 +181,8 @@ describe('detectCrossMarketArbitrage', () => {
 
     detectCrossMarketArbitrage(prices, makeGraph(), { budgetUsdc: 5000 });
 
-    expect(mockBuildSolverConfig).toHaveBeenCalledWith({ budgetUsdc: 5000 });
+    // Dynamic CLOB V2 fees are pre-deducted in computeEdge, so solver receives feeRate: 0
+    expect(mockBuildSolverConfig).toHaveBeenCalledWith({ budgetUsdc: 5000, feeRate: 0 });
   });
 
   // ── Correlation penalties ────────────────────────────────────────────────
@@ -317,7 +318,8 @@ describe('detectCrossMarketArbitrage', () => {
 
   describe('edge computation (via pricesToOpportunities)', () => {
     it('computes positive edge when YES+NO < 1 - fee', () => {
-      // Edge = 1 - 0.45 - 0.50 - 0.02 = 0.03
+      // CLOB V2 parabolic fee: 0.04 * (0.45*0.55 + 0.50*0.50) = 0.0199
+      // Edge = 1 - 0.45 - 0.50 - 0.0199 = 0.0301
       const prices = [makePrice({ yesPrice: 0.45, noPrice: 0.50 })];
       mockSolveILP.mockReturnValue({ solveTimeMs: 10 });
       mockBuildValidatedBasket.mockReturnValue(null);
@@ -325,10 +327,11 @@ describe('detectCrossMarketArbitrage', () => {
       detectCrossMarketArbitrage(prices, makeGraph());
 
       const opportunities = mockSolveILP.mock.calls[0][0];
-      expect(opportunities[0].expectedEdge).toBeCloseTo(0.03, 10);
+      expect(opportunities[0].expectedEdge).toBeCloseTo(0.0301, 10);
     });
 
     it('computes negative edge when YES+NO >= 1 - fee', () => {
+      // CLOB V2 parabolic fee: 0.04 * (0.50*0.50 + 0.50*0.50) = 0.02
       // Edge = 1 - 0.50 - 0.50 - 0.02 = -0.02
       const prices = [makePrice({ yesPrice: 0.50, noPrice: 0.50 })];
       mockSolveILP.mockReturnValue({ solveTimeMs: 10 });
@@ -341,7 +344,8 @@ describe('detectCrossMarketArbitrage', () => {
     });
 
     it('computes edge for high-liquidity YES-heavy market', () => {
-      // Edge = 1 - 0.95 - 0.03 - 0.02 = 0.0
+      // CLOB V2 parabolic fee at extreme probs: 0.04 * (0.95*0.05 + 0.03*0.97) = 0.003064
+      // Edge = 1 - 0.95 - 0.03 - 0.003064 = 0.016936
       const prices = [makePrice({ yesPrice: 0.95, noPrice: 0.03, liquidity: 50_000 })];
       mockSolveILP.mockReturnValue({ solveTimeMs: 10 });
       mockBuildValidatedBasket.mockReturnValue(null);
@@ -349,7 +353,7 @@ describe('detectCrossMarketArbitrage', () => {
       detectCrossMarketArbitrage(prices, makeGraph());
 
       const opportunities = mockSolveILP.mock.calls[0][0];
-      expect(opportunities[0].expectedEdge).toBeCloseTo(0.0, 10);
+      expect(opportunities[0].expectedEdge).toBeCloseTo(0.016936, 10);
     });
   });
 
