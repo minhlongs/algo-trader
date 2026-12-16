@@ -194,6 +194,24 @@ describe('ExperienceLibrary', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('evicts oldest entries when maxEntries cap is exceeded', () => {
+    const library = new ExperienceLibrary(new InMemoryExperienceStore(), { maxEntries: 2 });
+    for (let i = 1; i <= 3; i++) {
+      library.add({
+        id: `cap-${i}`,
+        domain: 'polymarket:crypto',
+        taskId: `t-${i}`,
+        cue: `Spread check ${i}`,
+        lesson: `Keep slippage bounded for sample ${i}`,
+        evidence: `Observed trade sample ${i}`,
+        confidence: 0.8,
+        createdAtMs: i * 1000,
+      });
+    }
+    expect(library.listAll().map((e) => e.id)).toEqual(['cap-3', 'cap-2']);
+    expect(() => new ExperienceLibrary(new InMemoryExperienceStore(), { maxEntries: 0 })).toThrow(RangeError);
+  });
 });
 
 describe('BudgetLedger', () => {
