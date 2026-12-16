@@ -51,6 +51,13 @@ export class InsightManager {
         this.pushClosed(insight);
       } else {
         this.active.set(insight.id, insight);
+        if (this.active.size > this.maxRetained) {
+          const oldest = this.active.keys().next().value;
+          if (oldest !== undefined) {
+            this.active.delete(oldest);
+            this.scoredIds.delete(oldest);
+          }
+        }
       }
     }
   }

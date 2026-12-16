@@ -34,3 +34,5 @@ export {
   type SignalExportTarget,
   type WebhookExporterOptions,
 } from './signal-export-manager';
+
+export { TenantSignalExportRegistry } from './tenant-export-registry';

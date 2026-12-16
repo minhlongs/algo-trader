@@ -16,7 +16,9 @@ import { SubscriberEquityCurveBuilder } from '../../raas/subscriber-equity-curve
 import { SubscriberActivityMetricsService } from '../../raas/subscriber-activity-metrics';
 import { assertTenantAccess } from '../../raas/subscriber-tenant-isolator';
 import { requireTier } from '../../middleware/feature-gate';
-import { createSubscriberTearsheetHandler } from './subscriber-tearsheet-handler';
+import { createSubscriberTearsheetHandler, parseCapital } from './subscriber-tearsheet-handler';
+
+export { parseCapital };
 
 export const subscriberPnlRouter: Router = Router();
 
@@ -50,6 +52,15 @@ export function parseRange(req: Request): { fromMs: number; toMs: number } {
   return { fromMs: toMs - rangeMs, toMs };
 }
 
+function handleSubscriberError(err: unknown, res: Response, fallbackMessage: string): void {
+  const message = err instanceof Error ? err.message : '';
+  if (message.includes('cross-tenant') || message.includes('no subscriber identity')) {
+    res.status(403).json({ error: message });
+    return;
+  }
+  res.status(500).json({ error: fallbackMessage });
+}
+
 /** GET /subscriber/:id/pnl */
 subscriberPnlRouter.get('/:id/pnl', requireTier('PRO'), async (req: Request, res: Response): Promise<void> => {
   const subscriberId = String(req.params.id ?? '');
@@ -60,12 +71,7 @@ subscriberPnlRouter.get('/:id/pnl', requireTier('PRO'), async (req: Request, res
     const summary = await pnlAggregator.getSummary(subscriberId);
     res.json(summary);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    if (message.includes('cross-tenant') || message.includes('no subscriber identity')) {
-      res.status(403).json({ error: message });
-      return;
-    }
-    res.status(500).json({ error: message });
+    handleSubscriberError(err, res, 'Failed to retrieve subscriber P&L');
   }
 });
 
@@ -77,17 +83,12 @@ subscriberPnlRouter.get('/:id/equity', requireTier('PRO'), async (req: Request, 
     assertTenantAccess(subscriberId, tokenSubscriberId, isAdmin);
 
     const { fromMs, toMs } = parseRange(req);
-    const startingCapital = parseFloat((req.query.capital as string) || '10000');
+    const startingCapital = parseCapital(req.query.capital);
 
     const curve = await equityBuilder.build(subscriberId, fromMs, toMs, startingCapital);
     res.json(curve);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    if (message.includes('cross-tenant') || message.includes('no subscriber identity')) {
-      res.status(403).json({ error: message });
-      return;
-    }
-    res.status(500).json({ error: message });
+    handleSubscriberError(err, res, 'Failed to retrieve subscriber equity curve');
   }
 });
 
@@ -101,12 +102,7 @@ subscriberPnlRouter.get('/:id/activity', requireTier('PRO'), async (req: Request
     const metrics = await activityService.getMetrics(subscriberId);
     res.json(metrics);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    if (message.includes('cross-tenant') || message.includes('no subscriber identity')) {
-      res.status(403).json({ error: message });
-      return;
-    }
-    res.status(500).json({ error: message });
+    handleSubscriberError(err, res, 'Failed to retrieve subscriber activity');
   }
 });
 
@@ -121,12 +117,7 @@ subscriberPnlRouter.get('/:id/trades', requireTier('PRO'), async (req: Request, 
     const breakdown = await pnlAggregator.getDailyBreakdown(subscriberId, fromMs, toMs);
     res.json({ subscriberId, breakdown });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    if (message.includes('cross-tenant') || message.includes('no subscriber identity')) {
-      res.status(403).json({ error: message });
-      return;
-    }
-    res.status(500).json({ error: message });
+    handleSubscriberError(err, res, 'Failed to retrieve subscriber trades');
   }
 });
 

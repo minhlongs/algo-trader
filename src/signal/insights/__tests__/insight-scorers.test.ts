@@ -1,0 +1,172 @@
+import { describe, it, expect } from 'vitest';
+import type { Signal } from '../../signal-types';
+import {
+  BinaryMarketBrierClvScorer,
+  DefaultDirectionalMagnitudeScorer,
+  createInitialInsightScore,
+  createInsightFromSignal,
+  type Insight,
+} from '../index';
+
+function makeInsight(overrides: Partial<Insight> = {}): Insight {
+  const generatedTimeMs = overrides.generatedTimeMs ?? 1_000;
+  const closeTimeMs = overrides.closeTimeMs ?? 2_000;
+  return {
+    id: 'ins-1',
+    sourceModel: 'model-a',
+    symbol: 'BTC-USD',
+    type: 'PRICE',
+    direction: 'UP',
+    generatedTimeMs,
+    closeTimeMs,
+    periodMs: closeTimeMs - generatedTimeMs,
+    referenceValue: 100,
+    referenceValueFinal: 100,
+    score: createInitialInsightScore(generatedTimeMs),
+    ...overrides,
+  };
+}
+
+describe('createInsightFromSignal', () => {
+  it('bridges BUY and SELL signals into UP and DOWN insights', () => {
+    const buySignal: Signal = {
+      id: 'sig-1',
+      ts: 10_000,
+      market: 'BTC-USD',
+      side: 'BUY',
+      size: 0.25,
+      confidence: 0.8,
+      strategy: 'rsi-sma',
+      ttl: 60,
+      expiresAt: 70_000,
+    };
+
+    const insight = createInsightFromSignal(buySignal, 50_000);
+    expect(insight).toMatchObject({
+      id: 'sig-1',
+      sourceModel: 'rsi-sma',
+      symbol: 'BTC-USD',
+      type: 'PRICE',
+      direction: 'UP',
+      periodMs: 60_000,
+      referenceValue: 50_000,
+      confidence: 0.8,
+      weight: 0.25,
+    });
+    expect(insight.score.isFinalScore).toBe(false);
+
+    const sellSignal: Signal = { ...buySignal, id: 'sig-2', side: 'SELL' };
+    const probInsight = createInsightFromSignal(sellSignal, 0.62, 'PROBABILITY');
+    expect(probInsight.direction).toBe('DOWN');
+    expect(probInsight.type).toBe('PROBABILITY');
+  });
+});
+
+describe('DefaultDirectionalMagnitudeScorer', () => {
+  const scorer = new DefaultDirectionalMagnitudeScorer();
+
+  it('scores UP, DOWN, FLAT directions and zero-move tie correctly', () => {
+    const up = makeInsight({ direction: 'UP', referenceValue: 100, magnitude: 0.1 });
+    const upWin = scorer.score(up, 110, 1_500);
+    expect(upWin.direction).toBe(1);
+    expect(upWin.magnitude).toBeCloseTo(1, 6);
+    expect(upWin.brierScore).toBeNull();
+    expect(upWin.clvBps).toBeNull();
+
+    const upLoss = scorer.score(up, 95, 1_500);
+    expect(upLoss.direction).toBe(0);
+    expect(upLoss.magnitude).toBe(0);
+
+    expect(scorer.score(up, 100, 1_500).direction).toBe(0.5);
+
+    const down = makeInsight({ direction: 'DOWN', referenceValue: 100, magnitude: -0.05 });
+    const downWin = scorer.score(down, 95, 1_500);
+    expect(downWin.direction).toBe(1);
+    expect(downWin.magnitude).toBeCloseTo(1, 6);
+
+    const flat = makeInsight({ direction: 'FLAT', referenceValue: 100 });
+    expect(scorer.score(flat, 100, 1_500).direction).toBe(1);
+    expect(scorer.score(flat, 101, 1_500).direction).toBe(0);
+  });
+});
+
+describe('BinaryMarketBrierClvScorer', () => {
+  const scorer = new BinaryMarketBrierClvScorer();
+
+  it('computes Brier score and signed CLV bps for YES/NO settlements', () => {
+    const upYes = makeInsight({
+      type: 'PROBABILITY',
+      symbol: 'POLY-YES',
+      direction: 'UP',
+      referenceValue: 0.6,
+      confidence: 0.8,
+    });
+    const settledYes = scorer.score(upYes, 1, 2_000);
+    expect(settledYes.brierScore).toBeCloseTo(0.04, 6);
+    expect(settledYes.clvBps).toBeCloseTo(4_000, 6);
+    expect(settledYes.direction).toBe(1);
+
+    const settledNo = scorer.score(upYes, 0, 2_000);
+    expect(settledNo.brierScore).toBeCloseTo(0.64, 6);
+    expect(settledNo.clvBps).toBeCloseTo(-6_000, 6);
+    expect(settledNo.direction).toBe(0);
+
+    const downNo = makeInsight({
+      type: 'PROBABILITY',
+      symbol: 'POLY-NO',
+      direction: 'DOWN',
+      referenceValue: 0.6,
+      predictedProbYes: 0.2,
+    });
+    const downWin = scorer.score(downNo, 0, 2_000);
+    expect(downWin.brierScore).toBeCloseTo(0.04, 6);
+    expect(downWin.clvBps).toBeCloseTo(6_000, 6);
+    expect(downWin.direction).toBe(1);
+  });
+
+  it('scores winning SELL binary insight using directional side-confidence', () => {
+    const sellSignal: Signal = {
+      id: 'sig-sell-poly',
+      ts: 1_000,
+      market: 'POLY-NO-WIN',
+      side: 'SELL',
+      size: 1,
+      confidence: 0.85,
+      strategy: 'poly-model',
+      ttl: 60,
+      expiresAt: 2_000,
+    };
+    const insight = createInsightFromSignal(sellSignal, 0.55, 'PROBABILITY');
+    expect(insight.predictedProbYes).toBeCloseTo(0.15, 6);
+
+    const score = scorer.score(insight, 0, 2_000);
+    expect(score.brierScore).toBeCloseTo(0.0225, 6);
+    expect(score.magnitude).toBeCloseTo(0.85, 6);
+    expect(score.direction).toBe(1);
+
+    const downFallback = makeInsight({
+      type: 'PROBABILITY',
+      symbol: 'POLY-NO-FALLBACK',
+      direction: 'DOWN',
+      referenceValue: 0.55,
+      confidence: 0.85,
+    });
+    expect(scorer.score(downFallback, 0, 2_000).brierScore).toBeCloseTo(0.0225, 6);
+  });
+
+  it('falls back to entryProb (not confidence) for FLAT direction when predictedProbYes is omitted', () => {
+    const flatInsight = makeInsight({
+      type: 'PROBABILITY',
+      symbol: 'POLY-FLAT',
+      direction: 'FLAT',
+      referenceValue: 0.4,
+      confidence: 0.9,
+    });
+    const score = scorer.score(flatInsight, 0.4, 2_000);
+    // predictedProb === entryProb (0.4), NOT confidence (0.9)
+    expect(score.brierScore).toBeCloseTo(0, 6);
+    expect(score.clvBps).toBeCloseTo(0, 6);
+    expect(score.direction).toBe(1);
+    expect(score.magnitude).toBeCloseTo(1, 6);
+  });
+});
