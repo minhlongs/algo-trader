@@ -449,7 +449,16 @@ async function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === __filename;
+  }
+})();
+
+if (isDirectRun) {
   main().catch(async (err) => {
     const msg = err?.message || String(err);
     console.error(`[poly-quant-daemon] ERROR: ${msg}`);

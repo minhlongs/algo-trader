@@ -278,7 +278,15 @@ test('Phase 2 buildRelease packages unified runtime (poly-quant-daemon + fleet-o
     const midOut = JSON.parse(execFileSync(qkBin, ['auth', 'machine-id', '--json'], { env: cleanEnv, encoding: 'utf8' }));
     assert.ok(/^[a-f0-9]{32}$/.test(midOut.machineHash));
 
-    // qk poly daemon status works standalone without polykit-metal.mjs
+    // qk poly daemon status works standalone without polykit-metal.mjs AND direct symlink invocation executes main()
+    const daemonStatusOut = execFileSync(
+      process.execPath,
+      ['--no-warnings', path.join(currentLink, 'scripts', 'polykit-metal', 'poly-quant-daemon.mjs'), 'status'],
+      { env: cleanEnv, encoding: 'utf8' },
+    );
+    const daemonStatus = JSON.parse(daemonStatusOut);
+    assert.equal(typeof daemonStatus.running, 'boolean', 'symlinked poly-quant-daemon.mjs must execute main() directly');
+    assert.equal(daemonStatus.mode, '100%-paper-maker-only');
     execFileSync(qkBin, ['poly', 'daemon', 'status'], { env: cleanEnv, encoding: 'utf8' });
 
     // qk agent join writes 0600 fleet-agent.json + installs LaunchAgent
