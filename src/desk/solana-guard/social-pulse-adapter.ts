@@ -45,12 +45,6 @@ export function sanitizePulseMetrics(
     sanitized.buySellRatioH1 = metrics.buySellRatioH1;
   }
   if (
-    typeof metrics.liquidityChangePct === 'number' &&
-    Number.isFinite(metrics.liquidityChangePct)
-  ) {
-    sanitized.liquidityChangePct = metrics.liquidityChangePct;
-  }
-  if (
     typeof metrics.devDropPct === 'number' &&
     Number.isFinite(metrics.devDropPct)
   ) {
