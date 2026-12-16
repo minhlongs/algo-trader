@@ -97,12 +97,16 @@ export interface ScreenerOptions {
 // ── Default Local Qwen / OpenClaw Gateway Client ─────────────────────────────
 
 export function createDefaultQwenClient(
-  model = process.env.QWEN_SCREENER_MODEL ?? 'qwen2.5:14b',
+  model = process.env.QWEN_SCREENER_MODEL ?? 'Qwen4-35B-A3B',
   timeoutMs = 15_000,
 ): QwenLlmClient {
   return async (prompt: string): Promise<string> => {
-    const endpoint =
-      process.env.OPENCLAW_GATEWAY_URL ?? 'http://127.0.0.1:11434/api/generate';
+    const baseUrl = (
+      process.env.OPENCLAW_GATEWAY_URL ?? 'http://127.0.0.1:8091/v1'
+    ).replace(/\/+$/, '');
+    const endpoint = baseUrl.endsWith('/chat/completions')
+      ? baseUrl
+      : `${baseUrl}/chat/completions`;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -110,7 +114,12 @@ export function createDefaultQwenClient(
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, prompt, stream: false, format: 'json' }),
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0,
+          response_format: { type: 'json_object' },
+        }),
         signal: controller.signal,
       });
 
@@ -118,8 +127,17 @@ export function createDefaultQwenClient(
         throw new Error(`Qwen endpoint returned HTTP ${response.status}`);
       }
 
-      const data = (await response.json()) as { response?: string; content?: string };
-      return data.response ?? data.content ?? JSON.stringify(data);
+      const data = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        response?: string;
+        content?: string;
+      };
+      return (
+        data.choices?.[0]?.message?.content ??
+        data.response ??
+        data.content ??
+        JSON.stringify(data)
+      );
     } finally {
       clearTimeout(timer);
     }
