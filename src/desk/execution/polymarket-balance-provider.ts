@@ -8,6 +8,17 @@ import type { LiveOrderManager } from './live-order-manager';
 import type { PolymarketCollateralLocks } from './polymarket-collateral-locks';
 import type { PolymarketConnectorOptions } from './polymarket-connector-types';
 
+function applyLocksToUsdc(
+  total: number,
+  baseUsed: number,
+  locks?: PolymarketCollateralLocks,
+): { free: number; used: number; total: number } {
+  const used = locks
+    ? Math.max(baseUsed, locks.getReservedOrdersUsdc()) + locks.getUnsettledBuySpendUsdc()
+    : baseUsed;
+  return { free: Math.max(0, total - used), used, total };
+}
+
 export async function fetchPolymarketBalance(
   options: PolymarketConnectorOptions,
   liveOrderManager?: LiveOrderManager,
@@ -16,17 +27,7 @@ export async function fetchPolymarketBalance(
   if (options.balanceProvider) {
     const provided = await options.balanceProvider();
     if (collateralLocks && provided.USDC) {
-      const lockedOrderUsdc = Math.max(provided.USDC.used, collateralLocks.getReservedOrdersUsdc());
-      const unsettledBuyUsdc = collateralLocks.getUnsettledBuySpendUsdc();
-      const usedUsdc = lockedOrderUsdc + unsettledBuyUsdc;
-      return {
-        ...provided,
-        USDC: {
-          free: Math.max(0, provided.USDC.total - usedUsdc),
-          used: usedUsdc,
-          total: provided.USDC.total,
-        },
-      };
+      return { ...provided, USDC: applyLocksToUsdc(provided.USDC.total, provided.USDC.used, collateralLocks) };
     }
     return provided;
   }
@@ -56,17 +57,6 @@ export async function fetchPolymarketBalance(
     }
   }
 
-  const lockedOrderUsdc = collateralLocks
-    ? Math.max(orderReservedUsdc, collateralLocks.getReservedOrdersUsdc())
-    : orderReservedUsdc;
-  const unsettledBuyUsdc = collateralLocks ? collateralLocks.getUnsettledBuySpendUsdc() : 0;
-  const usedUsdc = lockedOrderUsdc + unsettledBuyUsdc;
-  const freeUsdc = Math.max(0, defaultUsdc - usedUsdc);
-  balances.USDC = {
-    free: freeUsdc,
-    used: usedUsdc,
-    total: defaultUsdc,
-  };
-
+  balances.USDC = applyLocksToUsdc(defaultUsdc, orderReservedUsdc, collateralLocks);
   return balances;
 }

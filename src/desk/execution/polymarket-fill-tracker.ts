@@ -119,9 +119,6 @@ export class PolymarketFillTracker {
   }
 
   private applyToRegisteredOrder(event: TrackedFillEvent): FillApplyResult {
-    if (!Number.isFinite(event.fillSize) || event.fillSize <= 0) {
-      return { applied: false, reason: 'INVALID_FILL_SIZE' };
-    }
     if (this.appliedTradeIds.has(event.tradeId)) return { applied: false, reason: 'DUPLICATE_TRADE' };
     if (this.settlementRegistry && !this.settlementRegistry.canApplyFill(event.tradeId)) {
       return { applied: false, reason: 'BLOCKED_REST_FAILED' };
