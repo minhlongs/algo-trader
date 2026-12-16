@@ -53,6 +53,7 @@ import {
 } from './poly-rea-fast-fail';
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
 import { lookupUmaSemanticCache } from './poly-uma-semantic-cache';
+import { computeDisplayedDepthUsd } from './poly-vwap-book-walker';
 import type { SqlitePaperStore } from './sqlite-paper-store';
 
 /** Arms backed by hard external anchors or verified positive CLV eligible for active paper capital. */
@@ -76,6 +77,66 @@ export interface MakerDaemonRouterOptions {
   readonly llmUrl?: string;
   readonly llmApiKey?: string;
   readonly llmModel?: string;
+}
+
+export const MIN_EXEC_FILL_PROB = 0.05;
+export const MAX_BOOK_DEPTH_FRACTION = 0.5;
+
+/**
+ * Estimate maker execution fill probability `p_exec ∈ [0.05, 1.0]` from book spread
+ * and displayed order-book depth relative to target order size.
+ */
+export function estimateExecutionFillProb(
+  spread: number | null,
+  displayedDepthUsd: number,
+  targetOrderUsd: number,
+): number {
+  const spreadFactor =
+    spread !== null && Number.isFinite(spread) && spread >= 0
+      ? Math.max(0.1, Math.min(1.0, 1 - spread / 0.1))
+      : 0.5;
+  const depthFactor =
+    Number.isFinite(displayedDepthUsd) && displayedDepthUsd > 0
+      ? Math.min(1.0, displayedDepthUsd / Math.max(10, targetOrderUsd * 2))
+      : MIN_EXEC_FILL_PROB;
+  return Math.max(MIN_EXEC_FILL_PROB, Math.min(1.0, spreadFactor * depthFactor));
+}
+
+export interface ExecutionRiskKellyResult {
+  readonly sizeUsd: number;
+  readonly pExec: number;
+  readonly kellyMultiplier: number;
+  readonly depthCapUsd: number;
+}
+
+/**
+ * Apply Modified Execution-Risk Kelly multiplier `sqrt(p_exec)` (with `p_exec ∈ [0.05, 1.0]`)
+ * and enforce a hard cap at `<= 50%` of displayed order-book depth (`displayedDepthUsd * 0.5`).
+ */
+export function applyExecutionRiskKellySizing(params: {
+  readonly kellyRawUsd: number;
+  readonly maxStakeUsd: number;
+  readonly minStakeUsd?: number;
+  readonly pExec: number;
+  readonly displayedDepthUsd: number;
+}): ExecutionRiskKellyResult {
+  const pExec = Math.max(
+    MIN_EXEC_FILL_PROB,
+    Math.min(1.0, Number.isFinite(params.pExec) ? params.pExec : 0.5),
+  );
+  const kellyMultiplier = Math.sqrt(pExec);
+  const scaledKelly = Math.round(params.kellyRawUsd * kellyMultiplier * 100) / 100;
+  const hasDepth = Number.isFinite(params.displayedDepthUsd) && params.displayedDepthUsd > 0;
+  const depthCapUsd = hasDepth
+    ? Math.round(params.displayedDepthUsd * MAX_BOOK_DEPTH_FRACTION * 100) / 100
+    : params.maxStakeUsd;
+  const hardCap = Math.min(params.maxStakeUsd, depthCapUsd);
+  const minStake = params.minStakeUsd ?? 10;
+  const sizeUsd =
+    hardCap < minStake
+      ? Math.max(0, hardCap)
+      : Math.max(minStake, Math.min(hardCap, scaledKelly));
+  return { sizeUsd, pExec, kellyMultiplier, depthCapUsd };
 }
 
 /** Determine whether a strategy arm may deploy active paper capital or must stay shadow-only. */
@@ -276,7 +337,16 @@ export async function attemptMakerOnlyDaemonEntry(
   const bankrollUsd = resolveEffectiveBankrollUsd(opts.bankrollUsd ?? 1000, scorecard.totalRealizedPnl);
   const sizingEdge = candidate.hasPrimarySourceOracle === true ? netEdge : makerFloor.effectiveEdge;
   const kellyRaw = Math.round(bankrollUsd * 0.25 * banditMult * (sizingEdge / (1 - limitPrice)) * 100) / 100;
-  let sizeUsd = Math.max(10, Math.min(posture.maxStakeUsd, kellyRaw));
+  const sideDisplayedDepthUsd = computeDisplayedDepthUsd(sideBook?.asks ?? []);
+  const bookSpread = bestBid !== null && bestAsk > bestBid ? bestAsk - bestBid : null;
+  const pExec = estimateExecutionFillProb(bookSpread, sideDisplayedDepthUsd, Math.max(10, kellyRaw));
+  let sizeUsd = applyExecutionRiskKellySizing({
+    kellyRawUsd: kellyRaw,
+    maxStakeUsd: posture.maxStakeUsd,
+    minStakeUsd: 10,
+    pExec,
+    displayedDepthUsd: sideDisplayedDepthUsd,
+  }).sizeUsd;
   const hoursToExpiry = candidate.endDateIso
     ? Math.max(0.5, (Date.parse(candidate.endDateIso) - now) / 3_600_000)
     : undefined;

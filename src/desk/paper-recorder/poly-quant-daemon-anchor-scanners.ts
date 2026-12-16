@@ -24,6 +24,19 @@ import type { WeatherOracleScanReport } from './poly-weather-oracle-types';
 import { runWesternAlphaScan } from './poly-western-alpha-scan';
 import type { WesternAlphaReport } from './poly-western-alpha-types';
 import type { SqlitePaperStore } from './sqlite-paper-store';
+import type { ClobClient } from '../polymarket/clob-client';
+import type { GammaEvent } from '../polymarket/gamma-client';
+import type { FeeScheduleResolver } from '../polymarket/fee-schedule-resolver';
+import {
+  noImplications,
+  priceEvent,
+  type PricedEvent,
+} from '../strategies/polymarket/quant-alpha/negrisk-bundle-arbitrage-event-pricer';
+import {
+  DEFAULT_CONFIG as NEGRISK_BUNDLE_DEFAULT_CONFIG,
+  STRATEGY_NAME as NEGRISK_BUNDLE_STRATEGY_NAME,
+  type NegRiskBundleConfig,
+} from '../strategies/polymarket/quant-alpha/negrisk-bundle-arbitrage-types';
 
 /** Freshness window for 5-minute external anchor quotes (weather, NegRisk, Kalshi). */
 export const EXTERNAL_FAIR_MAX_AGE_MS = 10 * 60_000;
@@ -37,16 +50,89 @@ export interface ExternalFairEntry {
   readonly source: string;
 }
 
+/** Minimum multi-leg fill rate before emitting a structured NegRisk bundle alert. */
+export const NEGRISK_BUNDLE_MIN_FILL_RATE = 0.3;
+/** Minimum bundle attempts required before evaluating the `< 30%` fill-rate alert. */
+export const NEGRISK_BUNDLE_ALERT_MIN_ATTEMPTS = 5;
+
+export interface NegRiskBundleFillAlert {
+  readonly code: 'NEGRISK_BUNDLE_LOW_FILL_RATE';
+  readonly attempts: number;
+  readonly fullCompletions: number;
+  readonly fillRate: number;
+  readonly threshold: number;
+}
+
+export interface NegRiskBundleFillTracker {
+  attempts: number;
+  fullCompletions: number;
+  readonly alerts: NegRiskBundleFillAlert[];
+  recordAttempt(fullyCompleted: boolean): NegRiskBundleFillAlert | null;
+  getFillRate(): number;
+}
+
+/** Tracks shadow/paper NegRisk multi-leg bundle attempts vs full completions and emits `<30%` alerts. */
+export function createNegRiskBundleFillTracker(): NegRiskBundleFillTracker {
+  const alerts: NegRiskBundleFillAlert[] = [];
+  const tracker: NegRiskBundleFillTracker = {
+    attempts: 0,
+    fullCompletions: 0,
+    alerts,
+    getFillRate(): number {
+      return tracker.attempts > 0 ? tracker.fullCompletions / tracker.attempts : 1;
+    },
+    recordAttempt(fullyCompleted: boolean): NegRiskBundleFillAlert | null {
+      tracker.attempts += 1;
+      if (fullyCompleted) tracker.fullCompletions += 1;
+      const fillRate = tracker.getFillRate();
+      if (
+        tracker.attempts >= NEGRISK_BUNDLE_ALERT_MIN_ATTEMPTS &&
+        fillRate < NEGRISK_BUNDLE_MIN_FILL_RATE
+      ) {
+        const alert: NegRiskBundleFillAlert = {
+          code: 'NEGRISK_BUNDLE_LOW_FILL_RATE',
+          attempts: tracker.attempts,
+          fullCompletions: tracker.fullCompletions,
+          fillRate,
+          threshold: NEGRISK_BUNDLE_MIN_FILL_RATE,
+        };
+        alerts.push(alert);
+        logger.warn('[ANCHOR:NEGRISK_BUNDLE_ALERT] Multi-leg bundle fill rate below 30%', {
+          code: alert.code,
+          attempts: alert.attempts,
+          fullCompletions: alert.fullCompletions,
+          fillRatePct: Number((alert.fillRate * 100).toFixed(1)),
+          thresholdPct: NEGRISK_BUNDLE_MIN_FILL_RATE * 100,
+        });
+        return alert;
+      }
+      return null;
+    },
+  };
+  return tracker;
+}
+
+export interface NegRiskBundleShadowDeps {
+  readonly eventsLoader: (nowMs: number) => Promise<GammaEvent[]>;
+  readonly clob: ClobClient;
+  readonly feeResolver?: FeeScheduleResolver;
+  readonly config?: Partial<NegRiskBundleConfig>;
+  readonly fillTracker?: NegRiskBundleFillTracker;
+}
+
 export interface AnchorScannerDeps {
   readonly weatherScanner?: (nowMs: number) => Promise<WeatherOracleScanReport>;
   readonly westernScanner?: (store: SqlitePaperStore, nowMs: number) => Promise<WesternAlphaReport>;
   readonly kalshiLoader?: (nowMs: number) => Promise<KalshiMarketLite[]>;
   readonly marketInspector?: typeof inspectMarketLive;
+  readonly negriskBundleShadow?: NegRiskBundleShadowDeps;
 }
 
 export interface AnchorScanSummary {
   readonly weatherSubmitted: number;
   readonly negriskSubmitted: number;
+  readonly negriskBundleSubmitted?: number;
+  readonly negriskBundleFillRateAlert?: NegRiskBundleFillAlert | null;
   readonly crossVenueSubmitted: number;
 }
 
@@ -200,6 +286,8 @@ export async function runDaemonAnchorScanners(
   const shardTotal = opts.shardTotal ?? 1;
   let weatherSubmitted = 0;
   let negriskSubmitted = 0;
+  let negriskBundleSubmitted = 0;
+  let negriskBundleFillRateAlert: NegRiskBundleFillAlert | null = null;
   let crossVenueSubmitted = 0;
 
   // 1. Weather / METAR + Open-Meteo Ensemble Oracle
@@ -293,6 +381,24 @@ export async function runDaemonAnchorScanners(
     logger.warn('[ANCHOR:NEGRISK] scan failed (continues)', { err: err instanceof Error ? err.message : String(err) });
   }
 
+  // 2b. Canonical NegRisk Bundle Pricer (Buy-All-YES + Buy-All-NO) in shadow/paper mode
+  if (deps.negriskBundleShadow) {
+    try {
+      const shadowRes = await runNegRiskBundleShadowScan(
+        deps.negriskBundleShadow,
+        externalFairByCondition,
+        fireEntry,
+        now,
+      );
+      negriskBundleSubmitted = shadowRes.submitted;
+      negriskBundleFillRateAlert = shadowRes.latestAlert;
+    } catch (err) {
+      logger.warn('[ANCHOR:NEGRISK_BUNDLE] shadow scan failed (continues)', {
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   // 3. Cross-Venue Price-Transfer (Kalshi CFTC-regulated top-of-book vs tracked Polymarket books)
   try {
     const kalshiMarkets = await (deps.kalshiLoader
@@ -355,5 +461,92 @@ export async function runDaemonAnchorScanners(
     logger.warn('[ANCHOR:XVENUE] scan failed (continues)', { err: err instanceof Error ? err.message : String(err) });
   }
 
-  return { weatherSubmitted, negriskSubmitted, crossVenueSubmitted };
+  return {
+    weatherSubmitted,
+    negriskSubmitted,
+    negriskBundleSubmitted,
+    negriskBundleFillRateAlert,
+    crossVenueSubmitted,
+  };
+}
+
+/**
+ * Run canonical NegRisk bundle pricer (Buy-All-YES + Buy-All-NO) in shadow/paper mode,
+ * tracking multi-leg bundle attempts vs full completions and alerting below 30% fill rate.
+ */
+export async function runNegRiskBundleShadowScan(
+  shadowDeps: NegRiskBundleShadowDeps,
+  externalFairByCondition: Map<string, ExternalFairEntry>,
+  fireEntry: (c: EntryCandidate, now: number) => Promise<EntryOutcome>,
+  now: number,
+): Promise<{ submitted: number; attempts: number; fullCompletions: number; latestAlert: NegRiskBundleFillAlert | null }> {
+  const tracker = shadowDeps.fillTracker ?? createNegRiskBundleFillTracker();
+  const fullConfig: NegRiskBundleConfig = { ...NEGRISK_BUNDLE_DEFAULT_CONFIG, ...shadowDeps.config };
+  const events = await shadowDeps.eventsLoader(now);
+  let submitted = 0;
+  let latestAlert: NegRiskBundleFillAlert | null = null;
+
+  for (const event of events) {
+    const priced: PricedEvent | null = await priceEvent(event, {
+      clob: shadowDeps.clob,
+      feeResolver: shadowDeps.feeResolver,
+      strategyName: NEGRISK_BUNDLE_STRATEGY_NAME,
+      config: fullConfig,
+      implications: noImplications,
+    });
+    if (!priced) continue;
+
+    const { quote, projection } = priced;
+    const direction = quote.direction ?? 'BUY_ALL_YES';
+    let legsFilled = 0;
+
+    for (let i = 0; i < quote.legs.length; i += 1) {
+      const leg = quote.legs[i];
+      const market = event.markets.find((m) => m.conditionId === leg.conditionId);
+      const projProb = projection.probabilities[i];
+      const fairYes =
+        typeof projProb === 'number' && isValidProb(projProb)
+          ? projProb
+          : Math.min(0.98, Math.max(0.02, direction === 'BUY_ALL_YES' ? leg.askPrice + quote.netEdgePusd : 1 - leg.askPrice - quote.netEdgePusd));
+
+      externalFairByCondition.set(leg.conditionId, {
+        fairYes,
+        updatedAt: now,
+        source: NEGRISK_BUNDLE_STRATEGY_NAME,
+      });
+
+      const ok = await safeFireEntry(
+        fireEntry,
+        {
+          conditionId: leg.conditionId,
+          question: market?.question ?? `${event.title} — ${leg.outcome}`,
+          description: `${event.title} | ${direction} bundle (${quote.legs.length} legs)`,
+          endDateIso: market?.endDate ?? null,
+          yesTokenId: market?.yesTokenId ?? leg.tokenId,
+          noTokenId: market?.noTokenId ?? leg.tokenId,
+          pYes: fairYes,
+          confidence: 0.82,
+          strategyArm: NEGRISK_BUNDLE_STRATEGY_NAME,
+          thesis: `[SHADOW] ${direction} bundle netEdge=${(quote.netEdgePusd * 100).toFixed(2)}c profit=$${(quote.guaranteedNetProfitUsd ?? 0).toFixed(2)} shares=${quote.bundleShares ?? 0}`,
+          triggerSource: 'anchor-negrisk-bundle',
+          hasPrimarySourceOracle: false,
+        },
+        now,
+        'NEGRISK_BUNDLE',
+      );
+      if (ok) legsFilled += 1;
+    }
+
+    const fullyCompleted = legsFilled === quote.legs.length;
+    if (fullyCompleted) submitted += 1;
+    const alert = tracker.recordAttempt(fullyCompleted);
+    if (alert) latestAlert = alert;
+  }
+
+  return {
+    submitted,
+    attempts: tracker.attempts,
+    fullCompletions: tracker.fullCompletions,
+    latestAlert,
+  };
 }

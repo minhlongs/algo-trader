@@ -16,6 +16,9 @@ import type { BaseStrategyConfig } from '../base-polymarket-strategy';
 /** Where a leg is written relative to the visible touch. */
 export type BundleLegPlacement = 'touch' | 'one-tick-inside';
 
+/** Direction of a NegRisk exhaustive bundle: Buy-All-YES (payout 1) or Buy-All-NO (payout N - 1). */
+export type BundleDirection = 'BUY_ALL_YES' | 'BUY_ALL_NO';
+
 export interface NegRiskBundleConfig extends BaseStrategyConfig {
   /** Smallest outcome count the report will bundle (report: 4–12). */
   minEventOutcomeCount: number;
@@ -67,6 +70,10 @@ export interface NegRiskBundleConfig extends BaseStrategyConfig {
   tickSize: number;
   /** Placement of a leg relative to the visible touch. */
   legPlacement: BundleLegPlacement;
+  /** Minimum guaranteed net profit in USD across the capped bundle size (default: $0.05). */
+  minNetProfitUsd?: number;
+  /** Optional target share count per leg; capped at min(availableShares across all legs). */
+  targetBundleShares?: number;
 }
 
 export const DEFAULT_CONFIG: NegRiskBundleConfig = {
@@ -95,6 +102,7 @@ export const DEFAULT_CONFIG: NegRiskBundleConfig = {
   eventScanLimit: 30,
   tickSize: 0.01,
   legPlacement: 'touch',
+  minNetProfitUsd: 0.05,
   minVolume: 1000,
   takeProfitPct: 0.02,
   stopLossPct: 0.015,
@@ -111,25 +119,43 @@ export interface BundleLeg {
   tokenId: string;
   conditionId: string;
   outcome: string;
-  /** Best ask, snapped to the tick. 0 when the side is empty. */
+  /** Side of the leg ('YES' for BUY_ALL_YES, 'NO' for BUY_ALL_NO). */
+  side?: 'YES' | 'NO';
+  /** Best ask (or VWAP ask when multi-level walked), snapped to the tick. 0 when empty. */
   askPrice: number;
+  /** Multi-level VWAP execution price for the capped bundle share size. */
+  vwapPrice?: number;
+  /** Slippage in probability-space bps relative to best ask. */
+  slippageBps?: number;
   /** Best bid observed at pricing time when `book.bids` is non-empty. */
   bidPrice?: number;
-  /** Size resting exactly at `askPrice` — the only size we can cross. */
+  /** Size resting at `askPrice` (or total available shares across walked levels). */
   displayedShares: number;
+  /** Total available shares across all ask levels on this leg. */
+  totalAvailableShares?: number;
 }
 
 /** A whole event priced as one buy-N-of-N bundle. */
 export interface BundleQuote {
   eventId: string;
   eventTitle: string;
+  /** BUY_ALL_YES (payout $1) or BUY_ALL_NO (payout $(N - 1)). */
+  direction?: BundleDirection;
   legs: BundleLeg[];
-  /** Sum of the leg ask prices. */
+  /** Guaranteed redemption payout per bundle share (`1` for YES, `N - 1` for NO). */
+  guaranteedPayoutPusd?: number;
+  /** Capped bundle share size = min(availableShares across all legs). */
+  bundleShares?: number;
+  /** Sum of the leg VWAP ask prices. */
   totalCostPusd: number;
   /** Taker fees summed across legs that will match aggressively. */
   takerFeePusd: number;
-  /** 1.00 − cost − taker fees − vault fee. */
+  /** Guaranteed payout − cost − taker fees − vault fee (per share). */
   netEdgePusd: number;
+  /** Guaranteed total net profit in USD (`netEdgePusd * bundleShares`). */
+  guaranteedNetProfitUsd?: number;
+  /** Worst-leg VWAP slippage in bps across the bundle. */
+  maxSlippageBps?: number;
   /** True when the market charges inside the report's maker-optimisation band. */
   makerOptimisationApplies: boolean;
 }
