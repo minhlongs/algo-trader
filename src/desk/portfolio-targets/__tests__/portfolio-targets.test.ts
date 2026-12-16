@@ -157,8 +157,46 @@ describe('WebhookSignalExporter & SignalExportManager', () => {
     expect(() => new WebhookSignalExporter({ url: 'https://localhost./hook' })).toThrow();
     expect(() => new WebhookSignalExporter({ url: 'https://100.64.0.1/hook' })).toThrow();
     expect(() => new WebhookSignalExporter({ url: 'https://0.1.2.3/hook' })).toThrow();
+    expect(() => new WebhookSignalExporter({ url: 'https://[64:ff9b::127.0.0.1]/hook' })).toThrow();
+    expect(() => new WebhookSignalExporter({ url: 'https://[2002:7f00:1::1]/hook' })).toThrow();
+    expect(() => new WebhookSignalExporter({ url: 'https://[100::1]/hook' })).toThrow();
+    expect(() => new WebhookSignalExporter({ url: 'https://[ff02::1]/hook' })).toThrow();
+    expect(() => new WebhookSignalExporter({ url: 'https://224.0.0.1/hook' })).toThrow();
+    expect(() => new WebhookSignalExporter({ url: 'https://198.18.0.1/hook' })).toThrow();
+    expect(() => new WebhookSignalExporter({ url: 'https://user:pass@example.com/hook' })).toThrow();
     // Legitimate public HTTPS domains starting with fc/fd must NOT be blocked
     expect(() => new WebhookSignalExporter({ url: 'https://fc-trading.example.com/hook' })).not.toThrow();
+  });
+
+  it('cancels/drains response body on both 200 and 500 responses', async () => {
+    const cancel200 = vi.fn().mockResolvedValue(undefined);
+    const cancel500 = vi.fn().mockResolvedValue(undefined);
+
+    const makeMockRes = (status: number, cancel: ReturnType<typeof vi.fn>) =>
+      ({
+        ok: status >= 200 && status < 300,
+        status,
+        body: { cancel },
+      }) as unknown as Response;
+
+    const mockFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeMockRes(200, cancel200))
+      .mockResolvedValueOnce(makeMockRes(500, cancel500));
+
+    const exporter = new WebhookSignalExporter({
+      url: 'https://hooks.partner.example/targets',
+      fetchFn: mockFetch,
+    });
+
+    const okOutcome = await exporter.send([createPercentTarget('BTC-USD', 0.2)]);
+    expect(okOutcome.ok).toBe(true);
+    expect(cancel200).toHaveBeenCalledTimes(1);
+
+    const errOutcome = await exporter.send([createPercentTarget('BTC-USD', 0.2)]);
+    expect(errOutcome.ok).toBe(false);
+    expect(errOutcome.error).toBe('HTTP 500');
+    expect(cancel500).toHaveBeenCalledTimes(1);
   });
 
   it('posts signed JSON payload via mocked fetch', async () => {
@@ -208,28 +246,35 @@ describe('WebhookSignalExporter & SignalExportManager', () => {
 });
 
 describe('createRaasTargetsRouter', () => {
-  function buildTestApp(tier?: string) {
+  function buildTestApp(tier?: string, role?: string, withExporter = true) {
     const received: string[] = [];
-    const manager = new SignalExportManager([
-      new CallbackSignalExporter('test-sink', (targets) => {
-        received.push(...targets.map((t) => t.symbol));
-      }),
-    ]);
+    const manager = new SignalExportManager(
+      withExporter
+        ? [
+            new CallbackSignalExporter('test-sink', (targets) => {
+              received.push(...targets.map((t) => t.symbol));
+            }),
+          ]
+        : [],
+    );
 
     const app = express();
     app.use(express.json());
-    if (tier) {
-      app.use((req, _res, next) => {
+    app.use((req, _res, next) => {
+      if (tier) {
         req.license = { tier } as unknown as License;
-        next();
-      });
-    }
+      }
+      if (role) {
+        (req as express.Request & { claims?: { role?: string } }).claims = { role };
+      }
+      next();
+    });
     app.use('/api/v1/raas/targets', createRaasTargetsRouter(manager));
     return { app, received };
   }
 
   it('enforces PRO tier via requireTier middleware', async () => {
-    const { app } = buildTestApp('FREE');
+    const { app } = buildTestApp('FREE', 'admin');
     const res = await request(app)
       .post('/api/v1/raas/targets/export')
       .send({ targets: [{ symbol: 'BTC-USD', quantity: 0.2, targetType: 'PERCENT' }] });
@@ -237,8 +282,18 @@ describe('createRaasTargetsRouter', () => {
     expect(res.status).toBe(403);
   });
 
+  it('rejects non-admin PRO callers with 403', async () => {
+    const { app } = buildTestApp('PRO', 'subscriber');
+    const res = await request(app)
+      .post('/api/v1/raas/targets/export')
+      .send({ targets: [{ symbol: 'BTC-USD', quantity: 0.2, targetType: 'PERCENT' }] });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('Admin role required for global portfolio target export');
+  });
+
   it('returns 400 on invalid Zod payload', async () => {
-    const { app } = buildTestApp('PRO');
+    const { app } = buildTestApp('PRO', 'admin');
     const res = await request(app)
       .post('/api/v1/raas/targets/export')
       .send({ targets: [] });
@@ -247,8 +302,19 @@ describe('createRaasTargetsRouter', () => {
     expect(res.body.error).toBe('Invalid portfolio target export payload');
   });
 
-  it('runs risk pipeline and dispatches targets for valid PRO request', async () => {
-    const { app, received } = buildTestApp('PRO');
+  it('returns status no_exporters_configured when no exporters are registered', async () => {
+    const { app } = buildTestApp('PRO', 'admin', false);
+    const res = await request(app)
+      .post('/api/v1/raas/targets/export')
+      .send({ targets: [{ symbol: 'BTC-USD', quantity: 0.2, targetType: 'PERCENT' }] });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('no_exporters_configured');
+    expect(res.body.exportResults).toEqual([]);
+  });
+
+  it('runs risk pipeline and dispatches targets for valid admin PRO request', async () => {
+    const { app, received } = buildTestApp('PRO', 'admin');
     const res = await request(app)
       .post('/api/v1/raas/targets/export')
       .send({

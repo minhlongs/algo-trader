@@ -8,6 +8,9 @@
  */
 
 import type { PortfolioTarget } from './portfolio-target';
+import { assertSafeWebhookUrl } from './webhook-url-guard';
+
+export { assertSafeWebhookUrl };
 
 export interface SignalExportOutcome {
   readonly exporter: string;
@@ -35,57 +38,6 @@ export interface WebhookExporterOptions {
   readonly signer?: PayloadSigner;
   readonly signatureHeader?: string;
   readonly fetchFn?: typeof fetch;
-}
-
-const PRIVATE_IPV4_PATTERNS: readonly RegExp[] = [
-  /^127\./,
-  /^10\./,
-  /^169\.254\./,
-  /^192\.168\./,
-  /^0\./,
-  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
-  /^172\.(1[6-9]|2\d|3[0-1])\./,
-];
-
-/**
- * Validates that a webhook URL uses `https:` and does not target
- * loopback, link-local, CGNAT, or RFC1918/ULA private addresses (static SSRF guard).
- * Note: static URL validation does not perform DNS resolution; pair with network egress controls.
- */
-export function assertSafeWebhookUrl(rawUrl: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error('Invalid webhook URL');
-  }
-
-  if (parsed.protocol !== 'https:') {
-    throw new Error(`Webhook URL must use https:// protocol (got ${parsed.protocol})`);
-  }
-
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
-    throw new Error(`Webhook host is blocked by SSRF guard: ${host}`);
-  }
-  if (host.includes(':')) {
-    if (
-      host === '::1' ||
-      host === '::' ||
-      host.startsWith('::ffff:') ||
-      /^f[cd][0-9a-f]{2}:/.test(host) ||
-      /^fe[89ab][0-9a-f]:/.test(host)
-    ) {
-      throw new Error(`Webhook IPv6 host is blocked by SSRF guard: ${host}`);
-    }
-  }
-  for (const pattern of PRIVATE_IPV4_PATTERNS) {
-    if (pattern.test(host)) {
-      throw new Error(`Webhook IPv4 host is blocked by SSRF guard: ${host}`);
-    }
-  }
-
-  return parsed;
 }
 
 /**
@@ -124,12 +76,8 @@ export class WebhookSignalExporter implements SignalExportTarget {
     const body = JSON.stringify({ targets, metadata: metadata ?? {} });
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 
-    if (this.bearerToken) {
-      headers['Authorization'] = `Bearer ${this.bearerToken}`;
-    }
-    if (this.signer) {
-      headers[this.signatureHeader] = await this.signer(body);
-    }
+    if (this.bearerToken) headers['Authorization'] = `Bearer ${this.bearerToken}`;
+    if (this.signer) headers[this.signatureHeader] = await this.signer(body);
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -143,14 +91,10 @@ export class WebhookSignalExporter implements SignalExportTarget {
         redirect: 'error',
       });
       const latencyMs = Date.now() - start;
-      if (!res.ok) {
-        return {
-          exporter: this.name,
-          ok: false,
-          sentCount: 0,
-          error: `HTTP ${res.status}`,
-          latencyMs,
-        };
+      const { ok, status } = res;
+      await res.body?.cancel().catch(() => {});
+      if (!ok) {
+        return { exporter: this.name, ok: false, sentCount: 0, error: `HTTP ${status}`, latencyMs };
       }
       return { exporter: this.name, ok: true, sentCount: targets.length, latencyMs };
     } catch (err) {
@@ -192,12 +136,7 @@ export class CallbackSignalExporter implements SignalExportTarget {
     const start = Date.now();
     try {
       await this.callback(targets, metadata);
-      return {
-        exporter: this.name,
-        ok: true,
-        sentCount: targets.length,
-        latencyMs: Date.now() - start,
-      };
+      return { exporter: this.name, ok: true, sentCount: targets.length, latencyMs: Date.now() - start };
     } catch (err) {
       return {
         exporter: this.name,
@@ -227,6 +166,10 @@ export class SignalExportManager {
 
   get exporterNames(): string[] {
     return this.exporters.map((e) => e.name);
+  }
+
+  getExporters(): readonly SignalExportTarget[] {
+    return [...this.exporters];
   }
 
   async export(

@@ -33,6 +33,7 @@ export class InsightManager {
   private readonly probabilityScorer: InsightScoreFunction;
   private readonly active: Map<string, Insight> = new Map();
   private readonly closed: Insight[] = [];
+  private readonly scoredIds: Set<string> = new Set();
 
   constructor(options: InsightManagerOptions = {}) {
     const rawMax = options.maxRetained ?? DEFAULT_MAX_RETAINED;
@@ -46,6 +47,7 @@ export class InsightManager {
     for (const insight of insights) {
       if (insight.score.isFinalScore) {
         this.active.delete(insight.id);
+        this.scoredIds.add(insight.id);
         this.pushClosed(insight);
       } else {
         this.active.set(insight.id, insight);
@@ -62,17 +64,13 @@ export class InsightManager {
       const price = currentPrices[insight.symbol];
       if (typeof price === 'number' && Number.isFinite(price)) {
         const scorer = this.selectScorer(insight);
-        const nextScore = scorer.score(insight, price, nowMs);
         insight.referenceValueFinal = price;
-        insight.score = nextScore;
+        insight.score = scorer.score(insight, price, nowMs);
+        this.scoredIds.add(id);
       }
 
       if (nowMs >= insight.closeTimeMs) {
-        insight.score = {
-          ...insight.score,
-          isFinalScore: true,
-          updatedTimeMs: nowMs,
-        };
+        insight.score = { ...insight.score, isFinalScore: true, updatedTimeMs: nowMs };
         this.active.delete(id);
         this.pushClosed(insight);
       }
@@ -93,11 +91,8 @@ export class InsightManager {
       const scorer = this.selectScorer(insight);
       const nextScore = scorer.score(insight, outcomePrice, nowMs);
       insight.referenceValueFinal = outcomePrice;
-      insight.score = {
-        ...nextScore,
-        isFinalScore: true,
-        updatedTimeMs: nowMs,
-      };
+      insight.score = { ...nextScore, isFinalScore: true, updatedTimeMs: nowMs };
+      this.scoredIds.add(id);
       this.active.delete(id);
       this.pushClosed(insight);
       resolvedCount += 1;
@@ -140,7 +135,8 @@ export class InsightManager {
 
     const summaries: InsightSourceSummary[] = [];
     for (const [sourceModel, bucket] of grouped.entries()) {
-      const scored = bucket.closed;
+      const scored = bucket.closed.filter((i) => this.scoredIds.has(i.id));
+      const unscoredExpired = bucket.closed.length - scored.length;
       const scoredCount = scored.length;
       const activeCount = bucket.active.length;
 
@@ -168,8 +164,9 @@ export class InsightManager {
 
       summaries.push({
         sourceModel,
-        totalInsights: scoredCount + activeCount,
+        totalInsights: bucket.closed.length + activeCount,
         scoredInsights: scoredCount,
+        unscoredExpired,
         activeInsights: activeCount,
         avgDirectionScore: scoredCount > 0 ? dirSum / scoredCount : 0,
         avgMagnitudeScore: scoredCount > 0 ? magSum / scoredCount : 0,
@@ -189,7 +186,8 @@ export class InsightManager {
   private pushClosed(insight: Insight): void {
     this.closed.push(insight);
     if (this.closed.length > this.maxRetained) {
-      this.closed.splice(0, this.closed.length - this.maxRetained);
+      const evicted = this.closed.splice(0, this.closed.length - this.maxRetained);
+      for (const item of evicted) this.scoredIds.delete(item.id);
     }
   }
 }

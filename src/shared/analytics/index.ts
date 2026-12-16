@@ -21,6 +21,14 @@ export {
 } from './drawdown-metrics';
 
 export {
+  computeSampleSkewness,
+  computeSampleKurtosis,
+  computeDeflatedSharpePValue,
+  type DeflatedSharpeEvaluator,
+  type DeflatedSharpeEvaluatorInput,
+} from './dsr-math';
+
+export {
   buildTradeStatistics,
   buildPortfolioStatistics,
   type TradeStatistics,
@@ -37,6 +45,9 @@ export {
   MonthlyReturnsElement,
   buildTearsheetReport,
   type ReportElement,
+  type TradeForensicsBasis,
   type TearsheetInput,
+  type TearsheetReportInput,
+  type TearsheetJson,
   type TearsheetReport,
 } from './tearsheet-report';

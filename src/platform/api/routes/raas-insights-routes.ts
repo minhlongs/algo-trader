@@ -16,9 +16,9 @@ import {
 } from '../../../signal/insights';
 
 const insightInputSchema = z.object({
-  id: z.string().min(1),
-  sourceModel: z.string().min(1),
-  symbol: z.string().min(1),
+  id: z.string().min(1).max(128),
+  sourceModel: z.string().min(1).max(128),
+  symbol: z.string().min(1).max(128),
   type: z.enum(['PRICE', 'PROBABILITY']),
   direction: z.enum(['UP', 'FLAT', 'DOWN']),
   generatedTimeMs: z.number().finite().nonnegative(),
@@ -28,13 +28,16 @@ const insightInputSchema = z.object({
   referenceValueFinal: z.number().finite().optional(),
   magnitude: z.number().finite().optional(),
   confidence: z.number().finite().min(0).max(1).optional(),
+  predictedProbYes: z.number().finite().min(0).max(1).optional(),
   weight: z.number().finite().optional(),
-  tag: z.string().optional(),
+  tag: z.string().max(256).optional(),
 });
 
 const evaluateBodySchema = z.object({
   insights: z.array(insightInputSchema).max(5_000),
-  prices: z.record(z.string(), z.number().finite()),
+  prices: z
+    .record(z.string().max(128), z.number().finite())
+    .refine((p) => Object.keys(p).length <= 5_000, 'Too many price entries'),
   nowMs: z.number().finite().nonnegative(),
 });
 
@@ -53,6 +56,7 @@ function toInsight(input: z.infer<typeof insightInputSchema>): Insight {
     referenceValueFinal: input.referenceValueFinal ?? input.referenceValue,
     magnitude: input.magnitude,
     confidence: input.confidence,
+    ...(input.predictedProbYes !== undefined ? { predictedProbYes: input.predictedProbYes } : {}),
     weight: input.weight,
     tag: input.tag,
     score: createInitialInsightScore(input.generatedTimeMs),
@@ -70,7 +74,13 @@ export function createRaasInsightsRouter(
   router.get('/scores', requireTier('PRO'), (_req: Request, res: Response): void => {
     try {
       const summaries = manager.getSummaryBySource();
-      res.json({ summaries });
+      const totalTracked =
+        manager.getActiveInsights().length + manager.getClosedInsights().length;
+      res.json({
+        summaries,
+        hasLiveFeed: summaries.length > 0,
+        totalTracked,
+      });
     } catch {
       res.status(500).json({ error: 'Failed to retrieve insight scores' });
     }

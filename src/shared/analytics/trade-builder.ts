@@ -38,7 +38,7 @@ export interface ClosedTrade {
   mae: number;
   /** Maximum Favorable Excursion (>= 0). */
   mfe: number;
-  /** End-trade drawdown: netPnl - mfe (<= 0). */
+  /** End-trade drawdown: grossPnl - mfe (<= 0). */
   endTradeDrawdown: number;
   isWin: boolean;
   strategyArm?: string;
@@ -121,7 +121,7 @@ export class TradeBuilder {
 
       const mae = Math.min(0, rawMae);
       const mfe = Math.max(0, rawMfe);
-      const endTradeDrawdown = Math.min(0, netPnl - mfe);
+      const endTradeDrawdown = Math.min(0, grossPnl - mfe);
 
       const closed: ClosedTrade = {
         symbol: fill.symbol,

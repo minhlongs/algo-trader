@@ -244,4 +244,29 @@ describe('EulerSearchOptimizer', () => {
     expect(summary.best).toBeNull();
     expect(summary.deflatedSharpe).toBeNull();
   });
+
+  it('refines locally within [anchor - prevStep, anchor + prevStep] with far fewer evaluations than global fine grid', async () => {
+    // Global fine grid at step 0.25 over [0, 20]^2 would be 81 * 81 = 6,561 points;
+    // even a single global axis sweep at step 0.25 would be 81 points per axis.
+    const optimizer = new EulerSearchOptimizer({
+      parameters: [
+        { name: 'x', min: 0, max: 20, step: 2, minStep: 0.25 },
+        { name: 'y', min: 0, max: 20, step: 2, minStep: 0.25 },
+      ],
+      extremum: 'max',
+      stepShrinkFactor: 0.5,
+      maxPasses: 4,
+    });
+
+    const summary = await optimizer.run((params) => ({
+      params,
+      objectiveValue: -((params.x - 13.25) ** 2 + (params.y - 6.75) ** 2),
+      metrics: {},
+    }));
+
+    expect(summary.best?.params).toEqual({ x: 13.25, y: 6.75 });
+    expect(summary.best?.objectiveValue).toBeCloseTo(0, 10);
+    // Pass 0 sweeps 11 + 11 (~21 unique); passes 1..3 each sweep only local ±prevStep (~4-5 pts/axis)
+    expect(summary.totalEvaluations).toBeLessThan(60);
+  });
 });

@@ -18,11 +18,11 @@ import {
 } from '../../../shared/portfolio-targets';
 
 const portfolioTargetSchema = z.object({
-  symbol: z.string().trim().min(1),
+  symbol: z.string().trim().min(1).max(64),
   quantity: z.number().finite(),
   targetType: z.enum(['PERCENT', 'QUANTITY']),
-  sector: z.string().trim().min(1).optional(),
-  tag: z.string().trim().min(1).optional(),
+  sector: z.string().trim().min(1).max(64).optional(),
+  tag: z.string().trim().min(1).max(128).optional(),
   expiresAtMs: z.number().finite().optional(),
 });
 
@@ -30,12 +30,15 @@ const positionRiskSnapshotSchema = z.object({
   quantity: z.number().finite(),
   unrealizedPnlPct: z.number().finite(),
   peakUnrealizedPnlPct: z.number().finite().optional(),
-  sector: z.string().trim().min(1).optional(),
+  sector: z.string().trim().min(1).max(64).optional(),
 });
 
 const riskContextSchema = z.object({
   nowMs: z.number().finite().optional(),
-  positions: z.record(z.string(), positionRiskSnapshotSchema).default({}),
+  positions: z
+    .record(z.string().max(64), positionRiskSnapshotSchema)
+    .default({})
+    .refine((p) => Object.keys(p).length <= 500, 'Too many positions'),
 });
 
 const riskConfigSchema = z.object({
@@ -45,10 +48,13 @@ const riskConfigSchema = z.object({
 });
 
 const exportTargetsBodySchema = z.object({
-  targets: z.array(portfolioTargetSchema).min(1),
+  targets: z.array(portfolioTargetSchema).min(1).max(500),
   riskContext: riskContextSchema.optional(),
   riskConfig: riskConfigSchema.optional(),
-  metadata: z.record(z.string(), z.string()).optional(),
+  metadata: z
+    .record(z.string().max(64), z.string().max(256))
+    .refine((m) => Object.keys(m).length <= 50, 'Too many metadata entries')
+    .optional(),
 });
 
 function buildRiskModels(config?: z.infer<typeof riskConfigSchema>): RiskManagementModel[] {
@@ -72,6 +78,12 @@ export function createRaasTargetsRouter(
   const router = Router();
 
   router.post('/export', requireTier('PRO'), async (req: Request, res: Response): Promise<void> => {
+    const role = (req as Request & { claims?: { role?: string } }).claims?.role;
+    if (role !== 'admin') {
+      res.status(403).json({ error: 'Admin role required for global portfolio target export' });
+      return;
+    }
+
     const parsed = exportTargetsBodySchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -100,8 +112,14 @@ export function createRaasTargetsRouter(
       const pipeline = new CompositeRiskManagementPipeline(buildRiskModels(riskConfig));
       const { targets: adjustedTargets, auditTrail } = pipeline.run(collection.values(), context);
       const exportResults = await manager.export(adjustedTargets, metadata);
+      const hasExporters = manager.getExporters().length > 0;
 
-      res.json({ adjustedTargets, auditTrail, exportResults });
+      res.json({
+        ...(hasExporters ? {} : { status: 'no_exporters_configured' as const }),
+        adjustedTargets,
+        auditTrail,
+        exportResults,
+      });
     } catch {
       res.status(500).json({ error: 'Failed to export portfolio targets' });
     }

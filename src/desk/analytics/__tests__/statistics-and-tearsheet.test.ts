@@ -7,6 +7,8 @@ import {
   type ClosedTrade,
 } from '../index';
 import { computeBacktestTearsheet } from '../../backtesting/metrics-calculator';
+import { deflatedSharpeRatio } from '../../backtesting/deflated-sharpe';
+import { computeSampleSkewness, computeSampleKurtosis } from '../../../shared/analytics/dsr-math';
 import { formatTradeForensicsBlock } from '../../paper-recorder/poly-profit-proof-format';
 
 function makeTrade(netPnl: number, mae = -5, mfe = 15, fees = 1): ClosedTrade {
@@ -145,5 +147,82 @@ describe('StatisticsBuilder & TearsheetReport', () => {
     expect(block).toContain('Trade Forensics:');
     expect(block).toContain('MAE=');
     expect(block).toContain('MFE=');
+  });
+
+  it('matches desk deflatedSharpeRatio to < 1e-9 with non-zero skewness and kurtosis', () => {
+    // Construct skewed/fat-tailed return series
+    const returns = [
+      0.01, 0.012, -0.005, 0.015, 0.008, -0.06, 0.02, 0.011, 0.009, 0.014,
+      -0.004, 0.013, 0.018, -0.045, 0.016, 0.007, 0.012, 0.01, -0.002, 0.022,
+      0.011, 0.009, -0.003, 0.015, 0.014, 0.006, 0.019, -0.008, 0.013, 0.017,
+      0.01, 0.012, 0.008, -0.001, 0.014,
+    ];
+    const curve: Array<{ timestamp: string; equity: number }> = [
+      { timestamp: new Date(Date.UTC(2026, 0, 1)).toISOString(), equity: 1000 },
+    ];
+    for (let i = 0; i < returns.length; i++) {
+      const prev = curve[curve.length - 1].equity;
+      curve.push({
+        timestamp: new Date(Date.UTC(2026, 0, 2 + i)).toISOString(),
+        equity: prev * (1 + returns[i]),
+      });
+    }
+
+    const nTrials = 12;
+    const portfolio = buildPortfolioStatistics(curve, [], {
+      periodsPerYear: 365,
+      nTrials,
+    });
+
+    const mean = returns.reduce((s, r) => s + r, 0) / returns.length;
+    const variance =
+      returns.reduce((s, r) => s + (r - mean) ** 2, 0) / (returns.length - 1);
+    const sharpePerPeriod = mean / Math.sqrt(variance);
+    const skewness = computeSampleSkewness(returns);
+    const kurtosis = computeSampleKurtosis(returns);
+
+    expect(Math.abs(skewness)).toBeGreaterThan(0.5);
+    expect(kurtosis).toBeGreaterThan(3.5);
+
+    const expected = deflatedSharpeRatio({
+      observedSharpe: sharpePerPeriod,
+      nTrials,
+      sampleLength: returns.length,
+      skewness,
+      kurtosis,
+    });
+
+    expect(portfolio.deflatedSharpePValue).not.toBeNull();
+    expect(Math.abs(portfolio.deflatedSharpePValue! - (1 - expected.probability))).toBeLessThan(1e-9);
+  });
+
+  it('guards CAGR on < 30 day windows by returning totalReturn instead of exploding', () => {
+    const curve = [
+      { timestamp: '2026-01-01T00:00:00Z', equity: 1000 },
+      { timestamp: '2026-01-02T00:00:00Z', equity: 1050 },
+      { timestamp: '2026-01-03T00:00:00Z', equity: 1100 },
+    ];
+    const portfolio = buildPortfolioStatistics(curve);
+    expect(portfolio.totalReturn).toBeCloseTo(0.1, 10);
+    expect(portfolio.cagr).toBeCloseTo(portfolio.totalReturn, 10);
+  });
+
+  it('records tradeForensicsBasis in JSON, Markdown, and HTML when set to daily_bucket_proxy', () => {
+    const curve = [
+      { timestamp: '2026-01-01T00:00:00Z', equity: 1000 },
+      { timestamp: '2026-01-02T00:00:00Z', equity: 1020 },
+    ];
+    const trades = [makeTrade(20)];
+    const report = buildTearsheetReport({
+      title: 'Subscriber Proxy Tearsheet',
+      portfolio: buildPortfolioStatistics(curve, trades),
+      trades: buildTradeStatistics(trades),
+      drawdown: computeDrawdownMetrics(curve),
+      tradeForensicsBasis: 'daily_bucket_proxy',
+    });
+
+    expect(report.json.tradeForensicsBasis).toBe('daily_bucket_proxy');
+    expect(report.markdown).toContain('daily_bucket_proxy');
+    expect(report.html).toContain('daily_bucket_proxy');
   });
 });
