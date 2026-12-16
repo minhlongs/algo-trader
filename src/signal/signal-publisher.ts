@@ -10,6 +10,7 @@ import { signalTtlEnforcer } from './signal-ttl-enforcer';
 import { sseBroadcaster } from './sse-signal-broadcaster';
 import { telegramSignalPusher } from './telegram-signal-pusher';
 import { invalidateSignalCache } from './signal-rest-cache';
+import { recordPublishedSignalAsInsight } from './insights/live-insight-feed';
 import type { Signal, SignalSubscription } from './signal-types';
 
 /** Raw input from strategy engine — id computed here */
@@ -75,6 +76,13 @@ export class SignalPublisher {
 
     // Register with TTL enforcer (in-memory live cache)
     signalTtlEnforcer.register(signal);
+
+    // Record into live insight manager (non-fatal)
+    try {
+      recordPublishedSignalAsInsight(signal);
+    } catch (err) {
+      logger.warn('[SignalPublisher] Insight recording failed', { err });
+    }
 
     // Invalidate REST cache pages
     await invalidateSignalCache();

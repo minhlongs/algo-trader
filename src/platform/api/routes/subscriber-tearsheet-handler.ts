@@ -16,6 +16,14 @@ import {
 } from '../../../shared/analytics';
 
 const DAY_MS = 86_400_000;
+const DEFAULT_CAPITAL = 10_000;
+
+/** Parse starting capital query param: finite and > 0, else default 10_000. */
+export function parseCapital(raw: unknown): number {
+  if (typeof raw !== 'string' || raw.trim() === '') return DEFAULT_CAPITAL;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CAPITAL;
+}
 
 export interface TearsheetHandlerDeps {
   pnlAggregator: SubscriberPnLAggregator;
@@ -32,8 +40,7 @@ export function createSubscriberTearsheetHandler(deps: TearsheetHandlerDeps) {
       assertTenantAccess(subscriberId, tokenSubscriberId, isAdmin);
 
       const { fromMs, toMs } = deps.parseRange(req);
-      const rawCapital = typeof req.query.capital === 'string' ? Number(req.query.capital) : 10_000;
-      const startingCapital = Number.isFinite(rawCapital) && rawCapital > 0 ? rawCapital : 10_000;
+      const startingCapital = parseCapital(req.query.capital);
       const format = String(req.query.format ?? 'json').toLowerCase();
       if (!['json', 'html', 'markdown', 'md'].includes(format)) {
         res.status(400).json({ error: 'Unsupported format; use json, html, or markdown' });

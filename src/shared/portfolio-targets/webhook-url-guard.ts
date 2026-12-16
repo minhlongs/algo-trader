@@ -6,6 +6,8 @@
  * pair with network egress controls in production.
  */
 
+const IPV4_LITERAL = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
 const PRIVATE_IPV4_PATTERNS: readonly RegExp[] = [
   /^127\./,
   /^10\./,
@@ -51,7 +53,14 @@ export function assertSafeWebhookUrl(rawUrl: string): URL {
   }
 
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host === 'internal' ||
+    host.endsWith('.internal')
+  ) {
     throw new Error(`Webhook host is blocked by SSRF guard: ${host}`);
   }
 
@@ -60,16 +69,18 @@ export function assertSafeWebhookUrl(rawUrl: string): URL {
       host === '::1' ||
       host === '::' ||
       host.startsWith('::ffff:') ||
-      /^::[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(host) ||
+      /^::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/.test(host) ||
       BLOCKED_IPV6_PATTERNS.some((pattern) => pattern.test(host))
     ) {
       throw new Error(`Webhook IPv6 host is blocked by SSRF guard: ${host}`);
     }
   }
 
-  for (const pattern of PRIVATE_IPV4_PATTERNS) {
-    if (pattern.test(host)) {
-      throw new Error(`Webhook IPv4 host is blocked by SSRF guard: ${host}`);
+  if (IPV4_LITERAL.test(host)) {
+    for (const pattern of PRIVATE_IPV4_PATTERNS) {
+      if (pattern.test(host)) {
+        throw new Error(`Webhook IPv4 host is blocked by SSRF guard: ${host}`);
+      }
     }
   }
 

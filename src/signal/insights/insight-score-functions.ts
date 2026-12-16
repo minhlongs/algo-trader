@@ -71,7 +71,7 @@ export class DefaultDirectionalMagnitudeScorer implements InsightScoreFunction {
  * prices represent probabilities in [0, 1].
  *
  * - predictedProb: uses `insight.predictedProbYes` (explicit P(YES)) when finite,
- *   else `1 - confidence` for DOWN / `confidence` for UP/FLAT, else `insight.referenceValue`.
+ *   else `entryProb` for FLAT, `1 - confidence` for DOWN, `confidence` for UP, else `entryProb`.
  * - brierScore: `(predictedProb - outcome)^2` in [0, 1] (lower is better),
  *   evaluated against `currentPrice` (exact 0/1 on settlement, mark-to-market otherwise).
  * - clvBps: `(currentPrice - entryProb) * 10_000` for UP, `(entryProb - currentPrice) * 10_000` for DOWN,
@@ -85,11 +85,13 @@ export class BinaryMarketBrierClvScorer implements InsightScoreFunction {
     const predictedProb =
       typeof insight.predictedProbYes === 'number' && Number.isFinite(insight.predictedProbYes)
         ? clamp01(insight.predictedProbYes)
-        : typeof insight.confidence === 'number' && Number.isFinite(insight.confidence)
-          ? insight.direction === 'DOWN'
-            ? 1 - clamp01(insight.confidence)
-            : clamp01(insight.confidence)
-          : entryProb;
+        : insight.direction === 'FLAT'
+          ? entryProb
+          : typeof insight.confidence === 'number' && Number.isFinite(insight.confidence)
+            ? insight.direction === 'DOWN'
+              ? 1 - clamp01(insight.confidence)
+              : clamp01(insight.confidence)
+            : entryProb;
 
     const brierScore = (predictedProb - effectiveCloseProb) ** 2;
 

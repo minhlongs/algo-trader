@@ -12,6 +12,7 @@ import { requireTier } from '../../middleware/feature-gate';
 import {
   InsightManager,
   createInitialInsightScore,
+  liveInsightManager,
   type Insight,
 } from '../../../signal/insights';
 
@@ -67,7 +68,7 @@ function toInsight(input: z.infer<typeof insightInputSchema>): Insight {
  * Factory for RaaS Insights router (injectable InsightManager for unit tests).
  */
 export function createRaasInsightsRouter(
-  manager: InsightManager = new InsightManager(),
+  manager: InsightManager = liveInsightManager,
 ): Router {
   const router: Router = Router();
 
