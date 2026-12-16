@@ -177,7 +177,7 @@ describe('subscriberPnlRouter', () => {
       const res = await request(app()).get('/sub-999/pnl');
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe('db down');
+      expect(res.body.error).toBe('Failed to retrieve subscriber P&L');
     });
   });
 
@@ -213,7 +213,7 @@ describe('subscriberPnlRouter', () => {
       const res = await request(app()).get('/sub-999/equity');
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe('equity failed');
+      expect(res.body.error).toBe('Failed to retrieve subscriber equity curve');
     });
   });
 
@@ -232,7 +232,7 @@ describe('subscriberPnlRouter', () => {
       const res = await request(app()).get('/sub-999/activity');
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe('activity failed');
+      expect(res.body.error).toBe('Failed to retrieve subscriber activity');
     });
   });
 
@@ -262,7 +262,7 @@ describe('subscriberPnlRouter', () => {
       const res = await request(app()).get('/sub-999/trades');
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe('breakdown failed');
+      expect(res.body.error).toBe('Failed to retrieve subscriber trades');
     });
   });
 });
