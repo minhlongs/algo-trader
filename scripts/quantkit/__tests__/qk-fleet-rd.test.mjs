@@ -192,6 +192,48 @@ test('normalizer + dossier builder enforce 5 anti-overfit gates (dedup, BUG_P0 f
 
     const canary = buildCanaryComparison(norm.nodeSummaries);
     assert.equal(canary.control.nodeId, 'node1-local');
+
+    // Profitable arm (meanPnlUsd > 0, ci95UpperUsd > 0, uniqueN = 35) with noisy negative CLV must NOT trigger false CALIBRATION_DRIFT
+    const profitableEvents = Array.from({ length: 35 }, (_, i) => ({
+      eventId: `prof-${i}`,
+      dedupKey: `polykit:mkt-prof-${i}:crypto-candle-favorite-maker:YES`,
+      kit: 'polykit',
+      strategyArm: 'crypto-candle-favorite-maker',
+      regimeBucket: 'POLY_MARKET',
+      eventType: 'TRADE_CLOSED',
+      severity: 'STAT_DRIFT',
+      metrics: { pnlUsd: i % 5 === 0 ? -0.5 : 0.4, clvBps: -1200 },
+    }));
+    const profRes = buildResearchDossier({
+      events: profitableEvents,
+      nodeSummaries: norm.nodeSummaries,
+      lakeDir,
+      ledgerPath,
+      now,
+    });
+    assert.equal(profRes.dossier.statDriftClusters.length, 0, 'profitable arm with negative CLV must not fire false CALIBRATION_DRIFT');
+
+    // Losing arm (meanPnlUsd < 0, ci95UpperUsd >= 0 due to high variance, avgClvBps < -50, uniqueN = 35) MUST still fire CALIBRATION_DRIFT
+    const losingHighVarEvents = Array.from({ length: 35 }, (_, i) => ({
+      eventId: `cal-${i}`,
+      dedupKey: `polykit:mkt-cal-${i}:noisy-losing-arm:YES`,
+      kit: 'polykit',
+      strategyArm: 'noisy-losing-arm',
+      regimeBucket: 'POLY_MARKET',
+      eventType: 'TRADE_CLOSED',
+      severity: 'STAT_DRIFT',
+      metrics: { pnlUsd: i % 2 === 0 ? -1.2 : 1.0, clvBps: -120 },
+    }));
+    const calRes = buildResearchDossier({
+      events: losingHighVarEvents,
+      nodeSummaries: norm.nodeSummaries,
+      lakeDir,
+      ledgerPath,
+      now,
+    });
+    assert.equal(calRes.dossier.statDriftClusters.length, 1);
+    assert.equal(calRes.dossier.statDriftClusters[0].rootCauseTag, 'CALIBRATION_DRIFT');
+    assert.equal(calRes.dossier.statDriftClusters[0].uniqueN, 35);
     assert.equal(canary.canaries.length, 1);
     assert.equal(canary.canaries[0].nodeId, 'thong');
     const md = renderDigestMarkdown(dossier, canary);

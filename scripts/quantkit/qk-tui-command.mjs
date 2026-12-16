@@ -42,6 +42,16 @@ export function buildDataTrustBadges(state, liveCtx = {}, nowMs = Date.now()) {
   const ccD = liveCtx.ccDetail || {};
   const d = state?.dossier || {};
   const polyTrust = classifyAgeTrust(polyD.daemonUpdatedAtMs, nowMs);
+  const hfAgeTrust = classifyAgeTrust(hfD.heartbeatTsMs, nowMs);
+  const hfTrust = hfD.policyDisabled && (hfAgeTrust.label === 'STALE' || hfAgeTrust.label === 'DEAD' || hfAgeTrust.label === 'NONE')
+    ? { label: 'DISABLED', age: hfAgeTrust.age, colorKey: 'muted' }
+    : hfAgeTrust;
+  const ccAgeTrust = classifyAgeTrust(ccD.updatedAtMs, nowMs);
+  const ccTrust = state?.cashclaw?.frozenPaperLab !== false
+    ? { label: 'FROZEN', age: formatCompactAge(ccD.updatedAtMs, nowMs), colorKey: 'muted' }
+    : (ccD.policyDisabled && (ccAgeTrust.label === 'STALE' || ccAgeTrust.label === 'DEAD' || ccAgeTrust.label === 'NONE')
+      ? { label: 'DISABLED', age: ccAgeTrust.age, colorKey: 'muted' }
+      : ccAgeTrust);
   return {
     poly: polyTrust,
     hud: polyD.hudLegacyReplaced
@@ -49,11 +59,9 @@ export function buildDataTrustBadges(state, liveCtx = {}, nowMs = Date.now()) {
         ? { label: 'DAEMON', age: polyTrust.age, colorKey: 'accent' }
         : polyTrust)
       : classifyAgeTrust(polyD.hudUpdatedAtMs, nowMs),
-    hf: classifyAgeTrust(hfD.heartbeatTsMs, nowMs),
+    hf: hfTrust,
     dossier: classifyAgeTrust(d.generatedAtMs, nowMs),
-    cc: state?.cashclaw?.frozenPaperLab !== false
-      ? { label: 'FROZEN', age: formatCompactAge(ccD.updatedAtMs, nowMs), colorKey: 'muted' }
-      : classifyAgeTrust(ccD.updatedAtMs, nowMs),
+    cc: ccTrust,
   };
 }
 
@@ -94,11 +102,23 @@ export function buildGateMatrix(state, liveCtx = {}) {
   };
 }
 
+export function filterActiveDriftClusters(clusters, state, liveCtx = {}) {
+  const arr = (Array.isArray(clusters) ? clusters : []).filter((x) => x && typeof x === 'object');
+  const hfDisabled = Boolean(liveCtx?.hfDetail?.policyDisabled);
+  const ccDisabled = Boolean(liveCtx?.ccDetail?.policyDisabled) || state?.cashclaw?.frozenPaperLab !== false;
+  return arr.filter((x) => {
+    const kit = String(x.kit || '').trim().toLowerCase();
+    if (hfDisabled && (kit === 'hyperforestkit' || kit === 'hyperforest')) return false;
+    if (ccDisabled && (kit === 'cashclawkit' || kit === 'cashclaw')) return false;
+    return true;
+  });
+}
+
 export function buildCommanderVerdict(state, liveCtx = {}, lang = 'bi') {
   const isEn = lang === 'en';
   const d = state?.dossier || {};
   const bugs = (Array.isArray(d.fastTrackBugsP0) ? d.fastTrackBugsP0 : []).filter((b) => b && typeof b === 'object');
-  const drift = (Array.isArray(d.statDriftClusters) ? d.statDriftClusters : []).filter((x) => x && typeof x === 'object');
+  const drift = filterActiveDriftClusters(d.statDriftClusters, state, liveCtx);
   const staleNodes = (Array.isArray(state?.nodes) ? state.nodes : []).filter((n) => n && n.ageLevel === 'CRITICAL');
   const gates = buildGateMatrix(state, liveCtx);
   const riskTag = state?.isLive ? 'LIVE RISK' : '$0 Real Risk';
@@ -157,9 +177,18 @@ export function buildSeverityTape(state, liveCtx = {}, { filterMode = 'exc', ord
     msg: e.message,
   }));
 
+  const activeDrift = filterActiveDriftClusters(d.statDriftClusters, state, liveCtx);
   const excRows = [
     ...(Array.isArray(d.fastTrackBugsP0) ? d.fastTrackBugsP0 : []).filter((b) => b && typeof b === 'object').map((b) => ({ sev: `${p.red}[P0]${p.reset}`, src: `${b.kit || 'kit'}/${b.nodeId || 'node'}`, ev: String(b.eventType || 'BUG'), msg: `${b.rootCauseTag || 'EXECUTION_BUG'} · Press [4] R&D Dossier` })),
-    ...(Array.isArray(d.statDriftClusters) ? d.statDriftClusters : []).filter((x) => x && typeof x === 'object').map((x) => ({ sev: `${p.amber}[DRIFT]${p.reset}`, src: `${x.kit || 'kit'}/${x.strategyArm || 'arm'}`, ev: 'STAT_DRIFT', msg: `N=${x.n ?? '?'} CI95<0 · Press [4] R&D` })),
+    ...activeDrift.map((x) => {
+      const nVal = toFinite(x.uniqueN, toFinite(x.n, '?'));
+      const ci95 = toFinite(x.ci95UpperUsd, null);
+      const clv = toFinite(x.avgClvBps, null);
+      const reason = ci95 !== null && ci95 < 0
+        ? 'CI95<0'
+        : (clv !== null ? `CLV ${clv.toFixed(0)}bp` : 'DRIFT');
+      return { sev: `${p.amber}[DRIFT]${p.reset}`, src: `${x.kit || 'kit'}/${x.strategyArm || 'arm'}`, ev: String(x.rootCauseTag || 'STAT_DRIFT'), msg: `N=${nVal} ${reason} · Press [4] R&D` };
+    }),
     ...lintRows,
     ...(Array.isArray(d.nearMissClusters) ? d.nearMissClusters : []).filter((m) => m && typeof m === 'object').map((m) => ({ sev: `${p.amber}[MISS]${p.reset}`, src: `HF/${m.symbol || m.instrument || 'pair'}`, ev: 'HIGH_EDGE_VETO', msg: `Peak +${Number(m.maxObservedEdgeBps || 0).toFixed(2)}bp (book too thin)` })),
   ];

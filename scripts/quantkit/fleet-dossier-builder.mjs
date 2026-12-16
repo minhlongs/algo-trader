@@ -157,7 +157,8 @@ export function buildResearchDossier({
       suppressedCooldown.push({ kit, strategyArm, uniqueN: stats.uniqueN, reason: 'ARM_COOLDOWN_72H' });
       continue;
     }
-    const statSignificantLoss = stats.uniqueN >= minStatN && (stats.ci95UpperUsd < 0 || (stats.avgClvBps !== null && stats.avgClvBps < -50));
+    const statSignificantLoss = stats.uniqueN >= minStatN
+      && (stats.ci95UpperUsd < 0 || (stats.meanPnlUsd < 0 && stats.avgClvBps !== null && stats.avgClvBps < -50));
     if (!statSignificantLoss) {
       suppressedVariance.push({ kit, strategyArm, eventType, uniqueN: stats.uniqueN, minRequiredN: minStatN });
       continue;

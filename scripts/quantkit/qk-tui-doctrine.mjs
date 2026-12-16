@@ -6,7 +6,7 @@
  */
 
 import { fmtSignedUsd } from './qk-tui-bento.mjs';
-import { buildCommanderVerdict, buildDataTrustBadges, buildGateMatrix } from './qk-tui-command.mjs';
+import { buildCommanderVerdict, buildDataTrustBadges, buildGateMatrix, filterActiveDriftClusters } from './qk-tui-command.mjs';
 
 const ROLE_LABELS = Object.freeze({ CHINH: { vi: 'CHÍNH', en: 'MAIN' }, KY: { vi: 'KỲ', en: 'FLANK' }, HAU_BI: { vi: 'HẬU BỊ', en: 'RESERVE' } });
 
@@ -20,6 +20,7 @@ export function deriveUnitPosture(u, nowMs = Date.now(), lang = 'bi') {
   const unit = u && typeof u === 'object' ? u : {};
   const isEn = lang === 'en';
   if (unit.killAllActive || unit.killFlag || unit.paused || unit.frozen || (Number(unit.anBinhUntilMs) > nowMs)) return { code: 'AN_BINH', label: isEn ? 'HOLD ($0)' : 'ÁN BINH ($0)', colorKey: 'muted' };
+  if (unit.policyDisabled && unit.trustLabel !== 'LIVE' && unit.trustLabel !== 'SYNC') return { code: 'STANDBY', label: isEn ? 'STANDBY (OFF)' : 'NGHỈ (TẮT)', colorKey: 'muted' };
   if (unit.trustLabel === 'STALE' || unit.trustLabel === 'DEAD') return { code: 'BLIND', label: isEn ? 'BLIND' : 'MẤT LIÊN LẠC', colorKey: 'red' };
   if ((Number(unit.openCount) || 0) > 0 && (Number(unit.p0Count) || 0) === 0) return { code: 'ACTIVE', label: isEn ? `ACTIVE (${unit.openCount})` : `XUẤT KÍCH (${unit.openCount})`, colorKey: 'green' };
   if ((Number(unit.probeCount) || 0) > 0) return { code: 'PROBE', label: isEn ? 'SHADOW PROBE' : 'THỬ HƯ THỰC', colorKey: 'accent' };
@@ -57,8 +58,8 @@ function buildUnitSnapshot(manifest, state, liveCtx, gates, trust, nowMs, lang) 
     const hf = liveCtx.hfDetail || {};
     const rec = hf.records || {};
     const posture = deriveUnitPosture({
-      killAllActive: state?.killAllActive, killFlag: hf.killFlag, openCount: hf.openPairsCount,
-      probeCount: hf.cycles, p0Count: gates.hf.p0, trustLabel: trust.hf.label,
+      killAllActive: state?.killAllActive, killFlag: hf.killFlag, policyDisabled: Boolean(hf.policyDisabled),
+      openCount: hf.openPairsCount, probeCount: hf.cycles, p0Count: gates.hf.p0, trustLabel: trust.hf.label,
     }, nowMs, lang);
     return {
       id, unitLabel: `${unitLabel} ${tabKey}`.trim(), roleCode, roleLabel, theater, posture,
@@ -74,7 +75,8 @@ function buildUnitSnapshot(manifest, state, liveCtx, gates, trust, nowMs, lang) 
     const cc = liveCtx.ccDetail || {};
     const posture = deriveUnitPosture({
       killAllActive: state?.killAllActive, frozen: state?.cashclaw?.frozenPaperLab !== false,
-      paused: cc.pauseFlag || cc.killSwitchTriggered, anBinhUntilMs: cc.anBinhUntilMs, trustLabel: trust.cc.label,
+      paused: cc.pauseFlag || cc.killSwitchTriggered, policyDisabled: Boolean(cc.policyDisabled),
+      anBinhUntilMs: cc.anBinhUntilMs, trustLabel: trust.cc.label,
     }, nowMs, lang);
     return {
       id, unitLabel: `${unitLabel} ${tabKey}`.trim(), roleCode, roleLabel, theater, posture,
@@ -105,7 +107,7 @@ export function buildDoctrineLessons(state, liveCtx, gates, lang = 'bi') {
   const gHf = gates?.hf && typeof gates.hf === 'object' ? gates.hf : { ready: false, roundTrips: 0 };
   const d = state?.dossier || {};
   const bugs = (Array.isArray(d.fastTrackBugsP0) ? d.fastTrackBugsP0 : []).filter((b) => b && typeof b === 'object');
-  const drift = (Array.isArray(d.statDriftClusters) ? d.statDriftClusters : []).filter((x) => x && typeof x === 'object');
+  const drift = filterActiveDriftClusters(d.statDriftClusters, state, ctx);
   const staleNodes = (Array.isArray(state?.nodes) ? state.nodes : []).filter((n) => n && n.ageLevel === 'CRITICAL');
   const hfCoins = (Array.isArray(ctx.hfDetail?.coins) ? ctx.hfDetail.coins : []).filter((c) => c && typeof c === 'object');
   const topVeto = hfCoins.find((c) => c.vetoShort && c.vetoShort !== 'PASS');
@@ -183,7 +185,7 @@ export function buildWarRoomModel(state, liveCtx = {}, manifests = null, lang = 
   const triage = state?.triage || { activeDispatches: [], issues24h: 0, staleStreaks: {} };
   const activeCount = Array.isArray(triage.activeDispatches) ? triage.activeDispatches.length : 0;
   const p0Count = Array.isArray(state?.dossier?.fastTrackBugsP0) ? state.dossier.fastTrackBugsP0.length : 0;
-  const driftCount = Array.isArray(state?.dossier?.statDriftClusters) ? state.dossier.statDriftClusters.length : 0;
+  const driftCount = filterActiveDriftClusters(state?.dossier?.statDriftClusters, state, ctx).length;
   const hasCriticalNode = (Array.isArray(state?.nodes) ? state.nodes : []).some((n) => n && n.ageLevel === 'CRITICAL');
   const maxStaleStreak = Object.values(triage.staleStreaks || {}).reduce((mx, v) => Math.max(mx, Number(v) || 0), 0);
   const agents = {

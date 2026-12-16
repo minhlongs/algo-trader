@@ -201,8 +201,18 @@ describe('REA Binary Universe & Positional Settlement', () => {
     expect(isSportsPropMarketQuestion('Will H5N1 spread to human-to-human transmission?')).toBe(false);
     expect(isQwenGpuExcludedMarketQuestion('Spread: Spurs (-4.5)')).toBe(true);
     expect(isQwenGpuExcludedMarketQuestion('Nuggets vs. Trail Blazers: O/U 233.5')).toBe(true);
+    expect(isQwenGpuExcludedMarketQuestion('Hyperliquid Up or Down - December 16, 3:05AM-3:10AM ET')).toBe(true);
+    expect(isQwenGpuExcludedMarketQuestion('BNB Up or Down - December 16, 3:15AM-3:20AM ET')).toBe(true);
+    expect(isQwenGpuExcludedMarketQuestion('Natural Gas Up or Down - December 16, 3:00AM-3:15AM ET')).toBe(true);
+    expect(isQwenGpuExcludedMarketQuestion('WTI Crude Oil Up or Down - December 16, 3:15AM-3:30AM ET')).toBe(true);
+    expect(isQwenGpuExcludedMarketQuestion('Gold Up or Down - December 16, 3:15AM-3:30AM ET')).toBe(true);
+    expect(isQwenGpuExcludedMarketQuestion('Silver 15m close higher?')).toBe(true);
     expect(isQwenGpuExcludedMarketQuestion('Will the 2Y-10Y Treasury yield spread invert?')).toBe(false);
     expect(isQwenGpuExcludedMarketQuestion('Will Fed cut rates in January?')).toBe(false);
+    expect(isQwenGpuExcludedMarketQuestion('Will Gold hit $3,000 by December 2026?')).toBe(false);
+    expect(isQwenGpuExcludedMarketQuestion('Will Gold ETF inflows exceed $5M in December?')).toBe(false);
+    expect(isQwenGpuExcludedMarketQuestion('Will WTI Crude Oil exceed $100 in 2026?')).toBe(false);
+    expect(isQwenGpuExcludedMarketQuestion('Will "Avengers: Doomsday" Opening Weekend Box Office be at least $200M?')).toBe(false);
     expect(isCryptoCandleMarketQuestion('Bitcoin Up or Down 15m')).toBe(true);
     expect(isCryptoCandleMarketQuestion('Will Bitcoin reach $100k?')).toBe(false);
   });
