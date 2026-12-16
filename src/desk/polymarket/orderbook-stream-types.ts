@@ -40,6 +40,11 @@ export interface RawWsEvent {
   new_tick_size?: string;
   old_tick_size?: string;
   tick_size?: string;
+  publisher_epoch?: string | number;
+  epoch?: string | number;
+  seq?: number;
+  sequence?: number;
+  timestamp?: string | number;
   data?: RawBookEvent | RawTradeEvent | unknown;
   [key: string]: unknown;
 }
@@ -51,4 +56,8 @@ export interface ParsedEvent {
   lastTradePrice?: number;
   volume24h?: number;
   tickSizeMicro?: number;
+  eventType?: 'book' | 'price_change' | 'trade' | 'tick_size_change';
+  publisherEpoch?: string | number;
+  seq?: number;
+  timestampMs?: number;
 }

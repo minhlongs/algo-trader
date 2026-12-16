@@ -14,6 +14,7 @@ import {
   resolveAuthoritativeTickSizeMicro,
 } from './orderbook-stream-parse';
 import { handleDisconnect, type OrderBookStreamReconnectCtx } from './orderbook-stream-reconnect';
+import type { PolyBookIntegrityGate } from './poly-book-integrity';
 
 /** Structural view of the OrderBookStream facade that ws handlers need. */
 export interface OrderBookStreamWsCtx {
@@ -23,6 +24,7 @@ export interface OrderBookStreamWsCtx {
   lastPrices: Map<string, { bestBid: number; bestAsk: number }>;
   wsTickSizeMicroByToken: Map<string, number>;
   tickSizeMicroByToken: Map<string, number>;
+  bookIntegrityGate?: PolyBookIntegrityGate;
   eventBus: TradingEventBus;
   reconnectAttempts: number;
   closed: boolean;
@@ -62,6 +64,7 @@ export function setupWebSocketHandlers(ctx: OrderBookStreamWsCtx): void {
 export function onOpen(ctx: OrderBookStreamWsCtx): void {
   logger.info('[OrderBookStream] Connected to Polymarket CLOB WebSocket');
   ctx.reconnectAttempts = 0;
+  ctx.bookIntegrityGate?.onReconnect();
   startHeartbeat(ctx);
 
   if (ctx.ws && ctx.ws.readyState === WebSocket.OPEN && ctx.subscribedTokenIds.size > 0) {
@@ -85,6 +88,16 @@ export function onMessage(ctx: OrderBookStreamWsCtx, raw: string): void {
     const events = parseWsMessage(raw);
     for (const event of events) {
       if (!ctx.subscribedTokenIds.has(event.tokenId)) continue;
+      if (ctx.bookIntegrityGate && (event.eventType === 'book' || event.eventType === 'price_change')) {
+        const decision = ctx.bookIntegrityGate.evaluate({
+          assetId: event.tokenId,
+          kind: event.eventType,
+          publisherEpoch: event.publisherEpoch,
+          seq: event.seq,
+          timestampMs: event.timestampMs,
+        });
+        if (!decision.accepted) continue;
+      }
       if (event.tickSizeMicro !== undefined && event.tickSizeMicro > 0) {
         const prevWs = ctx.wsTickSizeMicroByToken.get(event.tokenId);
         const finerWs = prevWs !== undefined ? Math.min(prevWs, event.tickSizeMicro) : event.tickSizeMicro;
