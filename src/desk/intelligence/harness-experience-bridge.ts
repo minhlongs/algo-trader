@@ -25,9 +25,9 @@ const DEFAULT_MAX_PROMPT_CHARS = 1200;
 
 let sharedLibrary: ExperienceLibrary | null = null;
 
-/** Strip ASCII control chars / newlines and collapse whitespace to prevent prompt injection. */
+/** Strip ASCII control chars, newlines, and angle brackets to prevent prompt/delimiter injection. */
 export function sanitizePromptText(value: string): string {
-  return value.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return value.replace(/[\x00-\x1f\x7f<>]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function formatFinite(value: number, digits: number, scale = 1): string {
