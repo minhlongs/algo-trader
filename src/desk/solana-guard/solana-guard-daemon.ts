@@ -83,7 +83,7 @@ export function buildSolanaTripwireRules(
         if (
           ctx.position.entryLiquidityUsd <= 0 ||
           !Number.isFinite(ctx.currentLiquidityUsd) ||
-          ctx.currentLiquidityUsd <= 0
+          ctx.currentLiquidityUsd < 0
         ) {
           return false;
         }
@@ -122,7 +122,7 @@ export function buildSolanaTripwireRules(
         if (
           ctx.position.entryPriceUsd <= 0 ||
           !Number.isFinite(ctx.currentPriceUsd) ||
-          ctx.currentPriceUsd <= 0
+          ctx.currentPriceUsd < 0
         ) {
           return false;
         }
@@ -385,10 +385,10 @@ export class SolanaGuardDesk {
 
         const rawPrice =
           pair?.priceUsd !== undefined ? Number(pair.priceUsd) : Number.NaN;
-        const hasValidPrice = Number.isFinite(rawPrice) && rawPrice > 0;
+        const hasValidPrice = Number.isFinite(rawPrice) && rawPrice >= 0;
         const rawLiquidity =
           pair?.liquidity?.usd !== undefined ? Number(pair.liquidity.usd) : Number.NaN;
-        const hasValidLiquidity = Number.isFinite(rawLiquidity) && rawLiquidity > 0;
+        const hasValidLiquidity = Number.isFinite(rawLiquidity) && rawLiquidity >= 0;
 
         if (!hasValidPrice || !hasValidLiquidity) {
           logger.warn(
@@ -464,11 +464,13 @@ export class SolanaGuardDesk {
             ? position.tokenAmount / 2
             : position.tokenAmount;
 
-        const fallbackScreenPriceUsd = hasValidPrice
-          ? currentPriceUsd
-          : position.entryPriceUsd;
+        const fallbackScreenPriceUsd =
+          hasValidPrice && currentPriceUsd > 0 ? currentPriceUsd : 0;
         let sellFill: Awaited<ReturnType<JupiterQuotePaperExecutor['simulateSell']>>;
         try {
+          if (fallbackScreenPriceUsd <= 0) {
+            throw new Error('Market price unavailable or zero');
+          }
           sellFill = await this.paperExecutor.simulateSell({
             mint: position.mint,
             tokenAmount: sellTokens,
@@ -478,14 +480,16 @@ export class SolanaGuardDesk {
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
           logger.warn(
-            `Jupiter simulateSell failed for ${position.symbol} (${position.mint}): ${message}; falling back to screen price with reaction-delay haircut`,
+            `Jupiter simulateSell failed for ${position.symbol} (${position.mint}): ${message}; falling back to conservative exit fill`,
           );
           const reactionDelaySlippagePct = Math.min(
             50,
             (this.config.reactionDelaySec / 15) * 2,
           );
           const effectivePriceUsd =
-            fallbackScreenPriceUsd * (1 - reactionDelaySlippagePct / 100);
+            fallbackScreenPriceUsd > 0
+              ? fallbackScreenPriceUsd * (1 - reactionDelaySlippagePct / 100)
+              : 0;
           const priorityFeeUsd =
             this.config.priorityFeeSol * FALLBACK_SOL_PRICE_USD;
           const notionalUsd = Math.max(

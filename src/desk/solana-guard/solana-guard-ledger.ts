@@ -119,6 +119,9 @@ export class SolanaGuardLedger {
         return current;
       }
       const existing = current[idx] as OpenPosition;
+      if (existing.halfSold) {
+        return current;
+      }
       const updatedPos: OpenPosition = {
         ...existing,
         tokenAmount: existing.tokenAmount / 2,
