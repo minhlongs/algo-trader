@@ -7,6 +7,21 @@ export const BARRIER_MIN_TENOR_HOURS = 6;
 export const BARRIER_MAX_TENOR_HOURS = 72;
 export const DEFAULT_STUDENT_T_DOF = 5;
 export const BARRIER_STRATEGY_ARM = 'barrier-vol-quant';
+/** Broadie-Glasserman-Kou discrete barrier continuity constant: -zeta(1/2) / sqrt(2*pi). */
+export const BGK_CONTINUITY_BETA = 0.582597;
+
+/**
+ * Exact closed-form CDF of the standard Student-t distribution with dof = 5.
+ * For standardized z-score with unit variance, pass `t = z * sqrt(5 / 3)`.
+ */
+export function studentT5Cdf(t: number): number {
+  if (Number.isNaN(t)) return Number.NaN;
+  if (!Number.isFinite(t)) return t > 0 ? 1 : 0;
+  const u = t / Math.sqrt(5);
+  const inv = 1 / (1 + u * u);
+  const cdf = 0.5 + (Math.atan(u) + u * inv * (1 + (2 / 3) * inv)) / Math.PI;
+  return Math.min(1, Math.max(0, cdf));
+}
 
 export interface BarrierTenorCheck {
   eligible: boolean;
@@ -23,6 +38,8 @@ export interface AnchoredVolInput {
 
 export interface AnchoredVolResult {
   annualVol: number;
+  /** Variance-matched blended base volatility (before linear Student-t multiplier), clamped to [0.35, 2.0]. */
+  blendedBaseAnnualVol: number;
   sigma1mAnnual: number;
   parkinson24hAnnual: number | null;
   impliedVolAnnual: number | null;
@@ -114,9 +131,11 @@ export function computeAnchoredAnnualizedVol(input: AnchoredVolInput): AnchoredV
 
   const rawAnchored = blendedBase * fatTailMultiplier;
   const annualVol = Math.min(2.0, Math.max(0.35, rawAnchored));
+  const blendedBaseAnnualVol = Math.min(2.0, Math.max(0.35, blendedBase));
 
   return {
     annualVol: Number(annualVol.toFixed(6)),
+    blendedBaseAnnualVol: Number(blendedBaseAnnualVol.toFixed(6)),
     sigma1mAnnual: Number(sigma1mAnnual.toFixed(6)),
     parkinson24hAnnual: parkinson24hAnnual !== null ? Number(parkinson24hAnnual.toFixed(6)) : null,
     impliedVolAnnual: validIv !== null ? Number(validIv.toFixed(6)) : null,

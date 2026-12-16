@@ -15,6 +15,7 @@ import { logger } from '../../shared/utils/logger';
 import type { FairValueRow, PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
 import type { GammaBinaryMarket } from './qwen-batch-runner';
 import { DEFAULT_POLY_HANDOFF_PATH, readPolySessionHandoff } from './poly-realtime-streamer-handoff';
+import { createEmptyExternalVolMap, type ExternalVolByAsset } from './poly-barrier-external-vol';
 import { resolveStarvationMode } from './poly-realtime-streamer-starvation';
 import type { BatchBooksFetcher, BrainTask, TrackedMarket } from './poly-realtime-streamer-types';
 import type {
@@ -91,6 +92,9 @@ export class StreamerCore {
   protected readonly barrierBrainCooldown = new Map<string, number>();
   protected readonly externalFairByCondition = new Map<string, { fairYes: number; updatedAt: number; source: string }>();
   protected lastAnchorScanAt = 0;
+  protected weatherSameDayActive = false;
+  protected lastExternalVolFetchAt = 0;
+  protected barrierExternalVol: ExternalVolByAsset = createEmptyExternalVolMap(0);
   protected lastWalCheckpointAt = 0;
   protected readonly seenHeadlines = new Map<string, Set<string>>();
 

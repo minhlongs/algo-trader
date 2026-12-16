@@ -6,7 +6,9 @@
  * (EVERGREEN-MOD-POLY-REALTIME-STREAMER). Pure math — no I/O.
  */
 import {
+  BGK_CONTINUITY_BETA,
   computeAnchoredAnnualizedVol,
+  studentT5Cdf,
   type AnchoredVolInput,
 } from './poly-barrier-vol-anchor';
 import type {
@@ -252,11 +254,17 @@ export function computeCryptoBarrierProbYes(
     return null;
   }
 
-  const annualVol = volAnchor
-    ? computeAnchoredAnnualizedVol({ sigma1m, ...volAnchor }).annualVol
+  const anchored = volAnchor ? computeAnchoredAnnualizedVol({ sigma1m, ...volAnchor }) : null;
+  // When volAnchor is active, use exact Student-t (dof=5) CDF on the variance-matched
+  // blended base volatility (avoiding multiply-clamp-divide distortion) + BGK 1m continuity shift.
+  const baseAnnualVol = anchored
+    ? anchored.blendedBaseAnnualVol
     : Math.min(1.5, Math.max(0.35, sigma1m * Math.sqrt(525_600)));
-  const sigmaT = annualVol * Math.sqrt(spec.hoursLeft / 8_760);
+  const sigmaT = baseAnnualVol * Math.sqrt(spec.hoursLeft / 8_760);
   if (!(sigmaT > 0.002)) return null;
+
+  const tailCdf = (z: number): number =>
+    anchored ? studentT5Cdf(z * Math.sqrt(5 / 3)) : normCdf(z);
 
   if (spec.isTouchBarrier) {
     if (
@@ -265,13 +273,16 @@ export function computeCryptoBarrierProbYes(
     ) {
       return null;
     }
-    const logDist = Math.abs(Math.log(spotPrice / spec.strike));
-    const pTouch = 2 * normCdf(-logDist / sigmaT);
+    const rawLogDist = Math.abs(Math.log(spotPrice / spec.strike));
+    // Broadie-Glasserman-Kou discrete 1m monitoring continuity shift: beta * sigma * sqrt(dt)
+    const bgkShift = anchored ? BGK_CONTINUITY_BETA * (baseAnnualVol / Math.sqrt(525_600)) : 0;
+    const logDist = rawLogDist + bgkShift;
+    const pTouch = 2 * tailCdf(-logDist / sigmaT);
     return Number(Math.min(0.95, Math.max(0.05, pTouch)).toFixed(4));
   }
 
   const d2 = (Math.log(spotPrice / spec.strike) - 0.5 * sigmaT * sigmaT) / sigmaT;
-  const pAbove = normCdf(d2);
+  const pAbove = tailCdf(d2);
   const pYes = spec.direction === 'ABOVE' ? pAbove : 1 - pAbove;
   return Number(Math.min(0.95, Math.max(0.05, pYes)).toFixed(4));
 }

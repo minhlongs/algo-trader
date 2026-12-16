@@ -69,6 +69,7 @@ describe('Sprint 1 (80% -> 90%): P1 Starvation Fix, Real Maker Ambush Sweep, 3 E
     internal.sigma1m.BTC = 0.001;
 
     const tm = makeTrackedMarket({
+      endDateIso: new Date(now + 36 * 3_600_000).toISOString(),
       barrierSpec: {
         asset: 'BTC',
         strike: 46_000,
@@ -177,6 +178,8 @@ describe('Sprint 1 (80% -> 90%): P1 Starvation Fix, Real Maker Ambush Sweep, 3 E
         makeTrackedMarket({
           conditionId: '0xcond-fed',
           question: 'Will Federal Reserve cut interest rate in December 2026?',
+          description:
+            'Resolves YES if the Federal Open Market Committee announces a reduction in the target federal funds rate at its December 2026 meeting per official federalreserve.gov release.',
           endDateIso: '2026-12-20T23:59:00Z',
           yesTokenId: 'tok-yes-fed',
           noTokenId: 'tok-no-fed',

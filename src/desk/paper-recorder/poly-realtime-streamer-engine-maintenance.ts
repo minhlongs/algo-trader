@@ -9,6 +9,7 @@
 import { logger } from '../../shared/utils/logger';
 import { clobClient } from '../polymarket/clob-client';
 import { GammaClientImpl } from '../polymarket/strategy-runner-types';
+import { fetchBarrierExternalVolSnapshot, mergeBarrierExternalVol } from './poly-barrier-external-vol';
 import { sweepAndFillMakerAmbushes } from './poly-binh-phap-ambush';
 import {
   buildDaemonAmbushProbes,
@@ -93,6 +94,15 @@ export class StreamerMaintenance extends StreamerBrain {
     }
     pruneDaemonMaps(this.externalFairByCondition, this.barrierBrainCooldown, now);
     if (this.makerOnly) {
+      if (!this.isPaused() && now - this.lastExternalVolFetchAt >= 5 * 60_000) {
+        this.lastExternalVolFetchAt = now;
+        try {
+          const fetchedVol = await fetchBarrierExternalVolSnapshot({ nowMs: now });
+          this.barrierExternalVol = mergeBarrierExternalVol(this.barrierExternalVol, fetchedVol);
+        } catch (err) {
+          logger.warn('[MAINT:ERR] Barrier external vol refresh failed (continues)', errCtx(err));
+        }
+      }
       try {
         const probes = buildDaemonAmbushProbes(
           this.marketsByCondition,
@@ -116,7 +126,8 @@ export class StreamerMaintenance extends StreamerBrain {
       } catch (err) {
         logger.warn('[MAINT:ERR] Resolution backfill failed (cycle continues)', errCtx(err));
       }
-      if (!this.isPaused() && now - this.lastAnchorScanAt >= 5 * 60_000) {
+      const anchorIntervalMs = this.weatherSameDayActive ? 2 * 60_000 : 5 * 60_000;
+      if (!this.isPaused() && now - this.lastAnchorScanAt >= anchorIntervalMs) {
         this.lastAnchorScanAt = now;
         try {
           const summary = await runDaemonAnchorScanners(
@@ -131,6 +142,7 @@ export class StreamerMaintenance extends StreamerBrain {
               deps: { negriskBundleShadow: this.getNegRiskBundleShadowDeps() },
             },
           );
+          this.weatherSameDayActive = Boolean(summary.weatherHasSameDayLead0);
           const negriskBundleSubmitted = summary.negriskBundleSubmitted ?? 0;
           const total =
             summary.weatherSubmitted +
