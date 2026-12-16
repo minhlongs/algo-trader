@@ -6,6 +6,7 @@
  * WS shock detector. Bodies verbatim from poly-realtime-streamer-engine.ts.
  */
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
+import { tryFastFillCandleAmbush } from './poly-binh-phap-ambush';
 import { isEligibleBarrierTenor } from './poly-barrier-vol-anchor';
 import {
   computeCryptoBarrierProbYes,
@@ -171,6 +172,32 @@ export class StreamerTick extends StreamerExecution {
 
     // 3b. Bot 4: mo-money REA Crypto Candle Favorite Maker (0ms, $1 uncapped shadow)
     if (tm.endDateIso && isCryptoCandleMarketQuestion(tm.question)) {
+      if (this.makerOnly) {
+        try {
+          if (tm.yesBestAsk !== null) {
+            const filledY = tryFastFillCandleAmbush(this.store, tm.conditionId, 'YES', tm.yesBestAsk, now);
+            if (filledY) {
+              this.openTrades.set(filledY.id, filledY);
+              this.logInfo(
+                `[MAKER:FAST_FILL] ${filledY.id} (crypto-candle-favorite-maker) YES $${filledY.size_usd} @${filledY.entry_price.toFixed(4)} | ${tm.question.slice(0, 58)}`,
+              );
+            }
+          }
+          if (tm.noBestAsk !== null) {
+            const filledN = tryFastFillCandleAmbush(this.store, tm.conditionId, 'NO', tm.noBestAsk, now);
+            if (filledN) {
+              this.openTrades.set(filledN.id, filledN);
+              this.logInfo(
+                `[MAKER:FAST_FILL] ${filledN.id} (crypto-candle-favorite-maker) NO $${filledN.size_usd} @${filledN.entry_price.toFixed(4)} | ${tm.question.slice(0, 58)}`,
+              );
+            }
+          }
+        } catch (err) {
+          this.logInfo(
+            `[MAKER:FAST_FILL_ERR] ${tm.conditionId.slice(0, 12)} ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
       this.trackAsync(this.evaluateCryptoCandleBot(tm, now));
     }
 
@@ -320,9 +347,9 @@ export class StreamerTick extends StreamerExecution {
     const bestBid = side === 'YES' ? yesBid : noBid;
     const bestAsk = side === 'YES' ? yesAsk : noAsk;
     if (bestBid === null || bestAsk === null) return;
-    // Slight favorite-longshot bias fair prob bump (+3.5% capped at 0.96) for late-window passive maker test
+    // Slight favorite-longshot bias fair prob bump (+3.5% capped at 0.98) for late-window passive maker test
     const favMid = side === 'YES' ? yesMid : 1 - yesMid;
-    const fairProbSide = Math.min(0.96, favMid + 0.035);
+    const fairProbSide = Math.min(0.98, favMid + 0.035);
     const sig = evaluateCryptoCandleFavoriteSignal({
       candleDurationSec,
       remainingSec,
@@ -355,11 +382,14 @@ export class StreamerTick extends StreamerExecution {
   }
 
   protected override onUniverseSynced(now: number): void {
-    // Run an immediate 0ms Bot 5 sweep on tracked Sports FLB markets with a live Gamma book
+    // Run an immediate 0ms sweep on tracked Sports FLB & Crypto Candle markets with a live Gamma book
     // so Stage-2 shadow ambushes are placed without waiting passively for a WS price tick.
     for (const tm of this.marketsByCondition.values()) {
-      if (tm.endDateIso && isSportsFlbMarketQuestion(tm.question)) {
+      if (!tm.endDateIso) continue;
+      if (isSportsFlbMarketQuestion(tm.question)) {
         this.trackAsync(this.evaluateSportsFlbBot(tm, now));
+      } else if (isCryptoCandleMarketQuestion(tm.question)) {
+        this.trackAsync(this.evaluateCryptoCandleBot(tm, now));
       }
     }
   }

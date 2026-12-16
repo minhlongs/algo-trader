@@ -120,7 +120,23 @@ export async function loadKalshiOpenMarkets(opts: LoadKalshiOpts = {}): Promise<
               : last !== null && last > 0
                 ? last
                 : null;
-          const title = [ev.title, m.title, m.yes_sub_title].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+          const closeTime = typeof m.close_time === 'string' ? m.close_time : null;
+          if (closeTime) {
+            const closeMs = Date.parse(closeTime);
+            // Skip far-future contracts (>60d, e.g. year-2099 markets) that never overlap active Polymarket books
+            if (Number.isFinite(closeMs) && closeMs > nowMs + 60 * 86_400_000) continue;
+          }
+          const rawParts = [ev.title, m.title, m.yes_sub_title]
+            .map((p) => String(p || '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          const dedupedParts: string[] = [];
+          for (const part of rawParts) {
+            const pLower = part.toLowerCase();
+            if (!dedupedParts.some((prev) => prev.toLowerCase().includes(pLower))) {
+              dedupedParts.push(part);
+            }
+          }
+          const title = dedupedParts.join(' ');
           collected.push({
             ticker,
             eventTicker: evTicker,
@@ -128,7 +144,7 @@ export async function loadKalshiOpenMarkets(opts: LoadKalshiOpts = {}): Promise<
             yesBid,
             yesAsk,
             yesMid,
-            closeTime: typeof m.close_time === 'string' ? m.close_time : null,
+            closeTime,
             observedAtMs: nowMs,
           });
         }

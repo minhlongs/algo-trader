@@ -10,6 +10,7 @@ import { attemptMakerOnlyDaemonEntry } from './poly-quant-daemon-maker-router';
 import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
 import { computeBestBid } from './poly-desk-inspector';
 import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
+import { UNCAPPED_REA_SHADOW_ARMS } from './poly-rea-fast-fail';
 import { round2, round4 } from './poly-realtime-streamer-quant';
 import type { EntryCandidate, EntryOutcome, TrackedMarket } from './poly-realtime-streamer-types';
 import type { PaperTradeRow } from './sqlite-paper-store';
@@ -73,6 +74,23 @@ export class StreamerExecution extends StreamerUniverse {
             trigger: candidate.triggerSource,
           },
         });
+      } else if (
+        UNCAPPED_REA_SHADOW_ARMS.has(candidate.strategyArm.trim().toLowerCase()) &&
+        outcome.reason !== 'existing_ambush_unchanged'
+      ) {
+        const vetoKey = `${candidate.strategyArm}:${candidate.conditionId}`;
+        const lastLog = this.reaVetoLogCooldown.get(vetoKey) ?? 0;
+        if (now - lastLog >= 15 * 60_000) {
+          if (this.reaVetoLogCooldown.size > 256) {
+            for (const [k, ts] of this.reaVetoLogCooldown.entries()) {
+              if (now - ts >= 15 * 60_000) this.reaVetoLogCooldown.delete(k);
+            }
+          }
+          this.reaVetoLogCooldown.set(vetoKey, now);
+          this.logInfo(
+            `[REA:VETO] ${candidate.strategyArm} ${candidate.conditionId.slice(0, 12)} reason=${outcome.reason} | ${candidate.question.slice(0, 58)}`,
+          );
+        }
       }
       return outcome;
     } finally {

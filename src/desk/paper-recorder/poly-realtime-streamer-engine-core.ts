@@ -87,6 +87,7 @@ export class StreamerCore {
   protected readonly cooldownMap = new Map<string, { at: number; pYes: number }>();
   protected readonly reauditCooldown = new Map<string, number>();
   protected readonly shockCooldown = new Map<string, number>();
+  protected readonly reaVetoLogCooldown = new Map<string, number>();
   protected readonly barrierBrainCooldown = new Map<string, number>();
   protected readonly externalFairByCondition = new Map<string, { fairYes: number; updatedAt: number; source: string }>();
   protected lastAnchorScanAt = 0;
