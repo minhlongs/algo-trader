@@ -8,6 +8,7 @@ import { clampCols, fitLine } from './qk-tui-primitives.mjs';
 import { buildBentoHeader, finalizeBentoRows, fmtSignedUsd, getPalette, joinHorizontal, renderBar, renderBox, renderBrailleSparkline, renderTable, splitWidths } from './qk-tui-bento.mjs';
 import { buildCommanderVerdict, buildDataTrustBadges, buildGateMatrix, buildSeverityTape, filterActiveDriftClusters, formatCompactAge } from './qk-tui-command.mjs';
 import { buildBlotterRows } from './qk-tui-blotter.mjs';
+import { formatFreshnessLine, readPolyDataFreshness } from './qk-tui-freshness.mjs';
 import { formatRateBadge } from './qk-tui-live.mjs';
 
 const fmtN = (n, d = 2) => (Number.isFinite(Number(n)) ? Number(n).toFixed(d) : 'n/a');
@@ -146,7 +147,7 @@ export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, com
   const lines = [...buildBentoHeader('poly', `${pal.accent}${pal.bold}[PAPER $0]${pal.reset}`, timeStr, pulse, busyText, width, pal, norm, state.entitledKits)];
 
   const remH = Math.max(8, targetRows - lines.length - 2);
-  const topH = Math.max(7, Math.min(10, Math.floor(remH * 0.34)));
+  const topH = Math.max(remH >= 14 ? 8 : 7, Math.min(10, Math.floor(remH * 0.34)));
   const botH = Math.max(6, remH - topH);
   const watch = (Array.isArray(d.watchPositions) ? d.watchPositions : []).filter((w) => typeof w === 'string' || (w && typeof w === 'object'));
   const linter = (Array.isArray(d.linterTail) ? d.linterTail : []).filter((e) => e && typeof e === 'object');
@@ -157,12 +158,14 @@ export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, com
   const eqStr = eqVal !== null && eqVal !== undefined ? `$${fmtN(eqVal)} ${pal[eqTrust.colorKey]}[${eqTrust.label} ${eqTrust.age}]${pal.reset}` : `${pal.muted}awaiting daemon${pal.reset}`;
   const useDaemonEngine = Boolean(d.hudLegacyReplaced || d.daemonVersion || /maker-only/i.test(String(d.mode || '')));
   const engineStr = !useDaemonEngine && d.sessionSeq !== null && d.sessionSeq !== undefined ? `#${d.sessionSeq} ${d.lastMode || 'idle'}→${d.recommendedNextMode || 'hold'} │ zero=${d.consecutiveZeroTradeTurns ?? 0}` : `${d.mode || 'maker-only'} │ ${d.daemonVersion ? `v${d.daemonVersion}` : (d.epochLabel || 'default')} │ MTM ${fmtSignedUsd(d.blotter?.openTotalMtmUsd ?? d.openMtmUsd ?? 0, 2)}`;
+  const freshness = readPolyDataFreshness({ polyDetail: d, env, nowMs });
   const leftBody = [
     `${pal.muted}PID/EPOCH${pal.reset} ${pal.text}${d.pid ?? 'off'} │ ${d.epochLabel || 'default'} │ ${pal[trust.poly.colorKey]}[${trust.poly.label} ${trust.poly.age}]${pal.reset}`,
     `${pal.muted}WS STREAM${pal.reset} ${pal.text}${fmtK(d.wsMessages).padStart(7)}${pal.reset} ${renderBrailleSparkline(series.wsRate, spW, pal, 'accent')}`,
     `${pal.muted}BN TICKS ${pal.reset} ${pal.text}${fmtK(d.binanceTicks).padStart(7)}${pal.reset} ${renderBrailleSparkline(series.bnRate, spW, pal, 'title')}`,
     `${pal.muted}MKTS/OPEN${pal.reset} ${pal.text}${d.trackedMarkets ?? 0} mkts │ ${d.openTrades ?? 0} open │ Skip ${d.skipActive ?? 0}/${d.skipTotal ?? 0}${pal.reset}`,
     `${pal.muted}QWEN4 AI ${pal.reset} ${pal.text}${d.qwenCalibrations ?? 0} calibs │ Sniper ${d.sniperEntries ?? 0}${pal.reset}`,
+    `${pal.muted}FRESHNESS${pal.reset} ${formatFreshnessLine(freshness, pal)}`,
   ];
   const recentClosed = Array.isArray(d.blotter?.recentClosed) ? d.blotter.recentClosed.filter((t) => t && typeof t === 'object') : [];
   const shadowWins = recentClosed.filter((t) => Number(t.pnlUsd ?? 0) > 0).length;

@@ -271,6 +271,7 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       sub === 'hud' ||
       sub === 'status' ||
       sub === 'doctor' ||
+      sub === 'tearsheet' ||
       sub === 'stop' ||
       (sub === 'daemon' && (rest[0] === 'status' || rest[0] === 'stop'));
     if (!isReadOnlyOrStop && !lic.allowEntries) {
@@ -280,6 +281,29 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
         [`[qk] PolyKit command blocked (${lic.status}): ${lic.reason}. Run \`qk auth activate <key>\`.`],
       );
       return lic.exitCode;
+    }
+    if (sub === 'tearsheet') {
+      const { formatPolyTearsheetLines, runPolyTearsheetCli } = await import('./qk-poly-tearsheet.mjs');
+      const flagVal = (flag) => {
+        const idx = rest.indexOf(flag);
+        const val = idx >= 0 ? rest[idx + 1] : undefined;
+        return val && !String(val).startsWith('-') ? val : undefined;
+      };
+      const modeVal = String(flagVal('--mode') || 'all').toLowerCase();
+      const mode = modeVal === 'active' || modeVal === 'shadow' ? modeVal : 'all';
+      try {
+        const res = await runPolyTearsheetCli({
+          dbPath: flagVal('--db'),
+          outDir: flagVal('--out'),
+          mode,
+          env,
+        });
+        outResult(res, asJson, formatPolyTearsheetLines(res));
+        return 0;
+      } catch (err) {
+        outResult({ ok: false, reason: err instanceof Error ? err.message : String(err) }, asJson, [`[qk] tearsheet failed: ${err instanceof Error ? err.message : String(err)}`]);
+        return 1;
+      }
     }
     if (sub === 'daemon') {
       const daemonCli = path.join(REPO_ROOT, 'scripts', 'polykit-metal', 'poly-quant-daemon.mjs');
