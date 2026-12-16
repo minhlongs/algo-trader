@@ -2,19 +2,22 @@
 
 import { fetchKalshiMarkets, kalshiFetch } from '../feeds/kalshi-price-client';
 import {
-  BASE_URL, DEFAULT_LIMIT, normalize,
-  type KalshiMarket, type KalshiMarketsResponse,
+  BASE_URL, DEFAULT_LIMIT, FETCH_TIMEOUT_MS, normalize,
+  type KalshiMarketsResponse,
 } from '../feeds/kalshi-price-types';
 import {
   KALSHI_CAPABILITIES, buildComplementaryBinaryBook,
-  type BinaryInstrument, type BinaryInstrumentStatus, type BinaryOrderAck,
-  type BinaryOrderBook, type BinaryOrderRequest, type BinaryPriceLevel,
+  type BinaryInstrument, type BinaryOrderAck,
+  type BinaryOrderBook, type BinaryOrderRequest,
   type BinaryVenueAdapter, type BinaryVenueCapabilities,
 } from './binary-venue-contract';
 import { signKalshiRequest } from './kalshi-rsa-signer';
+import {
+  assertSafeId, calculateKalshiFeeUsdc, centsLevelsToProb,
+  mapKalshiTimeInForce, toBinaryInstrument,
+} from './kalshi-venue-helpers';
 
-const KALSHI_TAKER_FEE_RATE = 0.07;
-const KALSHI_MAKER_FEE_RATE = 0.0175;
+export { assertSafeId, calculateKalshiFeeUsdc };
 
 export type KalshiExecutionMode = 'paper' | 'live';
 
@@ -37,31 +40,6 @@ interface KalshiCreateOrderResponse {
     order_id?: string; client_order_id?: string; status?: string;
     remaining_count?: number; fill_count?: number;
   };
-}
-
-/** Kalshi parabolic fee: ceil(rate * contracts * price * (1 - price) * 100) / 100. */
-export function calculateKalshiFeeUsdc(contracts: number, price: number, isMaker: boolean): number {
-  if (!Number.isFinite(contracts) || contracts <= 0) return 0;
-  if (!Number.isFinite(price) || price <= 0 || price >= 1) return 0;
-  const rate = isMaker ? KALSHI_MAKER_FEE_RATE : KALSHI_TAKER_FEE_RATE;
-  return Math.ceil(rate * contracts * price * (1 - price) * 100) / 100;
-}
-
-function toBinaryInstrument(m: KalshiMarket): BinaryInstrument {
-  const status: BinaryInstrumentStatus =
-    m.status === 'open' || m.status === 'closed' || m.status === 'settled' ? m.status : 'unknown';
-  return {
-    instrumentId: m.ticker, venue: 'kalshi', title: m.title, subtitle: m.subtitle,
-    category: m.category, status, yesPrice: m.yesPrice, noPrice: m.noPrice,
-    volume: m.volume, openInterest: m.openInterest, lastUpdatedMs: m.lastUpdated,
-  };
-}
-
-function centsLevelsToProb(levels: ReadonlyArray<[number, number]> | undefined): BinaryPriceLevel[] {
-  if (!levels) return [];
-  return levels
-    .filter(([c, s]) => Number.isFinite(c) && c >= 1 && c <= 99 && Number.isFinite(s) && s > 0)
-    .map(([c, s]) => ({ price: c / 100, size: s }));
 }
 
 export class KalshiVenueAdapter implements BinaryVenueAdapter {
@@ -98,7 +76,8 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
   }
 
   async getOrderBook(instrumentId: string): Promise<BinaryOrderBook> {
-    const path = `/markets/${encodeURIComponent(instrumentId)}/orderbook`;
+    const safeId = assertSafeId(instrumentId, 'instrumentId');
+    const path = `/markets/${encodeURIComponent(safeId)}/orderbook`;
     const data = this.fetchFn
       ? await this.publicGet<KalshiOrderBookResponse>(path)
       : await kalshiFetch<KalshiOrderBookResponse>(path);
@@ -106,7 +85,7 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
       centsLevelsToProb(data.orderbook?.yes),
       centsLevelsToProb(data.orderbook?.no),
     );
-    return { instrumentId, venue: 'kalshi', ...book, timestampMs: this.nowFn() };
+    return { instrumentId: safeId, venue: 'kalshi', ...book, timestampMs: this.nowFn() };
   }
 
   async submitOrder(req: BinaryOrderRequest): Promise<BinaryOrderAck> {
@@ -116,6 +95,10 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
     }
     if (!Number.isFinite(req.price) || req.price <= 0 || req.price >= 1) {
       throw new Error('Kalshi order rejected: price must be in (0, 1)');
+    }
+    const priceCents = Math.round(req.price * 100);
+    if (priceCents < 1 || priceCents > 99) {
+      throw new Error('Kalshi order rejected: price rounds outside [1, 99] cents');
     }
 
     const nowMs = this.nowFn();
@@ -132,11 +115,12 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
     }
 
     this.assertLiveReady();
-    const priceCents = Math.round(req.price * 100);
     const body: Record<string, unknown> = {
       ticker: req.instrumentId, action: req.side, side: req.outcome,
       count: Math.trunc(req.quantity), type: req.orderType ?? 'limit',
       ...(req.outcome === 'yes' ? { yes_price: priceCents } : { no_price: priceCents }),
+      ...(req.postOnly ? { post_only: true } : {}),
+      ...(req.timeInForce ? { time_in_force: mapKalshiTimeInForce(req.timeInForce) } : {}),
       ...(req.clientOrderId ? { client_order_id: req.clientOrderId } : {}),
     };
     const { order } = await this.signedRequest<KalshiCreateOrderResponse>('POST', '/portfolio/orders', body);
@@ -151,18 +135,19 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
   }
 
   async cancelOrder(orderId: string): Promise<BinaryOrderAck> {
+    const safeOrderId = assertSafeId(orderId, 'orderId');
     const nowMs = this.nowFn();
     if (this.mode === 'paper') {
-      const existing = this.paperOrders.get(orderId);
-      if (!existing) return this.emptyAck(orderId, 'rejected', nowMs, 'Order not found');
+      const existing = this.paperOrders.get(safeOrderId);
+      if (!existing) return this.emptyAck(safeOrderId, 'rejected', nowMs, 'Order not found');
       const cancelled: BinaryOrderAck = { ...existing, status: 'cancelled', remainingQuantity: 0, timestampMs: nowMs };
-      this.paperOrders.set(orderId, cancelled);
+      this.paperOrders.set(safeOrderId, cancelled);
       return { ...cancelled };
     }
 
     this.assertLiveReady();
-    await this.signedRequest<Record<string, unknown>>('DELETE', `/portfolio/orders/${encodeURIComponent(orderId)}`);
-    return this.emptyAck(orderId, 'cancelled', nowMs);
+    await this.signedRequest<Record<string, unknown>>('DELETE', `/portfolio/orders/${encodeURIComponent(safeOrderId)}`);
+    return this.emptyAck(safeOrderId, 'cancelled', nowMs);
   }
 
   private emptyAck(orderId: string, status: 'cancelled' | 'rejected', timestampMs: number, reason?: string): BinaryOrderAck {
@@ -177,7 +162,10 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
   }
 
   private async publicGet<T>(path: string): Promise<T> {
-    const res = await (this.fetchFn ?? fetch)(`${this.baseUrl}${path}`, { headers: { Accept: 'application/json' } });
+    const res = await (this.fetchFn ?? fetch)(`${this.baseUrl}${path}`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
     if (!res.ok) throw new Error(`[KalshiAdapter] HTTP ${res.status} for ${path}`);
     return res.json() as Promise<T>;
   }
@@ -191,6 +179,7 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
     const res = await (this.fetchFn ?? fetch)(url, {
       method,
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...authHeaders },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     if (!res.ok) throw new Error(`[KalshiAdapter] HTTP ${res.status} for ${method} ${path}`);

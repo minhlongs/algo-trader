@@ -48,6 +48,10 @@ export function signKalshiRequest(params: KalshiSignParams): KalshiAuthHeaders {
   if (!privateKeyPem) throw new Error('Kalshi signing failed: privateKeyPem is required');
   if (!method) throw new Error('Kalshi signing failed: HTTP method is required');
   if (!path) throw new Error('Kalshi signing failed: request path is required');
+  const cleanPath = stripKalshiQueryString(path);
+  if (!cleanPath.startsWith('/')) {
+    throw new Error('Kalshi signing failed: request path must start with /');
+  }
   if (!Number.isFinite(timestampMs) || timestampMs < 0) {
     throw new Error('Kalshi signing failed: timestampMs must be a non-negative finite number');
   }

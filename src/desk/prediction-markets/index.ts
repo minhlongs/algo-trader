@@ -25,6 +25,9 @@ export {
   type KalshiAuthHeaders, type KalshiSignParams, type KalshiVerifyParams,
 } from './kalshi-rsa-signer';
 export {
-  KalshiVenueAdapter, calculateKalshiFeeUsdc,
+  KalshiVenueAdapter,
   type KalshiExecutionMode, type KalshiVenueAdapterOptions,
 } from './kalshi-venue-adapter';
+export {
+  assertSafeId, calculateKalshiFeeUsdc, mapKalshiTimeInForce,
+} from './kalshi-venue-helpers';

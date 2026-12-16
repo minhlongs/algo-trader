@@ -110,6 +110,14 @@ describe('Kalshi RSA-PSS SHA-256 signer', () => {
         timestampMs: Number.NaN,
       }),
     ).toThrow(/timestampMs/);
+    expect(() =>
+      signKalshiRequest({
+        apiKeyId: 'k',
+        privateKeyPem: privateKey,
+        method: 'GET',
+        path: 'trade-api/v2/portfolio/orders',
+      }),
+    ).toThrow(/request path must start with \//);
   });
 });
 
@@ -190,6 +198,9 @@ describe('Kalshi parabolic fee calculator', () => {
     // 0.07 * 10 * 0.1 * 0.9 = 0.063 -> ceil to cent = 0.07
     expect(calculateKalshiFeeUsdc(10, 0.1, false)).toBe(0.07);
     expect(calculateKalshiFeeUsdc(10, 0.9, false)).toBe(0.07);
+    // IEEE-754 exact cent boundaries (avoid 7.000000000000001 -> 8 cent overcharge)
+    expect(calculateKalshiFeeUsdc(4, 0.5, false)).toBe(0.07);
+    expect(calculateKalshiFeeUsdc(8, 0.5, false)).toBe(0.14);
     // 0 contracts -> 0 fee
     expect(calculateKalshiFeeUsdc(0, 0.5, false)).toBe(0);
     expect(calculateKalshiFeeUsdc(10, 0, false)).toBe(0);
@@ -328,5 +339,85 @@ describe('KalshiVenueAdapter execution modes', () => {
       'https://api.elections.kalshi.com/trade-api/v2/portfolio/orders/kalshi-ord-42',
     );
     expect(calls[1].init?.method).toBe('DELETE');
+  });
+
+  it('forwards post_only and mapped time_in_force in live POST body', async () => {
+    const calls: Array<{ init?: RequestInit }> = [];
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ init });
+      return new Response(
+        JSON.stringify({ order: { order_id: 'kalshi-ord-99', status: 'resting', remaining_count: 2, fill_count: 0 } }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const adapter = new KalshiVenueAdapter({
+      mode: 'live',
+      apiKeyId: 'live-key-id',
+      privateKeyPem: privateKey,
+      fetchFn: mockFetch,
+      nowFn: () => 1765900000000,
+    });
+
+    await adapter.submitOrder({
+      instrumentId: 'KXBTC-26DEC',
+      outcome: 'no',
+      side: 'sell',
+      price: 0.45,
+      quantity: 2,
+      postOnly: true,
+      timeInForce: 'fok',
+    });
+
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({
+      ticker: 'KXBTC-26DEC',
+      action: 'sell',
+      side: 'no',
+      count: 2,
+      type: 'limit',
+      no_price: 45,
+      post_only: true,
+      time_in_force: 'fill_or_kill',
+    });
+  });
+
+  it('rejects sub-cent prices that round to 0 or 100 cents', async () => {
+    const adapter = new KalshiVenueAdapter();
+    await expect(
+      adapter.submitOrder({
+        instrumentId: 'KXBTC-26DEC',
+        outcome: 'yes',
+        side: 'buy',
+        price: 0.001,
+        quantity: 1,
+      }),
+    ).rejects.toThrow(/rounds outside \[1, 99\] cents/);
+
+    await expect(
+      adapter.submitOrder({
+        instrumentId: 'KXBTC-26DEC',
+        outcome: 'yes',
+        side: 'buy',
+        price: 0.999,
+        quantity: 1,
+      }),
+    ).rejects.toThrow(/rounds outside \[1, 99\] cents/);
+  });
+
+  it('rejects path-traversal and empty IDs before invoking fetchFn', async () => {
+    const mockFetch = vi.fn() as unknown as typeof fetch;
+    const adapter = new KalshiVenueAdapter({
+      mode: 'live',
+      apiKeyId: 'live-key-id',
+      privateKeyPem: privateKey,
+      fetchFn: mockFetch,
+    });
+
+    await expect(adapter.getOrderBook('..')).rejects.toThrow(/invalid instrumentId/);
+    await expect(adapter.getOrderBook('')).rejects.toThrow(/invalid instrumentId/);
+    await expect(adapter.cancelOrder('..')).rejects.toThrow(/invalid orderId/);
+    await expect(adapter.cancelOrder('')).rejects.toThrow(/invalid orderId/);
+    await expect(adapter.cancelOrder('a/b')).rejects.toThrow(/invalid orderId/);
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
