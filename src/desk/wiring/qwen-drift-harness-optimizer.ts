@@ -210,18 +210,40 @@ function buildEmpiricalDriftProbeRunner(
 
 /**
  * Execute a budget-bounded offline Propose-Probe-Compose sweep for a drifted Qwen source.
+ * Fails closed without mutating ExperienceLibrary when no empirical trades, binary insights,
+ * or custom probeRunner are supplied — preventing synthetic zero-trade heuristic wins.
  */
 export async function runDriftHarnessOptimization(
   input: DriftOptimizationInput,
 ): Promise<DriftOptimizationReport> {
   const domain = resolvePolykitDomain(input.source);
   const baseConfig = input.baseConfig ?? createDefaultHarnessConfig(domain, `${input.source}:base`);
-  const k = input.k ?? 1;
-  const mode = input.mode ?? 'parallel';
   const ledger = new BudgetLedger({
     maxBudgetUsd: input.maxBudgetUsd ?? 0.5,
     maxTokens: input.maxTokens ?? 25_000,
   });
+
+  const hasEmpiricalData =
+    (input.trades?.length ?? 0) > 0 ||
+    (input.binaryInsights?.length ?? 0) > 0 ||
+    Boolean(input.probeRunner);
+
+  if (!hasEmpiricalData) {
+    return {
+      source: input.source,
+      domain,
+      triggerReasons: [...input.triggerReasons],
+      adoptedConfig: baseConfig,
+      improvedOverBase: false,
+      selectionMethod: 'fallback-base',
+      empiricalScore: 0,
+      ledgerSummary: ledger.getSummary(),
+      distilledExperienceId: undefined,
+    };
+  }
+
+  const k = input.k ?? 1;
+  const mode = input.mode ?? 'parallel';
   const experienceLibrary = input.experienceLibrary ?? getPolykitExperienceLibrary();
   const proposer = input.proposer ?? buildDefaultDriftProposer(input.metrics, input.triggerReasons);
   const probeRunner = input.probeRunner ?? buildEmpiricalDriftProbeRunner(input);

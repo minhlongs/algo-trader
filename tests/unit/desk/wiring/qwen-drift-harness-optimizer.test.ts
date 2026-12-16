@@ -181,4 +181,28 @@ describe('Empirical Evaluator & Qwen Drift Harness Optimizer (PR 3/3)', () => {
     expect(report.selectionMethod).toBe('fallback-base');
     expect(report.improvedOverBase).toBe(false);
   });
+
+  it('fails closed without polluting ExperienceLibrary when no empirical trades or insights are provided', async () => {
+    const library = new ExperienceLibrary(new InMemoryExperienceStore());
+    const report = await runDriftHarnessOptimization({
+      source: 'qwen-btc-poly',
+      metrics: {
+        signalCount: 40,
+        closedTradeCount: 25,
+        winRate: 0.35,
+        sharpe: 0.1,
+        windowStartMs: 1_700_000_000_000,
+        windowEndMs: 1_700_604_800_000,
+      },
+      triggerReasons: ['win_rate_below_threshold'],
+      trades: [],
+      experienceLibrary: library,
+    });
+
+    expect(report.improvedOverBase).toBe(false);
+    expect(report.selectionMethod).toBe('fallback-base');
+    expect(report.distilledExperienceId).toBeUndefined();
+    expect(report.ledgerSummary.rolloutCount).toBe(0);
+    expect(library.listAll()).toHaveLength(0);
+  });
 });
