@@ -23,6 +23,7 @@ import { registerTradeCommands } from './cashclaw-trade-commands';
 import { registerAlphaCommands } from './alpha-commands';
 import { registerPaperLedgerCommands } from './paper-recorder-commands';
 import { registerComplianceHandoverCommands } from './compliance-handover-commands';
+import { registerSolanaCommands } from './cashclaw-solana-commands';
 import { wrapCliAction } from './cli-diagnostics';
 
 export function createCashclawProgram(): Command {
@@ -50,6 +51,7 @@ export function createCashclawProgram(): Command {
   registerPaperLedgerCommands(paperLedgerCmd);
 
   registerComplianceHandoverCommands(program);
+  registerSolanaCommands(program);
 
   program
     .command('doctor')

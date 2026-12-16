@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cashclaw.cc/schemas/solana-guard-config.schema.json",
+  "title": "SolanaGuardConfig",
+  "description": "Shared configuration contract for TypeScript (solana-guard) and Python (solana-desk-py) Solana DevWatch runtime.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "paperMode": {
+      "type": "boolean",
+      "default": true,
+      "description": "Run in paper trading mode without broadcasting live swaps."
+    },
+    "ticketUsd": {
+      "type": "number",
+      "default": 25,
+      "exclusiveMinimum": 0,
+      "description": "Per-position notional size in USD."
+    },
+    "dailyLossLimitUsd": {
+      "type": "number",
+      "default": 50,
+      "exclusiveMinimum": 0,
+      "description": "Hard daily realized loss circuit breaker in USD."
+    },
+    "maxOpenPositions": {
+      "type": "integer",
+      "default": 5,
+      "minimum": 1,
+      "description": "Maximum concurrent open positions."
+    },
+    "minLiquidityUsd": {
+      "type": "number",
+      "default": 30000,
+      "minimum": 0,
+      "description": "Minimum pool liquidity in USD required to pass entry gate."
+    },
+    "minAgeMinutes": {
+      "type": "number",
+      "default": 30,
+      "minimum": 0,
+      "description": "Minimum token/pool age in minutes required to pass entry gate."
+    },
+    "maxAgeHours": {
+      "type": "number",
+      "default": 48,
+      "exclusiveMinimum": 0,
+      "description": "Maximum token/pool age in hours allowed for entry."
+    },
+    "maxDevHoldPct": {
+      "type": "number",
+      "default": 5,
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Maximum developer wallet holdings percentage allowed at entry."
+    },
+    "maxTop10HoldPct": {
+      "type": "number",
+      "default": 35,
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Maximum top-10 holder concentration percentage allowed at entry."
+    },
+    "minLpLockedPct": {
+      "type": "number",
+      "default": 80,
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Minimum LP locked or burned percentage required at entry."
+    },
+    "devSellArmMinPct": {
+      "type": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Minimum initial dev holding percentage required to arm the dev-sell tripwire."
+    },
+    "devSellTriggerDropPct": {
+      "type": "number",
+      "default": 25,
+      "exclusiveMinimum": 0,
+      "maximum": 100,
+      "description": "Relative drop in dev holdings percentage that triggers structural exit."
+    },
+    "top10ExitTriggerDropPct": {
+      "type": "number",
+      "default": 20,
+      "exclusiveMinimum": 0,
+      "maximum": 100,
+      "description": "Relative drop in top-10 holder share that triggers structural exit."
+    },
+    "lpDropTriggerPct": {
+      "type": "number",
+      "default": 30,
+      "exclusiveMinimum": 0,
+      "maximum": 100,
+      "description": "Pool liquidity drop percentage that triggers liquidity exit."
+    },
+    "priceStopLossPct": {
+      "type": "number",
+      "default": 30,
+      "exclusiveMinimum": 0,
+      "maximum": 100,
+      "description": "Price drawdown percentage from entry that triggers price stop."
+    },
+    "timeStopHours": {
+      "type": "number",
+      "default": 24,
+      "exclusiveMinimum": 0,
+      "description": "Maximum holding duration in hours before time stop triggers."
+    },
+    "pollIntervalSec": {
+      "type": "number",
+      "default": 15,
+      "exclusiveMinimum": 0,
+      "description": "Polling cadence in seconds for on-chain and market checks."
+    },
+    "reactionDelaySec": {
+      "type": "number",
+      "default": 15,
+      "minimum": 0,
+      "description": "Simulated or configured reaction delay in seconds for paper/live parity."
+    },
+    "priorityFeeSol": {
+      "type": "number",
+      "default": 0.0005,
+      "minimum": 0,
+      "description": "Solana priority fee budget in SOL per transaction."
+    },
+    "dailyXaiBudgetUsd": {
+      "type": "number",
+      "default": 2.0,
+      "minimum": 0,
+      "description": "Hard daily xAI API spend cap in USD."
+    },
+    "qwenBaseUrl": {
+      "type": "string",
+      "default": "http://127.0.0.1:8091/v1",
+      "format": "uri",
+      "description": "OpenAI-compatible local Qwen inference endpoint base URL."
+    },
+    "qwenTimeoutMs": {
+      "type": "integer",
+      "default": 4000,
+      "minimum": 100,
+      "description": "HTTP timeout in milliseconds for local Qwen requests."
+    }
+  }
+}
