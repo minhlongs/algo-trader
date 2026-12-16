@@ -67,6 +67,7 @@ function bundlePolyDaemon(repoRoot, outFile) {
   const srcStreamer = path.join(repoRoot, 'src', 'desk', 'paper-recorder', 'poly-realtime-streamer.ts');
   const srcStore = path.join(repoRoot, 'src', 'desk', 'paper-recorder', 'sqlite-paper-store.ts');
   const srcWiring = path.join(repoRoot, 'src', 'desk', 'polymarket', 'poly-live-daemon-wiring.ts');
+  const srcTearsheet = path.join(repoRoot, 'src', 'desk', 'paper-recorder', 'poly-tearsheet-exporter.ts');
   if (!fs.existsSync(srcStreamer) || !fs.existsSync(srcStore)) return false;
   let esbuild;
   try {
@@ -80,6 +81,7 @@ function bundlePolyDaemon(repoRoot, outFile) {
     `export { PolyRealtimeStreamer } from ${JSON.stringify(srcStreamer)};`,
     `export { SqlitePaperStore } from ${JSON.stringify(srcStore)};`,
     ...(fs.existsSync(srcWiring) ? [`export { createPolyDaemonExecutionRuntime } from ${JSON.stringify(srcWiring)};`] : []),
+    ...(fs.existsSync(srcTearsheet) ? [`export { buildPolyTearsheetBundle } from ${JSON.stringify(srcTearsheet)};`] : []),
   ].join('\n');
   esbuild.buildSync({
     stdin: { contents: entryLines, resolveDir: repoRoot, loader: 'ts' },
