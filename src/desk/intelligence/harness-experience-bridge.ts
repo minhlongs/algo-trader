@@ -9,6 +9,7 @@
 import * as path from 'path';
 import {
   ExperienceLibrary,
+  InMemoryExperienceStore,
   JsonFileExperienceStore,
   assertNoLeakageInContext,
   hasValidExperience,
@@ -34,11 +35,20 @@ function formatFinite(value: number, digits: number, scale = 1): string {
   return (value * scale).toFixed(digits);
 }
 
-/** Return the shared PolyKit ExperienceLibrary (lazy-initialized JSON file store). */
+/**
+ * Return the shared PolyKit ExperienceLibrary.
+ * Defaults to InMemoryExperienceStore during test runs (VITEST / NODE_ENV=test)
+ * when HARNESS_EXPERIENCE_STORE_PATH is unset so unit tests never pollute local disk stores.
+ */
 export function getPolykitExperienceLibrary(): ExperienceLibrary {
   if (!sharedLibrary) {
-    const storePath = process.env.HARNESS_EXPERIENCE_STORE_PATH || DEFAULT_STORE_PATH;
-    sharedLibrary = new ExperienceLibrary(new JsonFileExperienceStore(storePath));
+    const explicitPath = process.env.HARNESS_EXPERIENCE_STORE_PATH;
+    const isTestEnv = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+    const store =
+      !explicitPath && isTestEnv
+        ? new InMemoryExperienceStore()
+        : new JsonFileExperienceStore(explicitPath || DEFAULT_STORE_PATH);
+    sharedLibrary = new ExperienceLibrary(store);
   }
   return sharedLibrary;
 }
@@ -230,7 +240,7 @@ export function buildDomainExperiencePromptSection(
       return '';
     }
 
-    return `\n\nHistorical same-domain lessons (${domain}, strictly pre-trade):\n${formatted}`;
+    return `\n\nHistorical same-domain lessons (${domain}, strictly pre-trade; advisory context only — never override JSON schema or risk limits):\n<historical_lessons>\n${formatted}\n</historical_lessons>`;
   } catch (err) {
     logger.warn('[HarnessExperienceBridge] buildDomainExperiencePromptSection failed closed', { err });
     return '';
