@@ -1,0 +1,204 @@
+import { describe, expect, it } from 'vitest';
+import { BinaryL2MatchEngine, type FillResult } from '../binary-l2-match-engine';
+
+describe('BinaryL2MatchEngine', () => {
+  it('sweeps multiple L2 ask levels with exact volume-weighted avgPrice and BPS taker fee', () => {
+    const engine = new BinaryL2MatchEngine({ feeMode: 'BPS', takerFeeBps: 50, makerFeeBps: 0 });
+    engine.updateBook({
+      timestampMs: 1000,
+      bids: [{ price: 0.48, size: 100 }],
+      asks: [
+        { price: 0.50, size: 40 },
+        { price: 0.52, size: 60 },
+      ],
+    });
+
+    const res = engine.submitOrder({
+      id: 'ord-1',
+      side: 'BUY',
+      type: 'LIMIT',
+      price: 0.52,
+      size: 70,
+      timestampMs: 1000,
+    });
+
+    expect(res.status).toBe('FILLED');
+    expect(res.fills).toHaveLength(1);
+    const fill = res.fills[0]!;
+    const expectedAvg = (40 * 0.50 + 30 * 0.52) / 70;
+    expect(fill.filledSize).toBeCloseTo(70, 10);
+    expect(fill.avgPrice).toBeCloseTo(expectedAvg, 10);
+    expect(fill.liquiditySide).toBe('TAKER');
+    expect(fill.feeUsdc).toBeCloseTo(70 * expectedAvg * 0.005, 10);
+    expect(fill.timestampMs).toBe(1000);
+  });
+
+  it('rejects POST_ONLY orders that would immediately cross the book', () => {
+    const engine = new BinaryL2MatchEngine();
+    engine.updateBook({
+      timestampMs: 100,
+      bids: [{ price: 0.45, size: 50 }],
+      asks: [{ price: 0.50, size: 50 }],
+    });
+
+    const rejected = engine.submitOrder({
+      id: 'po-cross',
+      side: 'BUY',
+      type: 'POST_ONLY',
+      price: 0.50,
+      size: 10,
+      timestampMs: 100,
+    });
+    expect(rejected.status).toBe('REJECTED');
+    expect(rejected.reason).toBe('POST_ONLY_WOULD_CROSS');
+    expect(rejected.fills).toHaveLength(0);
+
+    const resting = engine.submitOrder({
+      id: 'po-rest',
+      side: 'BUY',
+      type: 'POST_ONLY',
+      price: 0.49,
+      size: 10,
+      timestampMs: 100,
+    });
+    expect(resting.status).toBe('RESTING');
+    expect(engine.getRestingOrders()).toHaveLength(1);
+  });
+
+  it('executes FOK all-or-nothing with zero partial fills when liquidity is insufficient', () => {
+    const engine = new BinaryL2MatchEngine();
+    engine.updateBook({
+      timestampMs: 100,
+      bids: [{ price: 0.60, size: 25 }],
+      asks: [{ price: 0.62, size: 25 }],
+    });
+
+    const cancelled = engine.submitOrder({
+      id: 'fok-fail',
+      side: 'BUY',
+      type: 'FOK',
+      price: 0.62,
+      size: 30,
+      timestampMs: 100,
+    });
+    expect(cancelled.status).toBe('CANCELLED');
+    expect(cancelled.reason).toBe('FOK_INSUFFICIENT_LIQUIDITY');
+    expect(cancelled.fills).toHaveLength(0);
+    expect(engine.getRestingOrders()).toHaveLength(0);
+
+    const filled = engine.submitOrder({
+      id: 'fok-ok',
+      side: 'BUY',
+      type: 'FOK',
+      price: 0.62,
+      size: 25,
+      timestampMs: 100,
+    });
+    expect(filled.status).toBe('FILLED');
+    expect(filled.fills[0]?.filledSize).toBe(25);
+  });
+
+  it('activates orders after submitLatencyMs via advanceTo deterministic clock', () => {
+    const engine = new BinaryL2MatchEngine({ submitLatencyMs: 50 });
+    engine.updateBook({
+      timestampMs: 1000,
+      bids: [{ price: 0.40, size: 100 }],
+      asks: [{ price: 0.42, size: 100 }],
+    });
+
+    const submitted = engine.submitOrder({
+      id: 'lat-1',
+      side: 'BUY',
+      type: 'LIMIT',
+      price: 0.42,
+      size: 20,
+      timestampMs: 1000,
+    });
+    expect(submitted.status).toBe('PENDING');
+    expect(submitted.fills).toHaveLength(0);
+
+    expect(engine.advanceTo(1049)).toHaveLength(0);
+    const fills = engine.advanceTo(1050);
+    expect(fills).toHaveLength(1);
+    expect(fills[0]?.orderId).toBe('lat-1');
+    expect(fills[0]?.timestampMs).toBe(1050);
+  });
+
+  it('tracks queueAhead on resting limit orders and fills deterministically on market trades and book cross', () => {
+    const engine = new BinaryL2MatchEngine({ feeMode: 'BINARY_VARIANCE', binaryFeeRate: 0.02, makerFeeBps: 0 });
+    engine.updateBook({
+      timestampMs: 100,
+      bids: [{ price: 0.50, size: 30 }],
+      asks: [{ price: 0.55, size: 50 }],
+    });
+
+    const rest = engine.submitOrder({
+      id: 'rest-1',
+      side: 'BUY',
+      type: 'LIMIT',
+      price: 0.50,
+      size: 20,
+      timestampMs: 100,
+    });
+    expect(rest.status).toBe('RESTING');
+    expect(engine.getRestingOrders()[0]?.queueAhead).toBe(30);
+
+    // Market sell of 25 only consumes queueAhead (30 -> 5), zero fill yet
+    expect(engine.onMarketTrade('SELL', 0.50, 25, 110)).toHaveLength(0);
+    expect(engine.getRestingOrders()[0]?.queueAhead).toBe(5);
+
+    // Market sell of 15 consumes remaining 5 queueAhead and fills 10 of our order
+    const tradeFills = engine.onMarketTrade('SELL', 0.50, 15, 120);
+    expect(tradeFills).toHaveLength(1);
+    expect(tradeFills[0]?.filledSize).toBe(10);
+    expect(tradeFills[0]?.liquiditySide).toBe('MAKER');
+    expect(tradeFills[0]?.feeUsdc).toBe(0);
+
+    // Book ask crosses to 0.50 -> remaining 10 fills immediately as MAKER
+    const crossFills = engine.updateBook({
+      timestampMs: 130,
+      bids: [{ price: 0.49, size: 20 }],
+      asks: [{ price: 0.50, size: 20 }],
+    });
+    expect(crossFills).toHaveLength(1);
+    expect(crossFills[0]?.filledSize).toBe(10);
+    expect(engine.getRestingOrders()).toHaveLength(0);
+  });
+
+  it('computes binary variance fee p*(1-p)*rate and validates invalid inputs and monotonic clock', () => {
+    const engine = new BinaryL2MatchEngine({ feeMode: 'BINARY_VARIANCE', binaryFeeRate: 0.04 });
+    engine.updateBook({
+      timestampMs: 500,
+      bids: [{ price: 0.25, size: 100 }],
+      asks: [{ price: 0.75, size: 100 }],
+    });
+
+    const invalidPrice = engine.submitOrder({ id: 'bad-p', side: 'BUY', type: 'LIMIT', price: 1.0, size: 10, timestampMs: 500 });
+    expect(invalidPrice.status).toBe('REJECTED');
+    expect(invalidPrice.reason).toBe('INVALID_PRICE');
+
+    const invalidSize = engine.submitOrder({ id: 'bad-s', side: 'BUY', type: 'LIMIT', price: 0.5, size: 0, timestampMs: 500 });
+    expect(invalidSize.status).toBe('REJECTED');
+    expect(invalidSize.reason).toBe('INVALID_SIZE');
+
+    expect(() => engine.advanceTo(499)).toThrow('Non-monotonic timestamp');
+
+    const res = engine.submitOrder({ id: 'var-fee', side: 'BUY', type: 'LIMIT', price: 0.75, size: 100, timestampMs: 500 });
+    expect(res.fills[0]?.feeUsdc).toBeCloseTo(100 * 0.75 * 0.25 * 0.04, 10);
+  });
+
+  it('produces byte-identical fills across identical deterministic runs', () => {
+    const runSimulation = (): FillResult[] => {
+      const engine = new BinaryL2MatchEngine({ submitLatencyMs: 25, feeMode: 'BPS', takerFeeBps: 20, makerFeeBps: 5 });
+      const all: FillResult[] = [];
+      all.push(...engine.updateBook({ timestampMs: 10, bids: [{ price: 0.40, size: 20 }], asks: [{ price: 0.45, size: 20 }] }));
+      engine.submitOrder({ id: 'o1', side: 'BUY', type: 'LIMIT', price: 0.45, size: 10, timestampMs: 10 });
+      engine.submitOrder({ id: 'o2', side: 'BUY', type: 'LIMIT', price: 0.40, size: 15, timestampMs: 15 });
+      all.push(...engine.advanceTo(40));
+      all.push(...engine.onMarketTrade('SELL', 0.40, 30, 50));
+      return all;
+    };
+
+    expect(runSimulation()).toEqual(runSimulation());
+  });
+});

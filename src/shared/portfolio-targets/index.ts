@@ -35,4 +35,9 @@ export {
   type WebhookExporterOptions,
 } from './signal-export-manager';
 
+export {
+  PreTradeThrottleRiskModel,
+  type PreTradeThrottleRiskModelOptions,
+} from './pre-trade-throttle-risk-model';
+
 export { TenantSignalExportRegistry } from './tenant-export-registry';
