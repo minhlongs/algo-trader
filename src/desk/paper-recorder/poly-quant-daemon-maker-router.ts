@@ -27,6 +27,7 @@ import {
   inferMarketTheme,
   scanUmaResolutionTraps,
 } from './poly-desk-inspector';
+import { HARD_SUBJECTIVE_WORDING_RE } from './poly-desk-inspector-types';
 import { runDevilReview, type RunDevilReviewOpts, type RunDevilReviewResult } from './poly-devil-review';
 import { evaluateClusterExposure, type ExposureNode } from './poly-exposure-graph';
 import { checkMakerCalibrationFloor, computeReferenceMid, evaluateLongshotCalibrationGuard } from './poly-longshot-guard';
@@ -209,10 +210,28 @@ export async function attemptMakerOnlyDaemonEntry(
     return { entered: false, reason: `confidence ${candidate.confidence} < ${minConfidence}` };
   }
 
+  const mode = resolveDaemonEntryMode(armName, opts.activeAnchorArms ?? DEFAULT_ANCHOR_ACTIVE_ARMS);
   const uma = scanUmaResolutionTraps(candidate.question, candidate.description, candidate.endDateIso, now);
+  // Polymarket sports/esports match descriptions routinely append standard fallback boilerplate
+  // ("Otherwise, this market will resolve based on a consensus of credible reporting"), which hits
+  // SUBJECTIVE_WORDING. Exempt only that boilerplate for shadow `sports-flb-passive-maker` while
+  // still blocking hard subjective terms (`HARD_SUBJECTIVE_WORDING_RE`) and preserving 100% strict
+  // UMA HIGH vetoes for all active arms.
+  const hasHardSubjectiveWording = HARD_SUBJECTIVE_WORDING_RE.test(
+    `${candidate.question}\n${candidate.description ?? ''}`,
+  );
+  const umaOnlyBenignSportsFlb =
+    mode === 'shadow' &&
+    armName === 'sports-flb-passive-maker' &&
+    !hasHardSubjectiveWording &&
+    uma.flags.every(
+      (f) => f.code === 'IMMINENT_EXPIRY_24H' || f.code === 'TIMEZONE_CUTOFF' || f.code === 'SUBJECTIVE_WORDING',
+    );
   const umaOnlyImminentRea =
-    UNCAPPED_REA_SHADOW_ARMS.has(armName) &&
-    uma.flags.every((f) => f.code === 'IMMINENT_EXPIRY_24H' || f.code === 'TIMEZONE_CUTOFF');
+    (mode === 'shadow' &&
+      UNCAPPED_REA_SHADOW_ARMS.has(armName) &&
+      uma.flags.every((f) => f.code === 'IMMINENT_EXPIRY_24H' || f.code === 'TIMEZONE_CUTOFF')) ||
+    umaOnlyBenignSportsFlb;
   if (uma.riskLevel === 'HIGH' && !umaOnlyImminentRea) {
     return { entered: false, reason: `UMA HIGH veto (${uma.flags.map((f) => f.code).join(',')})` };
   }
@@ -228,7 +247,6 @@ export async function attemptMakerOnlyDaemonEntry(
     return { entered: false, reason: semanticUma.reason };
   }
 
-  const mode = resolveDaemonEntryMode(armName, opts.activeAnchorArms ?? DEFAULT_ANCHOR_ACTIVE_ARMS);
   const cooldownKey = `${candidate.conditionId}:${mode}`;
   const prevCd = opts.cooldownMap?.get(cooldownKey);
   if (prevCd && now - prevCd.at < 15 * 60_000 && Math.abs(candidate.pYes - prevCd.pYes) < 0.04) {

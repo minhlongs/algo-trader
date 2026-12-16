@@ -1010,4 +1010,169 @@ describe('REA Binary Universe & Positional Settlement', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('allows standard Polymarket consensus-of-credible-reporting boilerplate for shadow sports-flb-passive-maker while keeping hard subjective & active vetoes, and hydrates recentClosedTrades on startup', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-sports-uma-blotter-'));
+    const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
+    const now = Date.parse('2026-12-16T05:00:00Z');
+    try {
+      const books = async () =>
+        new Map([
+          ['sp-y', { bids: [{ price: '0.67', size: '500' }], asks: [{ price: '0.68', size: '500' }] }],
+          ['sp-n', { bids: [{ price: '0.32', size: '500' }], asks: [{ price: '0.33', size: '500' }] }],
+        ]);
+      const boilerplateDesc =
+        'This market resolves according to the official tournament scoreboard by 11:59 PM ET. Otherwise, this market will resolve based on a consensus of credible reporting.';
+
+      // 1a. Shadow sports-flb-passive-maker clears benign Polymarket boilerplate and records Book A + Book B
+      const okSports = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xsports-boilerplate',
+          question: 'Counter-Strike: HOTU vs 9INE (BO3)',
+          description: boilerplateDesc,
+          endDateIso: new Date(now + 4 * 3_600_000).toISOString(),
+          yesTokenId: 'sp-y',
+          noTokenId: 'sp-n',
+          pYes: 0.72,
+          confidence: 0.74,
+          strategyArm: 'sports-flb-passive-maker',
+          thesis: '[RN1-FLB] pre-match YES fav',
+          triggerSource: 'ws-sports-flb-maker',
+          hasPrimarySourceOracle: false,
+        },
+        { now, batchBooksFetcher: books },
+      );
+      expect(okSports.entered).toBe(true);
+      expect(
+        store
+          .list({ mode: 'shadow', limit: 20 })
+          .filter((t) => t.market_id === '0xsports-boilerplate' && t.strategy === 'sports-flb-taker-benchmark'),
+      ).toHaveLength(1);
+
+      // 1b. Hard subjective wording ("discretion") is STILL vetoed even for sports-flb-passive-maker
+      const hardSubj = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xsports-discretion',
+          question: 'Team A vs Team B',
+          description:
+            'Winner will be decided at the sole discretion of the tournament organizer if any dispute arises after the final whistle.',
+          endDateIso: new Date(now + 4 * 3_600_000).toISOString(),
+          yesTokenId: 'sp-y',
+          noTokenId: 'sp-n',
+          pYes: 0.72,
+          confidence: 0.74,
+          strategyArm: 'sports-flb-passive-maker',
+          thesis: '[RN1-FLB] pre-match YES fav',
+          triggerSource: 'ws-sports-flb-maker',
+          hasPrimarySourceOracle: false,
+        },
+        { now, batchBooksFetcher: books },
+      );
+      expect(hardSubj.entered).toBe(false);
+      if (!hardSubj.entered) expect(hardSubj.reason).toContain('UMA HIGH veto');
+
+      // 1c. Active anchor arm with same boilerplate is STILL vetoed strictly
+      const activeBoilerplate = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xweather-boilerplate',
+          question: 'Highest temperature in NYC?',
+          description: boilerplateDesc,
+          endDateIso: new Date(now + 4 * 3_600_000).toISOString(),
+          yesTokenId: 'sp-y',
+          noTokenId: 'sp-n',
+          pYes: 0.78,
+          confidence: 0.85,
+          strategyArm: 'weather-metar',
+          thesis: 'METAR test',
+          triggerSource: 'anchor-weather-metar',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: books },
+      );
+      expect(activeBoilerplate.entered).toBe(false);
+      if (!activeBoilerplate.entered) expect(activeBoilerplate.reason).toContain('UMA HIGH veto');
+
+      // 2. Startup loadCachesFromStore hydrates recentClosedTrades ordered by closed_at DESC even
+      // when 16+ newer-created closed trades exist, so older newly-settled trades appear at index 0.
+      store.record({
+        id: 'paper-closed-hydrate',
+        marketId: '0xclosed-mkt',
+        side: 'YES',
+        sizeUsd: 10,
+        entryPrice: 0.60,
+        strategy: 'weather-metar',
+        source: 'binh-phap-maker',
+        confidence: 0.8,
+        estProb: 0.75,
+        thesis: 'closed trade hydrate test',
+        theme: 'weather',
+        takerFee: 0,
+        slippageBps: 0,
+        mode: 'active',
+        createdAt: now - 24 * 3_600_000, // older created_at
+      });
+      for (let i = 0; i < 16; i += 1) {
+        const id = `paper-newer-closed-${i}`;
+        store.record({
+          id,
+          marketId: `0xnewer-${i}`,
+          side: 'YES',
+          sizeUsd: 1,
+          entryPrice: 0.75,
+          strategy: 'crypto-candle-favorite-maker',
+          source: 'quant-daemon-maker',
+          confidence: 0.72,
+          estProb: 0.80,
+          thesis: 'newer closed shadow trade',
+          theme: 'crypto',
+          takerFee: 0,
+          slippageBps: 0,
+          mode: 'shadow',
+          createdAt: now - (30 - i) * 60_000,
+        });
+        store.markResolved(id, {
+          outcome: 'YES',
+          exitPrice: 1,
+          pnl: 0.33,
+          resolvedAt: now - (25 - i) * 60_000,
+        });
+      }
+      // Older trade resolves LATEST -> must appear at recentClosed[0]
+      store.markResolved('paper-closed-hydrate', {
+        outcome: 'YES',
+        exitPrice: 1,
+        pnl: 6.67,
+        resolvedAt: now - 10_000,
+      });
+
+      const hbPath = path.join(tmpDir, 'quant-daemon.json');
+      const streamer = new PolyRealtimeStreamer(store, {
+        makerOnly: true,
+        llmUrl: 'http://127.0.0.1:1/v1',
+        llmModel: 'test',
+        heartbeatFile: hbPath,
+        silentLogs: true,
+      });
+      const internals = streamer as unknown as {
+        loadCachesFromStore: (ts: number) => void;
+        writeHeartbeat: (ts: number) => void;
+      };
+      internals.loadCachesFromStore(now);
+      internals.writeHeartbeat(now);
+
+      const blotter = JSON.parse(fs.readFileSync(path.join(tmpDir, 'poly-blotter.json'), 'utf8')) as {
+        recentClosed: Array<{ id: string; outcome: string; pnlUsd: number }>;
+      };
+      expect(blotter.recentClosed.length).toBeGreaterThanOrEqual(1);
+      expect(blotter.recentClosed[0]!.id).toBe('paper-closed-hydrate');
+      expect(blotter.recentClosed[0]!.outcome).toBe('WIN');
+      expect(blotter.recentClosed[0]!.pnlUsd).toBeGreaterThan(0);
+    } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
