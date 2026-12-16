@@ -13,7 +13,11 @@ import {
 } from '../poly-rea-fast-fail';
 import { matchesMarketShard } from '../poly-realtime-streamer-engine-universe';
 import { buildDaemonAmbushProbes, runDaemonAnchorScanners } from '../poly-quant-daemon-anchor-scanners';
-import { attemptMakerOnlyDaemonEntry } from '../poly-quant-daemon-maker-router';
+import {
+  attemptMakerOnlyDaemonEntry,
+  DEFAULT_ANCHOR_ACTIVE_ARMS,
+  resolveDaemonEntryMode,
+} from '../poly-quant-daemon-maker-router';
 import { listMakerAmbushes, placeMakerAmbush, tryFastFillCandleAmbush } from '../poly-binh-phap-ambush';
 import { loadKalshiOpenMarkets } from '../poly-intel-kalshi';
 import type { MakerAmbushRow } from '../poly-binh-phap-types';
@@ -803,6 +807,205 @@ describe('REA Binary Universe & Positional Settlement', () => {
       expect(kalshiMarkets.map((m) => m.ticker)).toEqual(['KXFED-JAN27']);
       expect(kalshiMarkets[0]!.title).toBe('Will Fed cut rates in January? 25 bps cut');
     } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces P0 math fixes: NegRisk shadow-only + 1-noMid normalization, Book A before unchanged early-return, Bot 4 disabled by default, and pre-expiry CLV freeze', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-p0-math-'));
+    const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
+    const now = Date.parse('2026-12-16T03:00:00Z');
+    const prevCandleEnv = process.env.POLYKIT_ENABLE_CRYPTO_CANDLE_BOT;
+    delete process.env.POLYKIT_ENABLE_CRYPTO_CANDLE_BOT;
+    try {
+      // 1. negrisk-structural-arb is removed from DEFAULT_ANCHOR_ACTIVE_ARMS (shadow-only)
+      expect(DEFAULT_ANCHOR_ACTIVE_ARMS).not.toContain('negrisk-structural-arb');
+      expect(resolveDaemonEntryMode('negrisk-structural-arb')).toBe('shadow');
+
+      // 1b. NegRisk NO signal emits marketMidPrice = noMid (0.85, yesMid = 0.15);
+      // pYes must normalize via (1 - noMid) - edge = 0.10, NOT 0.85 - 0.05 = 0.80, and hasPrimarySourceOracle=false.
+      const fired: EntryCandidate[] = [];
+      const marketsByCondition = new Map<string, TrackedMarket>([
+        [
+          '0xnegrisk-no',
+          {
+            conditionId: '0xnegrisk-no',
+            question: 'Will Candidate X win?',
+            description: 'Resolves YES if Candidate X wins.',
+            theme: 'politics',
+            yesTokenId: 'nr-y',
+            noTokenId: 'nr-n',
+            endDateIso: new Date(now + 48 * 3_600_000).toISOString(),
+            yesBestBid: 0.14,
+            yesBestAsk: 0.16,
+            noBestBid: 0.84,
+            noBestAsk: 0.86,
+            yesMinAsk: 0.16,
+            noMinAsk: 0.86,
+            yesMinAskAt: now,
+            noMinAskAt: now,
+            lastMid: 0.15,
+            midHistory: [],
+            barrierSpec: null,
+            volumeUsd: 50_000,
+          },
+        ],
+      ]);
+      await runDaemonAnchorScanners(
+        store,
+        marketsByCondition,
+        new Map(),
+        async (cand) => {
+          fired.push(cand);
+          return {
+            entered: true,
+            tradeId: 't-nr',
+            mode: 'shadow',
+            side: 'NO',
+            sizeUsd: 10,
+            effPrice: 0.85,
+            netEdge: 0.05,
+            slippageBps: 0,
+            takerFeeRate: 0,
+          };
+        },
+        {
+          nowMs: now,
+          deps: {
+            weatherScanner: async () => ({ signals: [] }) as unknown as Awaited<ReturnType<NonNullable<Parameters<typeof runDaemonAnchorScanners>[4]>['deps'] extends { weatherScanner?: infer F } ? (F extends (...a: never[]) => infer R ? R : never) : never>>,
+            westernScanner: async () =>
+              ({
+                signals: [
+                  {
+                    conditionId: '0xnegrisk-no',
+                    eventTitle: 'Election',
+                    question: 'Will Candidate X win?',
+                    recommendedSide: 'NO',
+                    marketMidPrice: 0.85,
+                    estimatedEdge: 0.05,
+                    strategyArm: 'negrisk-structural-arb',
+                    alphaSummary: 'NegRisk overround fade',
+                  },
+                ],
+              }) as never,
+            kalshiLoader: async () => [],
+          },
+        },
+      );
+      expect(fired).toHaveLength(1);
+      expect(fired[0]!.pYes).toBeCloseTo(0.10, 4);
+      expect(fired[0]!.hasPrimarySourceOracle).toBe(false);
+
+      // 2. Book A records even when a pre-existing resting ambush triggers `existing_ambush_unchanged`
+      placeMakerAmbush(store, {
+        conditionId: '0xpreexist-sports',
+        question: 'Lakers vs. Celtics',
+        tokenId: 'sp-y',
+        side: 'YES',
+        limitPrice: 0.67,
+        currentBestBid: 0.66,
+        currentBestAsk: 0.68,
+        sizeUsd: 1,
+        estProbYes: 0.72,
+        confidence: 0.74,
+        strategyArm: 'sports-flb-passive-maker',
+        theme: 'sports',
+        thesis: '[SHADOW][RN1-FLB] pre-existing resting ambush',
+        ttlMinutes: 90,
+        nowMs: now - 60_000,
+        bankrollUsd: 1000,
+        mode: 'shadow',
+      });
+      const sportsBooks = async () =>
+        new Map([
+          ['sp-y', { bids: [{ price: '0.66', size: '500' }], asks: [{ price: '0.68', size: '500' }] }],
+          ['sp-n', { bids: [{ price: '0.32', size: '500' }], asks: [{ price: '0.34', size: '500' }] }],
+        ]);
+      const unchanged = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xpreexist-sports',
+          question: 'Lakers vs. Celtics',
+          description: 'Resolves YES if the Los Angeles Lakers win the official NBA regular-season game according to nba.com box score.',
+          endDateIso: new Date(now + 2 * 3_600_000).toISOString(),
+          yesTokenId: 'sp-y',
+          noTokenId: 'sp-n',
+          pYes: 0.72,
+          confidence: 0.74,
+          strategyArm: 'sports-flb-passive-maker',
+          thesis: '[RN1-FLB] pre-match YES fav',
+          triggerSource: 'ws-sports-flb-maker',
+          hasPrimarySourceOracle: false,
+        },
+        { now, batchBooksFetcher: sportsBooks },
+      );
+      expect(unchanged.entered).toBe(false);
+      if (!unchanged.entered) expect(unchanged.reason).toBe('existing_ambush_unchanged');
+      const bookARows = store
+        .list({ mode: 'shadow', limit: 50 })
+        .filter((t) => t.market_id === '0xpreexist-sports' && t.strategy === 'sports-flb-taker-benchmark');
+      expect(bookARows).toHaveLength(1);
+
+      // 3. Bot 4 disabled by default & 4. pre-expiry CLV freeze preserves clv_bps inside expiry window
+      const streamer = new PolyRealtimeStreamer({
+        store,
+        makerOnly: true,
+        llmUrl: 'http://127.0.0.1:1/v1',
+        llmModel: 'test',
+      });
+      const candleTm: TrackedMarket = {
+        conditionId: '0xcandle-disabled',
+        question: 'Bitcoin Up or Down - December 16, 12:00AM-12:05AM ET',
+        description: 'Binance 5m candle.',
+        theme: 'crypto',
+        yesTokenId: 'cd-y',
+        noTokenId: 'cd-n',
+        endDateIso: new Date(now + 20_000).toISOString(), // 20s left -> inside 30s freeze window
+        yesBestBid: 0.01,
+        yesBestAsk: 0.02,
+        noBestBid: 0.98,
+        noBestAsk: 0.99,
+        yesMinAsk: 0.02,
+        noMinAsk: 0.99,
+        yesMinAskAt: now,
+        noMinAskAt: now,
+        lastMid: 0.015,
+        midHistory: [],
+        barrierSpec: null,
+        volumeUsd: 50_000,
+      };
+      store.record({
+        id: 'paper-clv-freeze',
+        marketId: '0xcandle-disabled',
+        side: 'YES',
+        sizeUsd: 1,
+        entryPrice: 0.80,
+        strategy: 'crypto-candle-favorite-maker',
+        source: 'quant-daemon-maker',
+        confidence: 0.72,
+        estProb: 0.84,
+        thesis: 'test clv freeze',
+        theme: 'crypto',
+        takerFee: 0,
+        slippageBps: 0,
+        mode: 'shadow',
+        createdAt: now - 120_000,
+      });
+      const tradeRow = store.get('paper-clv-freeze')!;
+      tradeRow.clv_bps = 150; // pre-expiry CLV captured earlier
+      const internals = streamer as unknown as {
+        openTrades: Map<string, typeof tradeRow>;
+        onMarketTick: (tm: TrackedMarket, ts: number) => void;
+      };
+      internals.openTrades.set(tradeRow.id, tradeRow);
+      internals.onMarketTick(candleTm, now);
+      // Terminal 0.015 mid inside 30s pre-expiry freeze must NOT overwrite pre-expiry clv_bps=150
+      expect(tradeRow.clv_bps).toBe(150);
+      // Bot 4 disabled by default -> 0 resting ambushes placed
+      expect(listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' }).filter((a) => a.condition_id === '0xcandle-disabled')).toHaveLength(0);
+    } finally {
+      if (prevCandleEnv !== undefined) process.env.POLYKIT_ENABLE_CRYPTO_CANDLE_BOT = prevCandleEnv;
       store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

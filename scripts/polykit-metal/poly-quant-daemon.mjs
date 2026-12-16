@@ -26,7 +26,6 @@ const __dirname = path.dirname(__filename);
 export const DEFAULT_ANCHOR_ARMS = Object.freeze([
   'barrier-vol-quant',
   'cross-venue-price-transfer',
-  'negrisk-structural-arb',
   'weather-metar',
 ]);
 

@@ -298,7 +298,12 @@ describe('Sprint 1 (80% -> 90%): P1 Starvation Fix, Real Maker Ambush Sweep, 3 E
     expect(summary.negriskSubmitted).toBe(1);
     expect(summary.crossVenueSubmitted).toBe(1);
     expect(submitted).toHaveLength(3);
-    expect(submitted.every((c) => c.hasPrimarySourceOracle === true)).toBe(true);
+    expect(
+      submitted
+        .filter((c) => c.strategyArm !== 'negrisk-structural-arb')
+        .every((c) => c.hasPrimarySourceOracle === true),
+    ).toBe(true);
+    expect(submitted.find((c) => c.strategyArm === 'negrisk-structural-arb')?.hasPrimarySourceOracle).toBe(false);
     expect(submitted.map((c) => c.strategyArm).sort()).toEqual([
       'cross-venue-price-transfer',
       'negrisk-structural-arb',

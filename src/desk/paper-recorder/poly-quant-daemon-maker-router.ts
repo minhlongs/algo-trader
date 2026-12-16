@@ -59,7 +59,6 @@ import type { SqlitePaperStore } from './sqlite-paper-store';
 export const DEFAULT_ANCHOR_ACTIVE_ARMS = [
   'barrier-vol-quant',
   'cross-venue-price-transfer',
-  'negrisk-structural-arb',
   'weather-metar',
 ] as const;
 
@@ -348,12 +347,10 @@ export async function attemptMakerOnlyDaemonEntry(
         mode: 'shadow',
       });
       opts.cooldownMap?.set(cooldownKey, { at: now, pYes: candidate.pYes });
-      if (prevExistingId && ambush.id === prevExistingId) {
-        return { entered: false, reason: 'existing_ambush_unchanged' };
-      }
 
       // Dual Shadow Book A (Taker Benchmark) alongside Book B (Strict-Cross Maker) for Bot 5 Sports FLB:
       // records 1 uncapped $1 shadow trade at bestAsk + taker fee per market so we measure pure alpha vs maker adverse selection.
+      // Runs BEFORE `existing_ambush_unchanged` early-return so pre-existing resting ambushes still record Book A once.
       if (armName === 'sports-flb-passive-maker') {
         try {
           const existingBookA = Boolean(
@@ -392,9 +389,15 @@ export async function attemptMakerOnlyDaemonEntry(
               createdAt: now,
             });
           }
-        } catch {
-          // Non-fatal: Book A benchmark failure must never block Book B maker ambush
+        } catch (bookAErr) {
+          // Non-fatal: Book A benchmark failure must never block Book B maker ambush, but log for visibility
+          console.warn(
+            `[BOOK_A:ERR] ${candidate.conditionId.slice(0, 12)} ${bookAErr instanceof Error ? bookAErr.message : String(bookAErr)}`,
+          );
         }
+      }
+      if (prevExistingId && ambush.id === prevExistingId) {
+        return { entered: false, reason: 'existing_ambush_unchanged' };
       }
       return {
         entered: true,
