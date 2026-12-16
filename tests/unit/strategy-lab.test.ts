@@ -1,9 +1,37 @@
-/** StrategyLabAgent unit tests */
+/** StrategyLabAgent empirical evaluation & harness ranking unit tests */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { StrategyLabAgent } from '../../src/agentic/strategy-lab';
+import type { ClosedTrade, EquityPoint } from '../../src/shared/analytics';
 
-describe('StrategyLabAgent', () => {
+function makeTrade(netPnl: number, idx: number, fees = 0.2): ClosedTrade {
+  return {
+    symbol: 'POLY-BTC-YES',
+    direction: 'LONG',
+    entryTimeMs: 1_700_000_000_000 + idx * 3_600_000,
+    exitTimeMs: 1_700_000_000_000 + idx * 3_600_000 + 1_800_000,
+    durationMs: 1_800_000,
+    entryPrice: 0.45,
+    exitPrice: netPnl >= 0 ? 0.55 : 0.35,
+    quantity: 100,
+    grossPnl: netPnl + fees,
+    fees,
+    netPnl,
+    mae: netPnl < 0 ? netPnl : -1,
+    mfe: netPnl > 0 ? netPnl : 1,
+    endTradeDrawdown: netPnl < 0 ? netPnl - 1 : 0,
+    isWin: netPnl > 0,
+  };
+}
+
+function makeEquityCurve(values: number[]): EquityPoint[] {
+  return values.map((equity, i) => ({
+    timestamp: 1_700_000_000_000 + i * 86_400_000,
+    equity,
+  }));
+}
+
+describe('StrategyLabAgent (empirical + Harness²)', () => {
   let agent: StrategyLabAgent;
 
   beforeEach(() => {
@@ -12,68 +40,110 @@ describe('StrategyLabAgent', () => {
   });
 
   describe('validateStrategy', () => {
-    it('returns deterministic mock values', () => {
-      const result = agent.validateStrategy('strat-btc');
+    it('fails closed with zero metrics when no trade data is registered', () => {
+      const result = agent.validateStrategy('strat-missing');
+      expect(result).toEqual({
+        strategyId: 'strat-missing',
+        sharpe: 0,
+        maxDrawdown: 0,
+        winRate: 0,
+        totalTrades: 0,
+        passed: false,
+      });
+    });
+
+    it('computes real empirical Sharpe, winRate, and drawdown from closed trades + equity curve', () => {
+      const strongTrades = [
+        makeTrade(18, 0),
+        makeTrade(22, 1),
+        makeTrade(15, 2),
+        makeTrade(-4, 3),
+        makeTrade(25, 4),
+        makeTrade(19, 5),
+      ];
+      const equityCurve = makeEquityCurve([1000, 1018, 1040, 1055, 1051, 1076, 1095]);
+
+      const result = agent.validateStrategy('strat-btc', {
+        trades: strongTrades,
+        equityCurve,
+      });
 
       expect(result.strategyId).toBe('strat-btc');
-      expect(result.sharpe).toBe(1.5);
-      expect(result.winRate).toBe(0.55);
-      expect(result.maxDrawdown).toBe(0.12);
-      expect(result.totalTrades).toBe(250);
-    });
-
-    it('passes thresholds (sharpe > 1.0, winRate > 0.5)', () => {
-      const result = agent.validateStrategy('strat-eth');
-
+      expect(result.totalTrades).toBe(6);
+      expect(result.winRate).toBeCloseTo(5 / 6, 3);
+      expect(result.sharpe).toBeGreaterThan(1.0);
+      expect(result.maxDrawdown).toBeLessThan(0.05);
       expect(result.passed).toBe(true);
-      expect(result.sharpe > 1.0).toBe(true);
-      expect(result.winRate > 0.5).toBe(true);
     });
 
-    it('returns stable results for same strategyId', () => {
-      const r1 = agent.validateStrategy('strat-xyz');
-      const r2 = agent.validateStrategy('strat-xyz');
+    it('rejects losing strategies empirically', () => {
+      const weakTrades = [
+        makeTrade(-20, 0),
+        makeTrade(-15, 1),
+        makeTrade(5, 2),
+        makeTrade(-18, 3),
+      ];
+      const equityCurve = makeEquityCurve([1000, 980, 965, 970, 952]);
+      const result = agent.validateStrategy('strat-weak', {
+        trades: weakTrades,
+        equityCurve,
+      });
 
-      expect(r1).toEqual(r2);
+      expect(result.passed).toBe(false);
+      expect(result.sharpe).toBeLessThan(0);
+      expect(result.winRate).toBe(0.25);
     });
   });
 
   describe('reRankStrategies', () => {
-    it('returns entries sorted by sharpe descending', () => {
-      const result = agent.reRankStrategies(['s1', 's2', 's3']);
+    it('ranks strategies empirically by Sharpe descending', () => {
+      const weak = {
+        trades: [makeTrade(-10, 0), makeTrade(-5, 1), makeTrade(4, 2)],
+        equityCurve: makeEquityCurve([1000, 990, 985, 989]),
+      };
+      const strong = {
+        trades: [makeTrade(20, 0), makeTrade(25, 1), makeTrade(18, 2), makeTrade(-2, 3)],
+        equityCurve: makeEquityCurve([1000, 1020, 1045, 1063, 1061]),
+      };
 
-      expect(result).toHaveLength(3);
-      for (let i = 1; i < result.length; i++) {
-        expect(result[i - 1].sharpe).toBeGreaterThanOrEqual(result[i].sharpe);
-      }
-    });
+      const ranked = agent.reRankStrategies(['weak', 'strong', 'empty'], {
+        weak,
+        strong,
+      });
 
-    it('assigns rank 1 to highest sharpe', () => {
-      const result = agent.reRankStrategies(['alpha', 'beta', 'gamma']);
-
-      expect(result[0].rank).toBe(1);
-      expect(result[result.length - 1].rank).toBe(result.length);
-    });
-
-    it('handles single strategy', () => {
-      const result = agent.reRankStrategies(['only']);
-
-      expect(result).toHaveLength(1);
-      expect(result[0].rank).toBe(1);
-      expect(result[0].strategyId).toBe('only');
+      expect(ranked.map((r) => r.strategyId)).toEqual(['strong', 'empty', 'weak']);
+      expect(ranked[0].rank).toBe(1);
+      expect(ranked[0].sharpe).toBeGreaterThan(ranked[2].sharpe);
     });
 
     it('returns empty array for empty input', () => {
-      const result = agent.reRankStrategies([]);
-
-      expect(result).toHaveLength(0);
+      expect(agent.reRankStrategies([])).toEqual([]);
     });
+  });
 
-    it('produces deterministic ranks for same input', () => {
-      const r1 = agent.reRankStrategies(['a', 'b']);
-      const r2 = agent.reRankStrategies(['a', 'b']);
+  describe('selectBestStrategyWithHarness', () => {
+    it('selects empirically superior strategy and supports anonymized tie-breaking', async () => {
+      const s1 = {
+        trades: [makeTrade(12, 0), makeTrade(14, 1), makeTrade(10, 2)],
+        equityCurve: makeEquityCurve([1000, 1012, 1026, 1036]),
+      };
+      const s2 = {
+        trades: [makeTrade(12, 0), makeTrade(14, 1), makeTrade(10, 2)],
+        equityCurve: makeEquityCurve([1000, 1012, 1026, 1036]),
+      };
 
-      expect(r1).toEqual(r2);
+      const outcome = await agent.selectBestStrategyWithHarness(
+        'weekly-select',
+        ['strat-a', 'strat-b'],
+        { 'strat-a': s1, 'strat-b': s2 },
+        (pool) => ({
+          winnerAnonymousId: pool.find((p) => p.originalLabel === 'strat-b')!.anonymousId,
+          rationale: 'Lower operational complexity on tie',
+        }),
+      );
+
+      expect(outcome.method).toBe('tie-breaker');
+      expect(outcome.winner.label).toBe('strat-b');
     });
   });
 

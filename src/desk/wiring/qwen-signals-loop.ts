@@ -24,6 +24,7 @@ import {
   evaluateQualityThresholds,
   parseBacklogGauges,
 } from './qwen-signals-helpers';
+import { runDriftHarnessOptimization } from './qwen-drift-harness-optimizer';
 
 export const DEFAULT_INTERVAL_MS = 6 * 3600 * 1000;
 export * from './qwen-signals-loop-config';
@@ -135,6 +136,20 @@ export async function evaluateAndQueue(source: string): Promise<void> {
     const triggerReasons = evaluateQualityThresholds(metrics);
     for (const reason of triggerReasons) {
       await insertReviewTask(source, reason, metrics);
+    }
+    if (triggerReasons.length > 0 && process.env.HARNESS_DRIFT_OPTIMIZER_ENABLED === 'true') {
+      try {
+        const report = await runDriftHarnessOptimization({ source, metrics, triggerReasons });
+        logger.info('[QwenSignalsLoop] Drift harness optimization complete', {
+          source,
+          adoptedConfigId: report.adoptedConfig.id,
+          improvedOverBase: report.improvedOverBase,
+          empiricalScore: report.empiricalScore,
+          distilledExperienceId: report.distilledExperienceId,
+        });
+      } catch (err) {
+        logger.warn('[QwenSignalsLoop] Drift harness optimization failed', { source, err });
+      }
     }
     const decision = triggerReasons.length > 0 ? 'queued_review' : 'ok';
     span.setAttribute('qwen.decision', decision);
