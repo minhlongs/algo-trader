@@ -15,7 +15,9 @@ import {
 import type { MakerAmbushRow } from './poly-binh-phap-types';
 import { evaluateScoutCrossVenueTransfer } from './poly-cross-venue-scout';
 import { inspectMarketLive } from './poly-desk-inspector';
+import { scanUmaResolutionTraps } from './poly-desk-inspector-types';
 import { loadKalshiOpenMarkets, matchKalshiMarket, type KalshiMarketLite } from './poly-intel-kalshi';
+import { lookupUmaSemanticCache } from './poly-uma-semantic-cache';
 import { matchesMarketShard } from './poly-realtime-streamer-engine-universe';
 import type { BatchBooksFetcher, EntryCandidate, EntryOutcome, TrackedMarket } from './poly-realtime-streamer-types';
 import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
@@ -27,9 +29,24 @@ import type { SqlitePaperStore } from './sqlite-paper-store';
 
 /** Freshness window for 5-minute external anchor quotes (weather, NegRisk, Kalshi). */
 export const EXTERNAL_FAIR_MAX_AGE_MS = 10 * 60_000;
+/** Strict minimum token-overlap score for Kalshi <-> Polymarket cross-venue matching. */
+export const KALSHI_MIN_MATCH_SCORE = 0.78;
 /** Must exceed the 4h extreme-price barrier cooldown in StreamerTick so 4h cooldowns are not evicted early. */
 const BARRIER_COOLDOWN_MAX_AGE_MS = 4 * 60 * 60_000 + 5 * 60_000;
 const CLOCK_SKEW_TOLERANCE_MS = 60_000;
+
+/**
+ * Resolve the station's local end-of-day (`23:59:59` local time) as a UTC ISO timestamp
+ * using Open-Meteo `utcOffsetSeconds` (e.g. NYC -18000s -> `nextDayT04:59:59.000Z`).
+ */
+export function resolveWeatherLocalEndDateIso(targetDateIso: string, utcOffsetSeconds?: number): string {
+  const utcEndMs = Date.parse(`${targetDateIso}T23:59:59Z`);
+  if (!Number.isFinite(utcEndMs)) return `${targetDateIso}T23:59:59Z`;
+  if (typeof utcOffsetSeconds !== 'number' || !Number.isFinite(utcOffsetSeconds)) {
+    return `${targetDateIso}T23:59:59Z`;
+  }
+  return new Date(utcEndMs - utcOffsetSeconds * 1_000).toISOString();
+}
 
 export interface ExternalFairEntry {
   readonly fairYes: number;
@@ -48,6 +65,7 @@ export interface AnchorScanSummary {
   readonly weatherSubmitted: number;
   readonly negriskSubmitted: number;
   readonly crossVenueSubmitted: number;
+  readonly weatherHasSameDayLead0?: boolean;
 }
 
 function isValidProb(v: number | null | undefined): v is number {
@@ -201,6 +219,7 @@ export async function runDaemonAnchorScanners(
   let weatherSubmitted = 0;
   let negriskSubmitted = 0;
   let crossVenueSubmitted = 0;
+  let weatherHasSameDayLead0 = false;
 
   // 1. Weather / METAR + Open-Meteo Ensemble Oracle
   try {
@@ -208,6 +227,7 @@ export async function runDaemonAnchorScanners(
       ? deps.weatherScanner(now)
       : runWeatherMetarAlphaScan({ nowMs: now, minEdgeBps: 500, maxSignals: 6 }));
     for (const sig of report.signals) {
+      if (sig.leadDays === 0) weatherHasSameDayLead0 = true;
       if (!sig.yesTokenId || !sig.noTokenId || !isValidProb(sig.modelProbYes)) continue;
       if (shardTotal > 1 && !matchesMarketShard(sig.conditionId, shardIndex, shardTotal)) continue;
       externalFairByCondition.set(sig.conditionId, { fairYes: sig.modelProbYes, updatedAt: now, source: 'weather-metar' });
@@ -217,7 +237,7 @@ export async function runDaemonAnchorScanners(
           conditionId: sig.conditionId,
           question: sig.question,
           description: `${sig.city} (${sig.icao}) ${sig.targetDateIso} ${sig.bucketLabel} | ${sig.edgeKind}`,
-          endDateIso: `${sig.targetDateIso}T23:59:59Z`,
+          endDateIso: resolveWeatherLocalEndDateIso(sig.targetDateIso, sig.utcOffsetSeconds),
           yesTokenId: sig.yesTokenId,
           noTokenId: sig.noTokenId,
           pYes: sig.modelProbYes,
@@ -301,8 +321,18 @@ export async function runDaemonAnchorScanners(
     if (kalshiMarkets.length > 0) {
       for (const tm of marketsByCondition.values()) {
         if (!isValidBookPrice(tm.yesBestBid) || !isValidBookPrice(tm.yesBestAsk)) continue;
-        const matched = matchKalshiMarket(tm.question, kalshiMarkets, 0.45);
+        const matched = matchKalshiMarket(tm.question, kalshiMarkets, KALSHI_MIN_MATCH_SCORE);
         if (!matched || matched.market.yesBid === null || matched.market.yesAsk === null) continue;
+        const uma = scanUmaResolutionTraps(tm.question, tm.description, tm.endDateIso, now);
+        if (uma.riskLevel === 'HIGH') continue;
+        const semanticUma = lookupUmaSemanticCache(store.getDb(), {
+          conditionId: tm.conditionId,
+          question: tm.question,
+          description: tm.description,
+          nowMs: now,
+          enqueueOnMiss: !store.readOnly,
+        });
+        if (semanticUma.veto) continue;
         const row = evaluateScoutCrossVenueTransfer(
           {
             conditionId: tm.conditionId,
@@ -315,7 +345,7 @@ export async function runDaemonAnchorScanners(
             yesObi4c: 0,
             tapeImbalance: null,
             tapeDominantSide: null,
-            umaRiskLevel: 'LOW',
+            umaRiskLevel: uma.riskLevel,
             kalshi: {
               ticker: matched.market.ticker,
               title: matched.market.title,
@@ -355,5 +385,5 @@ export async function runDaemonAnchorScanners(
     logger.warn('[ANCHOR:XVENUE] scan failed (continues)', { err: err instanceof Error ? err.message : String(err) });
   }
 
-  return { weatherSubmitted, negriskSubmitted, crossVenueSubmitted };
+  return { weatherSubmitted, negriskSubmitted, crossVenueSubmitted, weatherHasSameDayLead0 };
 }

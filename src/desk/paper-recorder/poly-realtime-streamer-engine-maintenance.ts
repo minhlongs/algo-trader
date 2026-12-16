@@ -7,6 +7,7 @@
  * poly-realtime-streamer-engine.ts.
  */
 import { logger } from '../../shared/utils/logger';
+import { fetchBarrierExternalVolSnapshot, mergeBarrierExternalVol } from './poly-barrier-external-vol';
 import { sweepAndFillMakerAmbushes } from './poly-binh-phap-ambush';
 import { buildDaemonAmbushProbes, pruneDaemonMaps, runDaemonAnchorScanners } from './poly-quant-daemon-anchor-scanners';
 import { backfillClosedTradeResolutions, resolveOpenPaperTrades } from './resolution-tracker';
@@ -71,6 +72,15 @@ export class StreamerMaintenance extends StreamerBrain {
     }
     pruneDaemonMaps(this.externalFairByCondition, this.barrierBrainCooldown, now);
     if (this.makerOnly) {
+      if (!this.isPaused() && now - this.lastExternalVolFetchAt >= 5 * 60_000) {
+        this.lastExternalVolFetchAt = now;
+        try {
+          const fetchedVol = await fetchBarrierExternalVolSnapshot({ nowMs: now });
+          this.barrierExternalVol = mergeBarrierExternalVol(this.barrierExternalVol, fetchedVol);
+        } catch (err) {
+          logger.warn('[MAINT:ERR] Barrier external vol refresh failed (continues)', errCtx(err));
+        }
+      }
       try {
         const probes = buildDaemonAmbushProbes(
           this.marketsByCondition,
@@ -94,7 +104,8 @@ export class StreamerMaintenance extends StreamerBrain {
       } catch (err) {
         logger.warn('[MAINT:ERR] Resolution backfill failed (cycle continues)', errCtx(err));
       }
-      if (!this.isPaused() && now - this.lastAnchorScanAt >= 5 * 60_000) {
+      const anchorIntervalMs = this.weatherSameDayActive ? 2 * 60_000 : 5 * 60_000;
+      if (!this.isPaused() && now - this.lastAnchorScanAt >= anchorIntervalMs) {
         this.lastAnchorScanAt = now;
         try {
           const summary = await runDaemonAnchorScanners(
@@ -104,6 +115,7 @@ export class StreamerMaintenance extends StreamerBrain {
             (c, ts) => this.fireEntryFromBot(c, ts),
             { nowMs: now, shardIndex: this.shardIndex, shardTotal: this.shardTotal },
           );
+          this.weatherSameDayActive = Boolean(summary.weatherHasSameDayLead0);
           const total = summary.weatherSubmitted + summary.negriskSubmitted + summary.crossVenueSubmitted;
           if (total > 0) {
             logger.info(

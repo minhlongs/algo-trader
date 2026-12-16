@@ -248,16 +248,35 @@ export class StreamerTick extends StreamerExecution {
   protected async evaluateBarrierBot(tm: TrackedMarket, now: number): Promise<void> {
     if (!tm.barrierSpec) return;
     if (this.isBinanceSpotStale(now)) return;
-    if (!isEligibleBarrierTenor(tm.barrierSpec.hoursLeft).eligible) return;
+    // Compute live remaining hours dynamically from endDateIso rather than stale parse-time hoursLeft.
+    const parsedEndMs = tm.endDateIso ? Date.parse(tm.endDateIso) : NaN;
+    const liveHoursLeft = Number.isFinite(parsedEndMs)
+      ? (parsedEndMs - now) / 3_600_000
+      : tm.barrierSpec.hoursLeft;
+    if (!isEligibleBarrierTenor(liveHoursLeft).eligible) return;
     const spot = this.spotPrices[tm.barrierSpec.asset];
     const sig = this.sigma1m[tm.barrierSpec.asset];
     if (!(spot > 0) || !(sig > 0)) return;
+
+    const liveSpec = { ...tm.barrierSpec, hoursLeft: liveHoursLeft };
+    const extVol = this.barrierExternalVol[tm.barrierSpec.asset];
+    const hlFresh = Boolean(extVol && extVol.hlUpdatedAtMs > 0 && now - extVol.hlUpdatedAtMs <= 15 * 60_000);
+    const ivFresh = Boolean(extVol && extVol.ivUpdatedAtMs > 0 && now - extVol.ivUpdatedAtMs <= 15 * 60_000);
+    const high24h = hlFresh ? extVol.high24h : null;
+    const low24h = hlFresh ? extVol.low24h : null;
+    const impliedVolAnnual = ivFresh ? extVol.impliedVolAnnual : null;
+    const hasExternalVolAnchor = Boolean((high24h && low24h) || impliedVolAnnual);
 
     const refMid = tm.lastMid ?? 0.5;
     const isExtremeSettledPrice = refMid <= 0.06 || refMid >= 0.94;
     const barrierCooldownMs = isExtremeSettledPrice ? 4 * 60 * 60_000 : 15 * 60_000;
 
-    const pYes = computeCryptoBarrierProbYes(tm.barrierSpec, spot, sig, { studentTDof: 5 });
+    const pYes = computeCryptoBarrierProbYes(liveSpec, spot, sig, {
+      studentTDof: 5,
+      high24h,
+      low24h,
+      impliedVolAnnual,
+    });
     if (pYes === null) {
       const cdKey = `${tm.conditionId}:crossed`;
       const last = this.barrierBrainCooldown.get(cdKey);
@@ -272,6 +291,13 @@ export class StreamerTick extends StreamerExecution {
       }
       return;
     }
+
+    // Publish latest anchored Barrier fair value so resting ambushes get live CANCEL_ADVERSE protection.
+    this.externalFairByCondition.set(tm.conditionId, {
+      fairYes: pYes,
+      updatedAt: now,
+      source: 'barrier-vol-quant',
+    });
 
     const rawDiv = Math.abs(pYes - refMid);
     if (rawDiv > 0.28) {
@@ -335,8 +361,9 @@ export class StreamerTick extends StreamerExecution {
         pYes,
         confidence: 0.74,
         strategyArm: 'barrier-vol-quant',
-        thesis: `${tm.barrierSpec.asset} spot=$${spot} sigma1m=${(sig * 100).toFixed(3)}% barrier=${tm.barrierSpec.strike} ${tm.barrierSpec.direction} (${tm.barrierSpec.hoursLeft.toFixed(1)}h left); risk: volatility regime jump`,
+        thesis: `${tm.barrierSpec.asset} spot=$${spot} sigma1m=${(sig * 100).toFixed(3)}% barrier=${tm.barrierSpec.strike} ${tm.barrierSpec.direction} (${liveHoursLeft.toFixed(1)}h left); risk: volatility regime jump`,
         triggerSource: 'ws-barrier-quant',
+        hasPrimarySourceOracle: hasExternalVolAnchor,
       },
       now,
     );

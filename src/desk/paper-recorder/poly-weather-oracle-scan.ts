@@ -252,6 +252,8 @@ export async function runWeatherMetarAlphaScan(
         volume24hr: Math.round(parseStrictFiniteNumber(m.volume24hr) ?? 0),
         yesTokenId,
         noTokenId,
+        utcOffsetSeconds: forecast.utcOffsetSeconds,
+        leadDays: forecast.leadDays,
       });
     }
   }
