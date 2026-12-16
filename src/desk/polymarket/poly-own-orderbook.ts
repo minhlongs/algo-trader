@@ -120,23 +120,26 @@ export class PolyOwnOrderBook {
       return false;
     }
 
+    const priceKey = toPriceKey(price);
     if (side === 'BUY') {
-      let bestOwnAsk = Number.POSITIVE_INFINITY;
+      let bestOwnAskKey = Number.POSITIVE_INFINITY;
       for (const order of bucket.values()) {
-        if (order.side === 'SELL' && order.price < bestOwnAsk) {
-          bestOwnAsk = order.price;
+        if (order.side === 'SELL') {
+          const askKey = toPriceKey(order.price);
+          if (askKey < bestOwnAskKey) bestOwnAskKey = askKey;
         }
       }
-      return price >= bestOwnAsk;
+      return priceKey >= bestOwnAskKey;
     }
 
-    let bestOwnBid = Number.NEGATIVE_INFINITY;
+    let bestOwnBidKey = Number.NEGATIVE_INFINITY;
     for (const order of bucket.values()) {
-      if (order.side === 'BUY' && order.price > bestOwnBid) {
-        bestOwnBid = order.price;
+      if (order.side === 'BUY') {
+        const bidKey = toPriceKey(order.price);
+        if (bidKey > bestOwnBidKey) bestOwnBidKey = bidKey;
       }
     }
-    return price <= bestOwnBid;
+    return priceKey <= bestOwnBidKey;
   }
 
   subtractFromMarketBook(

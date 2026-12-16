@@ -158,4 +158,97 @@ describe('PolyResolveWatchlist', () => {
     expect(listener.getTrackedPositions()).toHaveLength(0);
     expect(watchlist.isResolved('cond-settle')).toBe(true);
   });
+
+  it('prevents duplicate onResolved when overlapping pollDue calls run concurrently', async () => {
+    const watchlist = new PolyResolveWatchlist({ baseBackoffMs: 1_000 });
+    watchlist.watch('cond-race', 1_000);
+
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+
+    const fetcher = vi.fn(async (cid: string): Promise<ResolutionPayload> => {
+      await gate;
+      return { conditionId: cid, winningOutcome: 'YES', winningTokenId: 'tok-yes', payout: 1 };
+    });
+    const onResolved = vi.fn();
+
+    const p1 = watchlist.pollDue(1_000, fetcher, onResolved);
+    const p2 = watchlist.pollDue(1_000, fetcher, onResolved);
+    releaseFetch();
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(onResolved).toHaveBeenCalledTimes(1);
+    expect(r1.polled + r2.polled).toBe(1);
+    expect(r1.resolved.length + r2.resolved.length).toBe(1);
+  });
+
+  it('skips onResolved if markResolved is called mid-fetch', async () => {
+    const watchlist = new PolyResolveWatchlist({ baseBackoffMs: 1_000 });
+    watchlist.watch('cond-mid', 1_000);
+
+    const onResolved = vi.fn();
+    const res = await watchlist.pollDue(
+      1_000,
+      async (cid) => {
+        watchlist.markResolved(cid);
+        return { conditionId: cid, winningOutcome: 'YES', winningTokenId: 'tok-yes', payout: 1 };
+      },
+      onResolved,
+    );
+
+    expect(res.polled).toBe(1);
+    expect(res.resolved).toHaveLength(0);
+    expect(onResolved).not.toHaveBeenCalled();
+  });
+
+  it('stops selecting condition after maxAttempts is reached', async () => {
+    const watchlist = new PolyResolveWatchlist({ baseBackoffMs: 100, maxBackoffMs: 100, maxAttempts: 2 });
+    watchlist.watch('cond-max', 1_000);
+
+    const onResolved = vi.fn();
+    await watchlist.pollDue(1_000, async () => null, onResolved);
+    await watchlist.pollDue(1_100, async () => null, onResolved);
+
+    expect(watchlist.selectDue(10_000)).toEqual([]);
+    const finalRes = await watchlist.pollDue(10_000, async () => null, onResolved);
+    expect(finalRes.polled).toBe(0);
+  });
+
+  it('makes handleMarketResolved idempotent on repeated calls', () => {
+    const watchlist = new PolyResolveWatchlist({ baseBackoffMs: 1_000 });
+    watchlist.watch('cond-idem', 1_000);
+
+    const listener = new PolymarketSettlementListener({ resolveWatchlist: watchlist });
+    listener.trackPosition({
+      positionId: 'pos-idem',
+      conditionId: 'cond-idem',
+      tokenId: 'tok-no',
+      outcomeIndex: 1,
+      entryPrice: 0.3,
+      size: 50,
+    });
+
+    const resolvedEvents: string[] = [];
+    listener.on('market_resolved', (e) => resolvedEvents.push(e.conditionId));
+
+    const event = {
+      conditionId: 'cond-idem',
+      winningOutcomeIndex: 1,
+      winningTokenId: 'tok-no',
+      payoutNumerators: [0, 1],
+      payoutDenominator: 1,
+      timestamp: 1_000,
+    };
+
+    const first = listener.handleMarketResolved(event);
+    const second = listener.handleMarketResolved(event);
+
+    expect(first).toHaveLength(1);
+    expect(second).toEqual([]);
+    expect(resolvedEvents).toEqual(['cond-idem']);
+    expect(watchlist.isResolved('cond-idem')).toBe(true);
+  });
 });

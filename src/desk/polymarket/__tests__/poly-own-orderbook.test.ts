@@ -246,4 +246,55 @@ describe('PolyOwnOrderBook', () => {
     );
     expect(filtered.asks).toEqual([{ price: 0.55, size: 30 }]);
   });
+
+  it('prevents self-cross across IEEE-754 float precision boundaries', () => {
+    const book = new PolyOwnOrderBook();
+    // 0.1 + 0.2 === 0.30000000000000004 > 0.3 in raw IEEE-754
+    book.upsertOrder({
+      orderId: 'ask-float',
+      tokenId: 'tok-float',
+      side: 'SELL',
+      price: 0.1 + 0.2,
+      size: 10,
+      status: 'RESTING',
+    });
+    expect(book.wouldSelfCross('tok-float', 'BUY', 0.3)).toBe(true);
+
+    // 0.3 - 0.1 === 0.19999999999999998 < 0.2 in raw IEEE-754
+    book.upsertOrder({
+      orderId: 'bid-float',
+      tokenId: 'tok-float',
+      side: 'BUY',
+      price: 0.3 - 0.1,
+      size: 10,
+      status: 'RESTING',
+    });
+    expect(book.wouldSelfCross('tok-float', 'SELL', 0.2)).toBe(true);
+  });
+
+  it('moves an existing orderId cleanly across tokenId and side on upsertOrder', () => {
+    const book = new PolyOwnOrderBook();
+    book.upsertOrder({
+      orderId: 'move-1',
+      tokenId: 'tok-old',
+      side: 'BUY',
+      price: 0.4,
+      size: 10,
+      status: 'IN_FLIGHT',
+    });
+    expect(book.wouldSelfCross('tok-old', 'SELL', 0.4)).toBe(true);
+
+    book.upsertOrder({
+      orderId: 'move-1',
+      tokenId: 'tok-new',
+      side: 'SELL',
+      price: 0.6,
+      size: 15,
+      status: 'RESTING',
+    });
+    expect(book.getOwnOrders('tok-old')).toHaveLength(0);
+    expect(book.wouldSelfCross('tok-old', 'SELL', 0.4)).toBe(false);
+    expect(book.getOwnOrders('tok-new')).toHaveLength(1);
+    expect(book.wouldSelfCross('tok-new', 'BUY', 0.6)).toBe(true);
+  });
 });

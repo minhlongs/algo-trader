@@ -79,6 +79,10 @@ export class PolymarketSettlementListener extends EventEmitter {
   }
 
   public handleMarketResolved(event: MarketResolutionEvent): RealizedSettlement[] {
+    if (this.resolvedConditions.has(event.conditionId)) {
+      this.resolveWatchlist?.markResolved(event.conditionId);
+      return [];
+    }
     this.resolveWatchlist?.markResolved(event.conditionId);
     this.resolvedConditions.set(event.conditionId, event);
     this.emit('market_resolved', event);
@@ -105,7 +109,7 @@ export class PolymarketSettlementListener extends EventEmitter {
       return { polled: 0, resolved: [], failed: [], pending: [] };
     }
     return this.resolveWatchlist.pollDue(nowMs, fetcher, (payload) => {
-      const outcomeIdx = payload.winningOutcome.toUpperCase() === 'NO' ? 1 : 0;
+      const outcomeIdx = payload.winningOutcome.trim().toUpperCase() === 'NO' ? 1 : 0;
       this.handleMarketResolved({
         conditionId: payload.conditionId,
         winningOutcomeIndex: outcomeIdx,

@@ -68,6 +68,7 @@ export class PolyResolveWatchlist {
   private readonly maxAttempts: number;
   private readonly watched = new Map<string, MutableWatchEntry>();
   private readonly resolvedIds = new Set<string>();
+  private readonly inFlight = new Set<string>();
 
   constructor(opts: PolyResolveWatchlistOptions = {}) {
     this.baseBackoffMs =
@@ -95,6 +96,7 @@ export class PolyResolveWatchlist {
     const existing = this.watched.get(conditionId);
     if (existing) {
       existing.expirationMs = expirationMs;
+      if (existing.attempts === 0) existing.nextPollAtMs = expirationMs;
       return;
     }
     this.watched.set(conditionId, { conditionId, expirationMs, attempts: 0, nextPollAtMs: expirationMs });
@@ -115,13 +117,7 @@ export class PolyResolveWatchlist {
   }
 
   getWatched(): WatchedCondition[] {
-    return Array.from(this.watched.values(), (e) => ({
-      conditionId: e.conditionId,
-      expirationMs: e.expirationMs,
-      attempts: e.attempts,
-      nextPollAtMs: e.nextPollAtMs,
-      resolved: false,
-    }));
+    return Array.from(this.watched.values(), (e) => ({ ...e, resolved: false }));
   }
 
   selectDue(nowMs: number): WatchedCondition[] {
@@ -130,17 +126,12 @@ export class PolyResolveWatchlist {
     for (const e of this.watched.values()) {
       if (
         !this.resolvedIds.has(e.conditionId) &&
+        !this.inFlight.has(e.conditionId) &&
         e.attempts < this.maxAttempts &&
         nowMs >= e.expirationMs &&
         nowMs >= e.nextPollAtMs
       ) {
-        due.push({
-          conditionId: e.conditionId,
-          expirationMs: e.expirationMs,
-          attempts: e.attempts,
-          nextPollAtMs: e.nextPollAtMs,
-          resolved: false,
-        });
+        due.push({ ...e, resolved: false });
       }
     }
     return due;
@@ -155,12 +146,15 @@ export class PolyResolveWatchlist {
     const resolved: ResolutionPayload[] = [];
     const failed: string[] = [];
     const pending: string[] = [];
+    let polled = 0;
 
     for (const item of due) {
-      if (this.resolvedIds.has(item.conditionId)) continue;
+      if (this.resolvedIds.has(item.conditionId) || this.inFlight.has(item.conditionId)) continue;
       const entry = this.watched.get(item.conditionId);
       if (!entry) continue;
 
+      this.inFlight.add(item.conditionId);
+      polled += 1;
       let payload: ResolutionPayload | null | undefined;
       try {
         payload = await fetcher(item.conditionId);
@@ -168,7 +162,11 @@ export class PolyResolveWatchlist {
         this.scheduleBackoff(entry, nowMs);
         failed.push(item.conditionId);
         continue;
+      } finally {
+        this.inFlight.delete(item.conditionId);
       }
+
+      if (this.resolvedIds.has(item.conditionId)) continue;
 
       if (payload === null || payload === undefined) {
         this.scheduleBackoff(entry, nowMs);
@@ -187,7 +185,7 @@ export class PolyResolveWatchlist {
       resolved.push(payload);
     }
 
-    return { polled: due.length, resolved, failed, pending };
+    return { polled, resolved, failed, pending };
   }
 
   private scheduleBackoff(entry: MutableWatchEntry, nowMs: number): void {
