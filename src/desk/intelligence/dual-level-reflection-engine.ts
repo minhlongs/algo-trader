@@ -20,6 +20,7 @@ import {
   level2Llm,
   level2Numerical,
 } from './reflection-analyzer';
+import { recordReflectionExperience } from './harness-experience-bridge';
 
 export {
   TradeOutcome,
@@ -85,6 +86,13 @@ export async function reflectOnTrade(trade: TradeOutcome): Promise<ReflectionRes
 
   const result: ReflectionResult = { level1_logic: l1, ...l2data };
   pushRing(result);
+
+  // Persist structured cue/lesson/evidence to ExperienceLibrary — fail-safe
+  try {
+    recordReflectionExperience(trade, result);
+  } catch (err) {
+    logger.warn('[Reflection] ExperienceLibrary persist failed', { tradeId: trade.tradeId, err });
+  }
 
   // Non-blocking NATS publish — fail-safe
   try {
