@@ -180,8 +180,8 @@ export class StreamerTick extends StreamerExecution {
     }
 
     // 4. Bot 3: 5m WS Shock Detector -> P1 Qwen Calibration
-    // Skip 0ms pure quant-math REA markets & sports props so rapid ticks never flood Qwen GPU.
-    if (!isQwenGpuExcludedMarketQuestion(tm.question) && tm.midHistory.length >= 2 && tm.lastMid !== null) {
+    // Skip 0ms pure quant-math REA markets, sports props, AND crypto barrier markets (already handled by 0ms Student-t evaluateBarrierBot).
+    if (!tm.barrierSpec && !isQwenGpuExcludedMarketQuestion(tm.question) && tm.midHistory.length >= 2 && tm.lastMid !== null) {
       const oldest = tm.midHistory[0];
       const delta = tm.lastMid - oldest.mid;
       const lastShock = this.shockCooldown.get(tm.conditionId) ?? 0;

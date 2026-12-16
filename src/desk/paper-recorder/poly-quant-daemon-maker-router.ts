@@ -307,6 +307,8 @@ export async function attemptMakerOnlyDaemonEntry(
       }
     }
     try {
+      const prevExistingId = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' })
+        .find((a) => a.condition_id === candidate.conditionId && a.side === side)?.id;
       const ambush = placeMakerAmbush(store, {
         conditionId: candidate.conditionId,
         question: candidate.question,
@@ -327,6 +329,9 @@ export async function attemptMakerOnlyDaemonEntry(
         mode: 'shadow',
       });
       opts.cooldownMap?.set(cooldownKey, { at: now, pYes: candidate.pYes });
+      if (prevExistingId && ambush.id === prevExistingId) {
+        return { entered: false, reason: 'existing_ambush_unchanged' };
+      }
       return {
         entered: true,
         tradeId: ambush.id,
@@ -408,6 +413,8 @@ export async function attemptMakerOnlyDaemonEntry(
   }
 
   try {
+    const prevExistingId = restingAmbushes
+      .find((a) => a.condition_id === candidate.conditionId && a.side === side)?.id;
     const ambush = placeMakerAmbush(store, {
       conditionId: candidate.conditionId,
       question: candidate.question,
@@ -426,6 +433,9 @@ export async function attemptMakerOnlyDaemonEntry(
       nowMs: now,
     });
     opts.cooldownMap?.set(cooldownKey, { at: now, pYes: candidate.pYes });
+    if (prevExistingId && ambush.id === prevExistingId) {
+      return { entered: false, reason: 'existing_ambush_unchanged' };
+    }
     return {
       entered: true,
       tradeId: ambush.id,

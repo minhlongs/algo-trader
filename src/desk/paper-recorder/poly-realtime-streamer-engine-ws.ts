@@ -19,10 +19,35 @@ export class StreamerWs extends StreamerTick {
       const ws = new WebSocket(POLY_WS_URL);
       this.polyWs = ws;
       ws.on('open', () => {
+        if (this.stopped || this.polyWs !== ws) {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        if (this.polyPingTimer) {
+          clearInterval(this.polyPingTimer);
+          this.polyPingTimer = null;
+        }
         const allTokens = Array.from(this.subscribedTokens);
         this.logInfo(`[WS:POLY] Connected — subscribing ${allTokens.length} CLOB tokens in 50-token chunks`);
         for (let i = 0; i < allTokens.length; i += 50) {
           ws.send(JSON.stringify({ assets_ids: allTokens.slice(i, i + 50), type: 'market' }));
+        }
+        // Polymarket CLOB WS closes idle connections with 1008 after ~10m without application PING
+        this.polyPingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send('PING');
+            } catch {
+              // ignore transient send failure; close handler triggers reconnect
+            }
+          }
+        }, 10_000);
+        if (typeof this.polyPingTimer.unref === 'function') {
+          this.polyPingTimer.unref();
         }
       });
       ws.on('message', (raw) => {
@@ -32,6 +57,11 @@ export class StreamerWs extends StreamerTick {
         this.logWarn('[WS:POLY] Socket error', { err: err.message });
       });
       ws.on('close', (code) => {
+        if (this.polyWs !== ws) return;
+        if (this.polyPingTimer) {
+          clearInterval(this.polyPingTimer);
+          this.polyPingTimer = null;
+        }
         if (this.stopped) return;
         this.logWarn(`[WS:POLY] Disconnected (code=${code}) — reconnecting in 3s`);
         this.reconnectPolyTimer = setTimeout(() => this.connectPolymarketWs(), 3_000);
