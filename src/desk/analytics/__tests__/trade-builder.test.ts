@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { TradeBuilder } from '../trade-builder';
+import { TradeBuilder } from '../index';
 
 describe('TradeBuilder', () => {
   it('handles zero trades cleanly', () => {

@@ -19,6 +19,7 @@ import {
   type RobustnessMetrics,
   type RobustnessMetricsOptions,
 } from './metrics-calculator-robustness';
+import { deflatedSharpeRatio } from './deflated-sharpe';
 import {
   TradeBuilder,
   buildPortfolioStatistics,
@@ -214,7 +215,10 @@ export function computeBacktestTearsheet(
   const closedTrades = builder.getClosedTrades();
   const tradeStats = buildTradeStatistics(closedTrades);
   const drawdown = computeDrawdownMetrics(equityCurve);
-  const portfolio = buildPortfolioStatistics(equityCurve, closedTrades, options.portfolio);
+  const portfolio = buildPortfolioStatistics(equityCurve, closedTrades, {
+    deflatedSharpeFn: deflatedSharpeRatio,
+    ...options.portfolio,
+  });
 
   return buildTearsheetReport({
     title: options.title ?? 'Backtest Tearsheet',

@@ -9,7 +9,14 @@
 
 import type { ClosedTrade } from './trade-builder';
 import { computeDrawdownMetrics, toTimestampMs, type EquityPoint } from './drawdown-metrics';
-import { deflatedSharpeRatio } from '../backtesting/deflated-sharpe';
+
+export interface DeflatedSharpeEvaluatorInput {
+  observedSharpe: number;
+  nTrials: number;
+  sampleLength: number;
+}
+
+export type DeflatedSharpeEvaluator = (input: DeflatedSharpeEvaluatorInput) => { probability: number };
 
 export interface TradeStatistics {
   totalTrades: number;
@@ -43,6 +50,7 @@ export interface PortfolioStatisticsOptions {
   riskFreeRate?: number;
   rollingWindow?: number;
   nTrials?: number;
+  deflatedSharpeFn?: DeflatedSharpeEvaluator;
 }
 
 export interface RollingSharpePoint {
@@ -206,7 +214,12 @@ export function buildPortfolioStatistics(
 
   const rollingSharpe = computeRollingSharpe(equityCurve, returns, rollingWindow, periodsPerYear, rfPerPeriod);
   const monthlyReturns = computeMonthlyReturns(equityCurve);
-  const deflatedSharpePValue = computeDsrPValue(returns, sharpePerPeriod, nTrials);
+  const deflatedSharpePValue = computeDsrPValue(
+    returns,
+    sharpePerPeriod,
+    nTrials,
+    options.deflatedSharpeFn,
+  );
 
   return {
     totalReturn, cagr, annualizedVolatility, sharpeRatio, sortinoRatio, calmarRatio,
@@ -257,19 +270,33 @@ function computeMonthlyReturns(curve: EquityPoint[]): Record<string, number> {
   return result;
 }
 
+function normalCdf(z: number): number {
+  const t = 1 / (1 + 0.2316419 * Math.abs(z));
+  const d = 0.3989422804014327 * Math.exp((-z * z) / 2);
+  const p = d * t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  return z >= 0 ? 1 - p : p;
+}
+
+function defaultPsrProbability(observedSharpe: number, sampleLength: number, nTrials: number): number {
+  const srZero = nTrials > 1 ? Math.sqrt((2 * Math.log(nTrials)) / Math.max(2, sampleLength - 1)) : 0;
+  const denom = Math.sqrt((1 + 0.5 * observedSharpe * observedSharpe) / Math.max(1, sampleLength - 1));
+  if (!Number.isFinite(denom) || denom <= 0) return 0.5;
+  return normalCdf((observedSharpe - srZero) / denom);
+}
+
 function computeDsrPValue(
   returns: number[],
   sharpePerPeriod: number,
   nTrials: number,
+  deflatedSharpeFn?: DeflatedSharpeEvaluator,
 ): number | null {
   if (returns.length < 3 || !Number.isFinite(sharpePerPeriod)) return null;
   try {
-    const dsr = deflatedSharpeRatio({
-      observedSharpe: sharpePerPeriod,
-      nTrials: Math.max(1, Math.floor(nTrials)),
-      sampleLength: returns.length,
-    });
-    return Math.min(1, Math.max(0, 1 - dsr.probability));
+    const trials = Math.max(1, Math.floor(nTrials));
+    const prob = deflatedSharpeFn
+      ? deflatedSharpeFn({ observedSharpe: sharpePerPeriod, nTrials: trials, sampleLength: returns.length }).probability
+      : defaultPsrProbability(sharpePerPeriod, returns.length, trials);
+    return Math.min(1, Math.max(0, 1 - prob));
   } catch {
     return null;
   }

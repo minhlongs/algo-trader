@@ -21,7 +21,7 @@ import {
   buildTearsheetReport,
   computeDrawdownMetrics,
   type ClosedTrade,
-} from '../../../desk/analytics';
+} from '../../../shared/analytics';
 
 export const subscriberPnlRouter: Router = Router();
 
