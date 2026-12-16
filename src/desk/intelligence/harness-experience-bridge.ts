@@ -2,7 +2,7 @@
  * PolyKit Experience Bridge — closes the feedback loop between
  * dual-level-reflection-engine.ts (writer) and signal-validator-prompts.ts (read-only reader).
  *
- * Online hot path performs strictly bounded, leakage-guarded reads (zero extra LLM calls).
+ * Online hot path performs strictly bounded, leakage-guarded, fail-safe reads (zero extra LLM calls).
  * Injection is gated behind HARNESS_EXPERIENCE_INJECTION_ENABLED=true (default false).
  */
 
@@ -14,6 +14,7 @@ import {
   hasValidExperience,
   type ExperienceEntry,
 } from '../harness';
+import { logger } from '../../shared/utils/logger';
 import type { ReflectionResult, TradeOutcome } from './reflection-types';
 import type { SignalCandidate } from './signal-validator-types';
 
@@ -22,6 +23,16 @@ const DEFAULT_MAX_LESSONS = 3;
 const DEFAULT_MAX_PROMPT_CHARS = 1200;
 
 let sharedLibrary: ExperienceLibrary | null = null;
+
+/** Strip ASCII control chars / newlines and collapse whitespace to prevent prompt injection. */
+export function sanitizePromptText(value: string): string {
+  return value.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function formatFinite(value: number, digits: number, scale = 1): string {
+  if (!Number.isFinite(value)) return 'n/a';
+  return (value * scale).toFixed(digits);
+}
 
 /** Return the shared PolyKit ExperienceLibrary (lazy-initialized JSON file store). */
 export function getPolykitExperienceLibrary(): ExperienceLibrary {
@@ -46,7 +57,7 @@ export function resetPolykitExperienceLibrary(): void {
  * Derive a deterministic domain partition key from strategy/signal type and market text.
  */
 export function resolvePolykitDomain(strategyOrSignal: string, marketText = ''): string {
-  const haystack = `${strategyOrSignal} ${marketText}`.toLowerCase();
+  const haystack = `${strategyOrSignal} ${marketText}`.toLowerCase().replace(/[_-]+/g, ' ');
   if (/\b(btc|eth|sol|crypto|bitcoin|ethereum|token|defi)\b/.test(haystack)) {
     return 'polymarket:crypto';
   }
@@ -59,72 +70,81 @@ export function resolvePolykitDomain(strategyOrSignal: string, marketText = ''):
   const normalized = strategyOrSignal
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
   return `polymarket:${normalized || 'general'}`;
 }
 
 /**
  * Distill a completed TradeOutcome + ReflectionResult into a structured cue/lesson/evidence
- * ExperienceEntry and persist it to the ExperienceLibrary. Returns null if the lesson is
- * empty/disabled or fails schema/leakage validation.
+ * ExperienceEntry and persist it to the ExperienceLibrary. Fail-safe: returns null on
+ * disabled, malformed, leaking, or storage-error cases.
  */
 export function recordReflectionExperience(
   trade: TradeOutcome,
   reflection: ReflectionResult,
-  library: ExperienceLibrary = getPolykitExperienceLibrary(),
+  library?: ExperienceLibrary,
 ): ExperienceEntry | null {
-  const rawLesson = reflection.level2_outcome.lesson.trim();
-  if (!rawLesson || rawLesson === 'Reflection disabled.') {
-    return null;
-  }
-
-  const domain = resolvePolykitDomain(trade.strategy, trade.marketId);
-  const deviations =
-    reflection.level1_logic.deviations.length > 0
-      ? reflection.level1_logic.deviations.join('; ')
-      : 'clean execution';
-
-  const cue = `${trade.strategy} ${trade.side} on ${trade.marketId} (expectedEdge=${(trade.expectedEdge * 100).toFixed(2)}%, latency=${trade.executionLatency}ms)`.slice(
-    0,
-    500,
-  );
-  const evidence = `trade=${trade.tradeId} pnl=${trade.pnl.toFixed(2)} actualEdge=${(trade.actualEdge * 100).toFixed(2)}% edgeAcc=${reflection.level2_outcome.edgeAccuracy.toFixed(2)} (${deviations})`.slice(
-    0,
-    1000,
-  );
-  const confidence = reflection.level1_logic.executedCorrectly
-    ? reflection.level2_outcome.profitable
-      ? 0.8
-      : 0.72
-    : 0.85;
-
-  const editsSummary =
-    reflection.parameterAdjustments.length > 0
-      ? reflection.parameterAdjustments
-          .map((a) => `${a.param}:${a.currentValue}->${a.suggestedValue}`)
-          .join(', ')
-          .slice(0, 1000)
-      : undefined;
-
-  const candidate: ExperienceEntry = {
-    id: `reflection:${trade.tradeId}`,
-    domain,
-    taskId: trade.tradeId,
-    cue,
-    lesson: rawLesson.slice(0, 1000),
-    evidence,
-    confidence,
-    createdAtMs: Number.isFinite(trade.timestamp) && trade.timestamp > 0 ? Math.trunc(trade.timestamp) : Date.now(),
-    editsSummary,
-  };
-
-  if (!hasValidExperience(candidate)) {
-    return null;
-  }
-
   try {
-    return library.add(candidate);
-  } catch {
+    const rawLesson = sanitizePromptText(reflection.level2_outcome.lesson ?? '');
+    if (!rawLesson || rawLesson === 'Reflection disabled.') {
+      return null;
+    }
+
+    const targetLibrary = library ?? getPolykitExperienceLibrary();
+    const strategy = sanitizePromptText(trade.strategy);
+    const marketId = sanitizePromptText(trade.marketId);
+    const tradeId = sanitizePromptText(trade.tradeId);
+    const domain = resolvePolykitDomain(strategy, marketId);
+    const deviations =
+      reflection.level1_logic.deviations.length > 0
+        ? sanitizePromptText(reflection.level1_logic.deviations.join('; '))
+        : 'clean execution';
+
+    const latencyStr = Number.isFinite(trade.executionLatency) ? `${Math.round(trade.executionLatency)}ms` : 'n/a';
+    const cue = sanitizePromptText(
+      `${strategy} ${trade.side} on ${marketId} (expectedEdge=${formatFinite(trade.expectedEdge, 2, 100)}%, latency=${latencyStr})`,
+    ).slice(0, 500);
+    const evidence = sanitizePromptText(
+      `trade=${tradeId} pnl=${formatFinite(trade.pnl, 2)} actualEdge=${formatFinite(trade.actualEdge, 2, 100)}% edgeAcc=${formatFinite(reflection.level2_outcome.edgeAccuracy, 2)} (${deviations})`,
+    ).slice(0, 1000);
+    const confidence = reflection.level1_logic.executedCorrectly
+      ? reflection.level2_outcome.profitable
+        ? 0.8
+        : 0.72
+      : 0.85;
+
+    const editsSummary =
+      reflection.parameterAdjustments.length > 0
+        ? sanitizePromptText(
+            reflection.parameterAdjustments
+              .map((a) => `${a.param}:${a.currentValue}->${a.suggestedValue}`)
+              .join(', '),
+          ).slice(0, 1000)
+        : undefined;
+
+    const truncatedTs = Number.isFinite(trade.timestamp) ? Math.trunc(trade.timestamp) : 0;
+    const createdAtMs = truncatedTs > 0 ? truncatedTs : Date.now();
+
+    const candidate: ExperienceEntry = {
+      id: `reflection:${tradeId}`,
+      domain,
+      taskId: tradeId,
+      cue,
+      lesson: rawLesson.slice(0, 1000),
+      evidence,
+      confidence,
+      createdAtMs,
+      editsSummary,
+    };
+
+    if (!hasValidExperience(candidate)) {
+      return null;
+    }
+
+    return targetLibrary.add(candidate);
+  } catch (err) {
+    logger.warn('[HarnessExperienceBridge] recordReflectionExperience failed', { err });
     return null;
   }
 }
@@ -141,7 +161,8 @@ export interface ExperiencePromptInjectionOptions {
 
 /**
  * Retrieve bounded, same-domain historical lessons for signal-validator prompt injection.
- * Strictly read-only, zero extra LLM calls, gated by HARNESS_EXPERIENCE_INJECTION_ENABLED=true.
+ * Strictly read-only, fail-safe (never throws onto hot path), zero extra LLM calls,
+ * gated by HARNESS_EXPERIENCE_INJECTION_ENABLED=true.
  */
 export function buildDomainExperiencePromptSection(
   signal: SignalCandidate,
@@ -152,28 +173,66 @@ export function buildDomainExperiencePromptSection(
     return '';
   }
 
-  const marketTitles = signal.markets.map((m) => m.title).join(' ');
-  const domain = resolvePolykitDomain(signal.signalType, marketTitles);
-  const library = options.library ?? getPolykitExperienceLibrary();
-  const asOfTimestampMs = options.asOfTimestampMs ?? Date.now();
-  const limit = options.limit ?? DEFAULT_MAX_LESSONS;
-  const maxChars = options.maxChars ?? DEFAULT_MAX_PROMPT_CHARS;
+  try {
+    const marketText = signal.markets.map((m) => `${m.id} ${m.title}`).join(' ');
+    const domain = resolvePolykitDomain(signal.signalType, marketText);
+    const library = options.library ?? getPolykitExperienceLibrary();
 
-  const entries = library.query({
-    domain,
-    asOfTimestampMs,
-    limit,
-    minConfidence: 0.5,
-  });
-  if (entries.length === 0) {
+    const rawAsOf = options.asOfTimestampMs ?? Date.now();
+    if (!Number.isFinite(rawAsOf)) {
+      return '';
+    }
+    const rawLimit = options.limit ?? DEFAULT_MAX_LESSONS;
+    const limit = Number.isFinite(rawLimit) ? Math.max(0, Math.min(20, Math.trunc(rawLimit))) : DEFAULT_MAX_LESSONS;
+    const rawMaxChars = options.maxChars ?? DEFAULT_MAX_PROMPT_CHARS;
+    const maxChars = Number.isFinite(rawMaxChars)
+      ? Math.max(0, Math.min(4000, Math.trunc(rawMaxChars)))
+      : DEFAULT_MAX_PROMPT_CHARS;
+
+    if (limit === 0 || maxChars === 0) {
+      return '';
+    }
+
+    const queried = library.query({
+      domain,
+      asOfTimestampMs: rawAsOf,
+      limit,
+      minConfidence: 0.5,
+    });
+
+    // Drop any individually poisoned entry without failing valid entries
+    const safeEntries: ExperienceEntry[] = [];
+    for (const entry of queried) {
+      const sanitized: ExperienceEntry = {
+        ...entry,
+        cue: sanitizePromptText(entry.cue),
+        lesson: sanitizePromptText(entry.lesson),
+        evidence: sanitizePromptText(entry.evidence),
+      };
+      try {
+        assertNoLeakageInContext({
+          cue: sanitized.cue,
+          lesson: sanitized.lesson,
+          evidence: sanitized.evidence,
+        });
+        safeEntries.push(sanitized);
+      } catch {
+        // Skip poisoned entry
+      }
+    }
+
+    if (safeEntries.length === 0) {
+      return '';
+    }
+
+    const formatted = library.formatForPrompt(safeEntries, maxChars);
+    if (!formatted) {
+      return '';
+    }
+
+    return `\n\nHistorical same-domain lessons (${domain}, strictly pre-trade):\n${formatted}`;
+  } catch (err) {
+    logger.warn('[HarnessExperienceBridge] buildDomainExperiencePromptSection failed closed', { err });
     return '';
   }
-
-  const formatted = library.formatForPrompt(entries, maxChars);
-  if (!formatted) {
-    return '';
-  }
-
-  assertNoLeakageInContext(formatted);
-  return `\n\nHistorical same-domain lessons (${domain}, strictly pre-trade):\n${formatted}`;
 }
