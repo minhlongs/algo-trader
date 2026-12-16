@@ -25,6 +25,7 @@ import {
   parseBacklogGauges,
 } from './qwen-signals-helpers';
 import { runDriftHarnessOptimization } from './qwen-drift-harness-optimizer';
+import { fetchClosedTradesForDrift } from './qwen-drift-trade-loader';
 
 export const DEFAULT_INTERVAL_MS = 6 * 3600 * 1000;
 export * from './qwen-signals-loop-config';
@@ -143,9 +144,11 @@ export async function evaluateAndQueue(source: string): Promise<void> {
     await emitReviewBacklogGauges();
     if (triggerReasons.length > 0 && process.env.HARNESS_DRIFT_OPTIMIZER_ENABLED === 'true') {
       try {
-        const report = await runDriftHarnessOptimization({ source, metrics, triggerReasons });
+        const trades = await fetchClosedTradesForDrift(source, metrics.windowStartMs);
+        const report = await runDriftHarnessOptimization({ source, metrics, triggerReasons, trades });
         logger.info('[QwenSignalsLoop] Drift harness optimization complete', {
           source,
+          loadedTrades: trades.length,
           adoptedConfigId: report.adoptedConfig.id,
           improvedOverBase: report.improvedOverBase,
           empiricalScore: report.empiricalScore,
