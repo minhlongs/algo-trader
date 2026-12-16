@@ -4,7 +4,8 @@
  * Tracks dual-axis trade settlement state (`venueState` x `ledgerState`) so
  * first-admitted terminal REST verdicts are immutable against late stream events,
  * failed fills trigger at most one compensating `OrderFillVoided` action,
- * quarantined trades defer clearing, and capacity overflow fails closed.
+ * quarantined trades defer clearing, and capacity overflow evicts oldest terminal
+ * records before failing closed.
  */
 
 export type SettlementVenueState =
@@ -24,6 +25,9 @@ export interface SettlementRegistryOptions { readonly maxRecords?: number; }
 
 const DEFAULT_MAX_RECORDS = 10_000;
 const isTerminalRest = (s: SettlementVenueState): boolean => s === 'REST_CONFIRMED' || s === 'REST_FAILED';
+const isTerminalRecord = (r: SettlementTradeRecord): boolean =>
+  (r.venueState === 'REST_CONFIRMED' && r.ledgerState === 'FILL_OBSERVED') ||
+  (r.venueState === 'REST_FAILED' && r.ledgerState === 'VOID_OBSERVED');
 
 export class PolymarketSettlementRegistry {
   private readonly records = new Map<string, SettlementTradeRecord>();
@@ -43,9 +47,20 @@ export class PolymarketSettlementRegistry {
     return rec ? { ...rec } : undefined;
   }
 
+  pruneTerminal(): number {
+    let pruned = 0;
+    for (const [id, rec] of this.records.entries()) {
+      if (isTerminalRecord(rec)) {
+        this.records.delete(id);
+        pruned += 1;
+      }
+    }
+    return pruned;
+  }
+
   canApplyFill(tradeId: string): boolean {
     const rec = this.records.get(tradeId);
-    if (!rec) return this.records.size < this.maxRecords;
+    if (!rec) return this.records.size < this.maxRecords || this.findOldestTerminalId() !== undefined;
     if (rec.venueState === 'REST_FAILED') return false;
     return rec.ledgerState === 'ABSENT' || rec.ledgerState === 'FILL_PENDING';
   }
@@ -118,11 +133,28 @@ export class PolymarketSettlementRegistry {
     return { ...rec };
   }
 
+  private findOldestTerminalId(): string | undefined {
+    let oldestId: string | undefined;
+    let oldestTs = Infinity;
+    for (const [id, rec] of this.records.entries()) {
+      if (isTerminalRecord(rec) && rec.updatedAt < oldestTs) {
+        oldestTs = rec.updatedAt;
+        oldestId = id;
+      }
+    }
+    return oldestId;
+  }
+
   private getOrCreate(tradeId: string, orderId: string | undefined, now: number): SettlementTradeRecord {
     const existing = this.records.get(tradeId);
     if (existing) return existing;
     if (this.records.size >= this.maxRecords) {
-      throw new Error(`SettlementRegistry capacity exceeded (maxRecords=${this.maxRecords})`);
+      const evictId = this.findOldestTerminalId();
+      if (evictId !== undefined) {
+        this.records.delete(evictId);
+      } else {
+        throw new Error(`SettlementRegistry capacity exceeded (maxRecords=${this.maxRecords})`);
+      }
     }
     const created: SettlementTradeRecord = {
       tradeId, orderId, venueState: 'PROVISIONAL', ledgerState: 'ABSENT', updatedAt: now,

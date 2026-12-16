@@ -418,6 +418,62 @@ describe('KalshiVenueAdapter execution modes', () => {
     await expect(adapter.cancelOrder('..')).rejects.toThrow(/invalid orderId/);
     await expect(adapter.cancelOrder('')).rejects.toThrow(/invalid orderId/);
     await expect(adapter.cancelOrder('a/b')).rejects.toThrow(/invalid orderId/);
+    await expect(
+      adapter.submitOrder({ instrumentId: '../bad', outcome: 'yes', side: 'buy', price: 0.5, quantity: 1 }),
+    ).rejects.toThrow(/invalid instrumentId/);
+    await expect(
+      adapter.submitOrder({ instrumentId: 'KXBTC-26DEC', outcome: 'yes', side: 'buy', price: 0.5, quantity: 1.5 }),
+    ).rejects.toThrow(/positive integer/);
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('maps Kalshi statuses strictly, throws on missing live order_id, and handles 204 DELETE cleanly', async () => {
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      const body = JSON.parse(String(init?.body)) as { client_order_id?: string };
+      if (body.client_order_id === 'missing-id') {
+        return new Response(JSON.stringify({ order: { status: 'resting' } }), { status: 201 });
+      }
+      if (body.client_order_id === 'canceled-status') {
+        return new Response(
+          JSON.stringify({ order: { order_id: 'ord-c', status: 'canceled', remaining_count: 0, fill_count: 0 } }),
+          { status: 201 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ order: { order_id: 'ord-f', status: 'executed', remaining_count: 0, fill_count: 3 } }),
+        { status: 201 },
+      );
+    }) as unknown as typeof fetch;
+
+    const adapter = new KalshiVenueAdapter({
+      mode: 'live',
+      apiKeyId: 'live-key-id',
+      privateKeyPem: privateKey,
+      fetchFn: mockFetch,
+      isKillSwitchActive: () => false,
+      nowFn: () => 1765900000000,
+    });
+
+    const filled = await adapter.submitOrder({
+      instrumentId: 'KXBTC-26DEC', outcome: 'yes', side: 'buy', price: 0.5, quantity: 3, clientOrderId: 'filled',
+    });
+    expect(filled.status).toBe('filled');
+
+    const canceled = await adapter.submitOrder({
+      instrumentId: 'KXBTC-26DEC', outcome: 'yes', side: 'buy', price: 0.5, quantity: 3, clientOrderId: 'canceled-status',
+    });
+    expect(canceled.status).toBe('cancelled');
+
+    await expect(
+      adapter.submitOrder({
+        instrumentId: 'KXBTC-26DEC', outcome: 'yes', side: 'buy', price: 0.5, quantity: 3, clientOrderId: 'missing-id',
+      }),
+    ).rejects.toThrow(/missing order_id/);
+
+    const delAck = await adapter.cancelOrder('ord-f');
+    expect(delAck.status).toBe('cancelled');
   });
 });

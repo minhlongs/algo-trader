@@ -60,7 +60,10 @@ export function buildMarketResolutionSettlement(
   pos: TrackedPosition,
   res: MarketResolutionEvent,
 ): RealizedSettlement {
-  const isWinner = pos.tokenId === res.winningTokenId || pos.outcomeIndex === res.winningOutcomeIndex;
+  const hasWinningTokenId = typeof res.winningTokenId === 'string' && res.winningTokenId.trim().length > 0;
+  const isWinner = hasWinningTokenId
+    ? pos.tokenId === res.winningTokenId
+    : pos.outcomeIndex === res.winningOutcomeIndex;
   const payoutPerUnit = isWinner ? 1.0 : 0.0;
   const payoutUsd = pos.size * payoutPerUnit;
   const costBasisUsd = pos.size * pos.entryPrice;

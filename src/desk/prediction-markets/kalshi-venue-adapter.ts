@@ -1,15 +1,13 @@
 /** Capability-aware Kalshi venue adapter (fail-closed paper mode by default). */
 
+import * as fs from 'fs';
 import { fetchKalshiMarkets, kalshiFetch } from '../feeds/kalshi-price-client';
-import {
-  BASE_URL, DEFAULT_LIMIT, FETCH_TIMEOUT_MS, normalize,
-  type KalshiMarketsResponse,
-} from '../feeds/kalshi-price-types';
+import { BASE_URL, DEFAULT_LIMIT, FETCH_TIMEOUT_MS, normalize, type KalshiMarketsResponse } from '../feeds/kalshi-price-types';
+import { DEFAULT_GLOBAL_KILL_FLAG_PATH } from '../polymarket/poly-execution-router';
 import {
   KALSHI_CAPABILITIES, buildComplementaryBinaryBook,
-  type BinaryInstrument, type BinaryOrderAck,
-  type BinaryOrderBook, type BinaryOrderRequest,
-  type BinaryVenueAdapter, type BinaryVenueCapabilities,
+  type BinaryInstrument, type BinaryOrderAck, type BinaryOrderBook,
+  type BinaryOrderRequest, type BinaryVenueAdapter, type BinaryVenueCapabilities,
 } from './binary-venue-contract';
 import { signKalshiRequest } from './kalshi-rsa-signer';
 import {
@@ -18,7 +16,6 @@ import {
 } from './kalshi-venue-helpers';
 
 export { assertSafeId, calculateKalshiFeeUsdc };
-
 export type KalshiExecutionMode = 'paper' | 'live';
 
 export interface KalshiVenueAdapterOptions {
@@ -31,15 +28,20 @@ export interface KalshiVenueAdapterOptions {
   nowFn?: () => number;
 }
 
-interface KalshiOrderBookResponse {
-  orderbook?: { yes?: Array<[number, number]>; no?: Array<[number, number]> };
+interface KalshiOrderBookResponse { orderbook?: { yes?: Array<[number, number]>; no?: Array<[number, number]> }; }
+interface KalshiCreateOrderResponse {
+  order?: { order_id?: string; client_order_id?: string; status?: string; remaining_count?: number; fill_count?: number };
 }
 
-interface KalshiCreateOrderResponse {
-  order?: {
-    order_id?: string; client_order_id?: string; status?: string;
-    remaining_count?: number; fill_count?: number;
-  };
+function defaultKillSwitchCheck(): boolean {
+  try { return fs.existsSync(DEFAULT_GLOBAL_KILL_FLAG_PATH); } catch { return true; }
+}
+
+function mapKalshiOrderStatus(status: string | undefined): BinaryOrderAck['status'] {
+  if (status === 'executed') return 'filled';
+  if (status === 'canceled') return 'cancelled';
+  if (status === 'resting' || status === undefined) return 'accepted';
+  throw new Error(`Kalshi live order response has unrecognized status: ${status}`);
 }
 
 export class KalshiVenueAdapter implements BinaryVenueAdapter {
@@ -48,7 +50,7 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
   private readonly privateKeyPem: string;
   private readonly baseUrl: string;
   private readonly fetchFn?: typeof fetch;
-  private readonly isKillSwitchActive?: () => boolean;
+  private readonly isKillSwitchActive: () => boolean;
   private readonly nowFn: () => number;
   private readonly paperOrders = new Map<string, BinaryOrderAck>();
   private paperSeq = 0;
@@ -59,13 +61,11 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
     this.privateKeyPem = options.privateKeyPem ?? '';
     this.baseUrl = (options.baseUrl ?? BASE_URL).replace(/\/$/, '');
     this.fetchFn = options.fetchFn;
-    this.isKillSwitchActive = options.isKillSwitchActive;
+    this.isKillSwitchActive = options.isKillSwitchActive ?? defaultKillSwitchCheck;
     this.nowFn = options.nowFn ?? Date.now;
   }
 
-  getCapabilities(): BinaryVenueCapabilities {
-    return { ...KALSHI_CAPABILITIES };
-  }
+  getCapabilities(): BinaryVenueCapabilities { return { ...KALSHI_CAPABILITIES }; }
 
   async listInstruments(limit = DEFAULT_LIMIT): Promise<BinaryInstrument[]> {
     if (this.fetchFn) {
@@ -78,37 +78,29 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
   async getOrderBook(instrumentId: string): Promise<BinaryOrderBook> {
     const safeId = assertSafeId(instrumentId, 'instrumentId');
     const path = `/markets/${encodeURIComponent(safeId)}/orderbook`;
-    const data = this.fetchFn
-      ? await this.publicGet<KalshiOrderBookResponse>(path)
-      : await kalshiFetch<KalshiOrderBookResponse>(path);
-    const book = buildComplementaryBinaryBook(
-      centsLevelsToProb(data.orderbook?.yes),
-      centsLevelsToProb(data.orderbook?.no),
-    );
+    const data = this.fetchFn ? await this.publicGet<KalshiOrderBookResponse>(path) : await kalshiFetch<KalshiOrderBookResponse>(path);
+    const book = buildComplementaryBinaryBook(centsLevelsToProb(data.orderbook?.yes), centsLevelsToProb(data.orderbook?.no));
     return { instrumentId: safeId, venue: 'kalshi', ...book, timestampMs: this.nowFn() };
   }
 
   async submitOrder(req: BinaryOrderRequest): Promise<BinaryOrderAck> {
-    if (!req.instrumentId.trim()) throw new Error('Kalshi order rejected: instrumentId required');
-    if (!Number.isFinite(req.quantity) || req.quantity < KALSHI_CAPABILITIES.minOrderSize) {
-      throw new Error('Kalshi order rejected: quantity below minOrderSize');
+    const safeInstrumentId = assertSafeId(req.instrumentId, 'instrumentId');
+    if (!Number.isInteger(req.quantity) || req.quantity <= 0 || req.quantity < KALSHI_CAPABILITIES.minOrderSize) {
+      throw new Error('Kalshi order rejected: quantity must be a positive integer >= minOrderSize');
     }
     if (!Number.isFinite(req.price) || req.price <= 0 || req.price >= 1) {
       throw new Error('Kalshi order rejected: price must be in (0, 1)');
     }
     const priceCents = Math.round(req.price * 100);
-    if (priceCents < 1 || priceCents > 99) {
-      throw new Error('Kalshi order rejected: price rounds outside [1, 99] cents');
-    }
+    if (priceCents < 1 || priceCents > 99) throw new Error('Kalshi order rejected: price rounds outside [1, 99] cents');
 
     const nowMs = this.nowFn();
     const feeUsdc = calculateKalshiFeeUsdc(req.quantity, req.price, Boolean(req.postOnly));
     if (this.mode === 'paper') {
       const orderId = `kalshi-paper-${++this.paperSeq}`;
       const ack: BinaryOrderAck = {
-        orderId, clientOrderId: req.clientOrderId, venue: 'kalshi', instrumentId: req.instrumentId,
-        status: 'accepted', filledQuantity: 0, remainingQuantity: req.quantity,
-        averagePrice: req.price, feeUsdc, timestampMs: nowMs,
+        orderId, clientOrderId: req.clientOrderId, venue: 'kalshi', instrumentId: safeInstrumentId,
+        status: 'accepted', filledQuantity: 0, remainingQuantity: req.quantity, averagePrice: req.price, feeUsdc, timestampMs: nowMs,
       };
       this.paperOrders.set(orderId, ack);
       return { ...ack };
@@ -116,20 +108,19 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
 
     this.assertLiveReady();
     const body: Record<string, unknown> = {
-      ticker: req.instrumentId, action: req.side, side: req.outcome,
-      count: Math.trunc(req.quantity), type: req.orderType ?? 'limit',
+      ticker: safeInstrumentId, action: req.side, side: req.outcome,
+      count: req.quantity, type: req.orderType ?? 'limit',
       ...(req.outcome === 'yes' ? { yes_price: priceCents } : { no_price: priceCents }),
       ...(req.postOnly ? { post_only: true } : {}),
       ...(req.timeInForce ? { time_in_force: mapKalshiTimeInForce(req.timeInForce) } : {}),
       ...(req.clientOrderId ? { client_order_id: req.clientOrderId } : {}),
     };
     const { order } = await this.signedRequest<KalshiCreateOrderResponse>('POST', '/portfolio/orders', body);
+    if (!order?.order_id) throw new Error('Kalshi live order response missing order_id');
     return {
-      orderId: order?.order_id ?? `kalshi-live-${nowMs}`,
-      clientOrderId: order?.client_order_id ?? req.clientOrderId,
-      venue: 'kalshi', instrumentId: req.instrumentId,
-      status: order?.status === 'executed' ? 'filled' : 'accepted',
-      filledQuantity: order?.fill_count ?? 0, remainingQuantity: order?.remaining_count ?? req.quantity,
+      orderId: order.order_id, clientOrderId: order.client_order_id ?? req.clientOrderId,
+      venue: 'kalshi', instrumentId: safeInstrumentId, status: mapKalshiOrderStatus(order.status),
+      filledQuantity: order.fill_count ?? 0, remainingQuantity: order.remaining_count ?? req.quantity,
       averagePrice: req.price, feeUsdc, timestampMs: nowMs,
     };
   }
@@ -144,7 +135,6 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
       this.paperOrders.set(safeOrderId, cancelled);
       return { ...cancelled };
     }
-
     this.assertLiveReady();
     await this.signedRequest<Record<string, unknown>>('DELETE', `/portfolio/orders/${encodeURIComponent(safeOrderId)}`);
     return this.emptyAck(safeOrderId, 'cancelled', nowMs);
@@ -155,10 +145,8 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
   }
 
   private assertLiveReady(): void {
-    if (this.isKillSwitchActive?.()) throw new Error('Kalshi live execution blocked: kill switch active');
-    if (!this.apiKeyId.trim() || !this.privateKeyPem.trim()) {
-      throw new Error('Kalshi live execution blocked: missing API credentials');
-    }
+    if (this.isKillSwitchActive()) throw new Error('Kalshi live execution blocked: kill switch active');
+    if (!this.apiKeyId.trim() || !this.privateKeyPem.trim()) throw new Error('Kalshi live execution blocked: missing API credentials');
   }
 
   private async publicGet<T>(path: string): Promise<T> {
@@ -183,6 +171,7 @@ export class KalshiVenueAdapter implements BinaryVenueAdapter {
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     if (!res.ok) throw new Error(`[KalshiAdapter] HTTP ${res.status} for ${method} ${path}`);
+    if (res.status === 204) return {} as T;
     return res.json() as Promise<T>;
   }
 }

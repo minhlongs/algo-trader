@@ -32,22 +32,25 @@ export class PreTradeThrottleRiskModel implements RiskManagementModel {
 
   manageRisk(targets: readonly PortfolioTarget[], context: RiskContext): PortfolioTarget[] {
     let runningExposureUsdc = 0;
+    const runningQtyBySymbol = new Map<string, number>();
     for (const [symbol, pos] of Object.entries(context.positions)) {
       const px = this.priceBySymbol[symbol] ?? this.defaultPrice;
       runningExposureUsdc += Math.abs(pos.quantity) * px;
+      runningQtyBySymbol.set(symbol, pos.quantity);
     }
 
     return targets.map((target) => {
+      const currentQty = runningQtyBySymbol.get(target.symbol) ?? 0;
       if (target.targetType !== 'QUANTITY') {
         const tagSuffix = 'risk:pre-trade-throttled:UNSUPPORTED_TARGET_TYPE';
         return {
           ...target,
-          quantity: 0,
+          targetType: 'QUANTITY',
+          quantity: currentQty,
           tag: target.tag ? `${target.tag}|${tagSuffix}` : tagSuffix,
         };
       }
 
-      const currentQty = context.positions[target.symbol]?.quantity ?? 0;
       const deltaQty = target.quantity - currentQty;
       if (deltaQty === 0) return target;
 
@@ -72,6 +75,7 @@ export class PreTradeThrottleRiskModel implements RiskManagementModel {
 
       const nextExposureDelta = (Math.abs(target.quantity) - Math.abs(currentQty)) * price;
       runningExposureUsdc = Math.max(0, runningExposureUsdc + nextExposureDelta);
+      runningQtyBySymbol.set(target.symbol, target.quantity);
       return target;
     });
   }

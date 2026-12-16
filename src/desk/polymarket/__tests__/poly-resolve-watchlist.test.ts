@@ -204,17 +204,109 @@ describe('PolyResolveWatchlist', () => {
     expect(onResolved).not.toHaveBeenCalled();
   });
 
-  it('stops selecting condition after maxAttempts is reached', async () => {
+  it('stops selecting condition after maxAttempts error limit is reached', async () => {
     const watchlist = new PolyResolveWatchlist({ baseBackoffMs: 100, maxBackoffMs: 100, maxAttempts: 2 });
     watchlist.watch('cond-max', 1_000);
 
     const onResolved = vi.fn();
-    await watchlist.pollDue(1_000, async () => null, onResolved);
-    await watchlist.pollDue(1_100, async () => null, onResolved);
+    await watchlist.pollDue(1_000, async () => { throw new Error('rpc down'); }, onResolved);
+    await watchlist.pollDue(1_100, async () => { throw new Error('rpc down'); }, onResolved);
 
     expect(watchlist.selectDue(10_000)).toEqual([]);
     const finalRes = await watchlist.pollDue(10_000, async () => null, onResolved);
     expect(finalRes.polled).toBe(0);
+  });
+
+  it('keeps polling null pending oracle responses for 24h without exhausting maxAttempts', async () => {
+    const watchlist = new PolyResolveWatchlist({
+      baseBackoffMs: 60_000,
+      maxBackoffMs: 3_600_000,
+      maxAttempts: 3,
+      maxPendingMs: 72 * 3_600_000,
+    });
+    const expMs = 1_000;
+    watchlist.watch('cond-uma', expMs);
+
+    const onResolved = vi.fn();
+    for (let hour = 0; hour < 24; hour++) {
+      const res = await watchlist.pollDue(expMs + hour * 3_600_000, async () => null, onResolved);
+      expect(res.pending).toEqual(['cond-uma']);
+    }
+
+    const finalRes = await watchlist.pollDue(
+      expMs + 24 * 3_600_000,
+      async (cid) => ({ conditionId: cid, winningOutcome: 'YES', winningTokenId: 'tok-yes', payout: 1 }),
+      onResolved,
+    );
+    expect(finalRes.resolved).toHaveLength(1);
+    expect(onResolved).toHaveBeenCalledTimes(1);
+    expect(watchlist.isResolved('cond-uma')).toBe(true);
+  });
+
+  it('retries cleanly when onResolved throws without aborting other due conditions', async () => {
+    const watchlist = new PolyResolveWatchlist({ baseBackoffMs: 1_000, maxBackoffMs: 4_000 });
+    watchlist.watch('cond-fail-cb', 1_000);
+    watchlist.watch('cond-ok-cb', 1_000);
+
+    let failOnce = true;
+    const resolvedIds: string[] = [];
+    const fetcher = async (cid: string): Promise<ResolutionPayload> => ({
+      conditionId: cid,
+      winningOutcome: 'YES',
+      winningTokenId: `tok-${cid}`,
+      payout: 1,
+    });
+    const onResolved = async (payload: ResolutionPayload) => {
+      if (payload.conditionId === 'cond-fail-cb' && failOnce) {
+        failOnce = false;
+        throw new Error('transient downstream error');
+      }
+      resolvedIds.push(payload.conditionId);
+    };
+
+    const r1 = await watchlist.pollDue(1_000, fetcher, onResolved);
+    expect(r1.failed).toEqual(['cond-fail-cb']);
+    expect(r1.resolved.map((p) => p.conditionId)).toEqual(['cond-ok-cb']);
+    expect(watchlist.isResolved('cond-fail-cb')).toBe(false);
+    expect(watchlist.isResolved('cond-ok-cb')).toBe(true);
+
+    const r2 = await watchlist.pollDue(2_000, fetcher, onResolved);
+    expect(r2.resolved.map((p) => p.conditionId)).toEqual(['cond-fail-cb']);
+    expect(watchlist.isResolved('cond-fail-cb')).toBe(true);
+    expect(resolvedIds).toEqual(['cond-ok-cb', 'cond-fail-cb']);
+  });
+
+  it('settles non-YES/NO markets by winningTokenId so losing Up position is never falsely marked winner', async () => {
+    const watchlist = new PolyResolveWatchlist({ baseBackoffMs: 1_000 });
+    watchlist.watch('cond-updown', 5_000);
+
+    const listener = new PolymarketSettlementListener({ resolveWatchlist: watchlist });
+    listener.trackPosition({
+      positionId: 'pos-up',
+      conditionId: 'cond-updown',
+      tokenId: 'tok-up',
+      outcomeIndex: 0,
+      entryPrice: 0.55,
+      size: 100,
+    });
+
+    const settled: Array<{ won: boolean; payoutUsd: number; realizedPnlUsd: number }> = [];
+    listener.on('payout_realized', (s) => {
+      settled.push({ won: s.won, payoutUsd: s.payoutUsd, realizedPnlUsd: s.realizedPnlUsd });
+    });
+
+    await listener.pollDueResolutions(5_000, async (cid) => ({
+      conditionId: cid,
+      winningOutcome: 'Down',
+      winningTokenId: 'tok-down',
+      payout: 1,
+      resolvedAtMs: 5_000,
+    }));
+
+    expect(settled).toHaveLength(1);
+    expect(settled[0]?.won).toBe(false);
+    expect(settled[0]?.payoutUsd).toBe(0);
+    expect(settled[0]?.realizedPnlUsd).toBeCloseTo(-55, 9);
   });
 
   it('makes handleMarketResolved idempotent on repeated calls', () => {

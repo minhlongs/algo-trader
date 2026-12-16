@@ -147,7 +147,32 @@ describe('PreTradeRiskThrottler', () => {
       nowMs: 1001,
       positions: { YES_B: { quantity: 10, unrealizedPnlPct: 0 } },
     });
-    expect(percentResult.targets[0]?.quantity).toBe(0);
+    expect(percentResult.targets[0]?.targetType).toBe('QUANTITY');
+    expect(percentResult.targets[0]?.quantity).toBe(10);
     expect(percentResult.targets[0]?.tag).toContain('risk:pre-trade-throttled:UNSUPPORTED_TARGET_TYPE');
+  });
+
+  it('tracks running quantity per symbol across multiple targets in the same batch', () => {
+    const throttler = new PreTradeRiskThrottler({
+      maxOrdersPerWindow: 1,
+      windowMs: 1000,
+      maxOrderNotionalUsdc: 100,
+      maxTotalExposureUsdc: 500,
+    });
+    const pipeline = new CompositeRiskManagementPipeline([
+      new PreTradeThrottleRiskModel(throttler, { priceBySymbol: { YES_A: 0.5 } }),
+    ]);
+
+    const result = pipeline.run(
+      [createQuantityTarget('YES_A', 20), createQuantityTarget('YES_A', 50)],
+      {
+        nowMs: 1000,
+        positions: { YES_A: { quantity: 0, unrealizedPnlPct: 0 } },
+      },
+    );
+
+    expect(result.targets[0]?.quantity).toBe(20);
+    expect(result.targets[1]?.quantity).toBe(20);
+    expect(result.targets[1]?.tag).toContain('risk:pre-trade-throttled:RATE_LIMIT_EXCEEDED');
   });
 });

@@ -12,11 +12,7 @@ import type {
 
 export type { FillResult } from './binary-l2-match-types';
 
-interface PendingOrder {
-  readonly req: BinaryOrderRequest;
-  readonly activateAtMs: number;
-  readonly seq: number;
-}
+interface PendingOrder { readonly req: BinaryOrderRequest; readonly activateAtMs: number; readonly seq: number; }
 
 const EPS = 1e-12;
 const isValidBinaryPrice = (p: number): boolean => Number.isFinite(p) && p > 0 && p < 1;
@@ -28,7 +24,6 @@ export class BinaryL2MatchEngine {
   private readonly makerFeeBps: number;
   private readonly takerFeeBps: number;
   private readonly binaryFeeRate: number;
-
   private currentNowMs = 0;
   private seqCounter = 0;
   private bids: Array<{ price: number; size: number }> = [];
@@ -38,9 +33,7 @@ export class BinaryL2MatchEngine {
 
   constructor(config: MatchEngineConfig = {}) {
     const latency = config.submitLatencyMs ?? 0;
-    if (!Number.isFinite(latency) || latency < 0) {
-      throw new Error('submitLatencyMs must be a non-negative finite number');
-    }
+    if (!Number.isFinite(latency) || latency < 0) throw new Error('submitLatencyMs must be a non-negative finite number');
     this.submitLatencyMs = latency;
     this.feeMode = config.feeMode ?? 'BPS';
     this.makerFeeBps = config.makerFeeBps ?? 0;
@@ -51,10 +44,16 @@ export class BinaryL2MatchEngine {
   get nowMs(): number { return this.currentNowMs; }
   getRestingOrders(): readonly RestingOrder[] { return this.resting.map((o) => ({ ...o })); }
 
+  cancelOrder(orderId: string): boolean {
+    const pendingIdx = this.pending.findIndex((p) => p.req.id === orderId);
+    if (pendingIdx !== -1) { this.pending.splice(pendingIdx, 1); return true; }
+    const restingIdx = this.resting.findIndex((r) => r.id === orderId);
+    if (restingIdx !== -1) { this.resting.splice(restingIdx, 1); return true; }
+    return false;
+  }
+
   private assertMonotonic(ts: number): void {
-    if (!Number.isFinite(ts) || ts < this.currentNowMs) {
-      throw new Error(`Non-monotonic timestamp: ${ts} < ${this.currentNowMs}`);
-    }
+    if (!Number.isFinite(ts) || ts < this.currentNowMs) throw new Error(`Non-monotonic timestamp: ${ts} < ${this.currentNowMs}`);
   }
 
   private computeFee(price: number, size: number, liquidity: LiquiditySide): number {
@@ -77,15 +76,19 @@ export class BinaryL2MatchEngine {
       .map((l) => ({ price: l.price, size: l.size }))
       .sort((a, b) => a.price - b.price);
 
-    const bestBid = this.bids[0]?.price;
-    const bestAsk = this.asks[0]?.price;
     const remainingResting: RestingOrder[] = [];
     for (const order of this.resting) {
-      const crossed =
-        (order.side === 'BUY' && bestAsk !== undefined && bestAsk <= order.price + EPS) ||
-        (order.side === 'SELL' && bestBid !== undefined && bestBid >= order.price - EPS);
-      if (crossed) {
+      const opp = order.side === 'BUY' ? this.asks[0] : this.bids[0];
+      const strictCross = opp !== undefined && (order.side === 'BUY' ? opp.price < order.price - EPS : opp.price > order.price + EPS);
+      const touchCross = opp !== undefined && Math.abs(opp.price - order.price) <= EPS;
+      if (strictCross) {
         fills.push(this.makeFill(order.id, order.side, order.price, order.remainingSize, 'MAKER', this.currentNowMs));
+      } else if (touchCross && opp.size > EPS) {
+        const fillSize = Math.min(order.remainingSize, opp.size);
+        opp.size -= fillSize;
+        order.remainingSize -= fillSize;
+        fills.push(this.makeFill(order.id, order.side, order.price, fillSize, 'MAKER', this.currentNowMs));
+        if (order.remainingSize > EPS) remainingResting.push(order);
       } else {
         remainingResting.push(order);
       }
@@ -132,11 +135,15 @@ export class BinaryL2MatchEngine {
       .sort((a, b) => (targetSide === 'BUY' ? b.price - a.price : a.price - b.price) || a.seq - b.seq);
 
     let remaining = size;
+    const consumedQueueByPrice = new Map<number, number>();
     for (const order of eligible) {
       if (remaining <= EPS) break;
+      const alreadyConsumed = consumedQueueByPrice.get(order.price) ?? 0;
+      order.queueAhead = Math.max(0, order.queueAhead - alreadyConsumed);
       const consumeQueue = Math.min(order.queueAhead, remaining);
       order.queueAhead -= consumeQueue;
       remaining -= consumeQueue;
+      consumedQueueByPrice.set(order.price, alreadyConsumed + consumeQueue);
       if (remaining <= EPS) break;
       const fillSize = Math.min(order.remainingSize, remaining);
       order.remainingSize -= fillSize;
@@ -157,13 +164,8 @@ export class BinaryL2MatchEngine {
     }
     if (req.type === 'FOK') {
       let available = 0;
-      for (const lvl of levels) {
-        if (!crosses(lvl.price)) break;
-        available += lvl.size;
-      }
-      if (available + EPS < req.size) {
-        return { orderId: req.id, status: 'CANCELLED', reason: 'FOK_INSUFFICIENT_LIQUIDITY', fills: [] };
-      }
+      for (const lvl of levels) { if (!crosses(lvl.price)) break; available += lvl.size; }
+      if (available + EPS < req.size) return { orderId: req.id, status: 'CANCELLED', reason: 'FOK_INSUFFICIENT_LIQUIDITY', fills: [] };
     }
 
     let remaining = req.size;
@@ -173,9 +175,7 @@ export class BinaryL2MatchEngine {
     for (const lvl of levels) {
       if (remaining <= EPS || !crosses(lvl.price)) break;
       const take = Math.min(lvl.size, remaining);
-      lvl.size -= take;
-      remaining -= take;
-      totalFilled += take;
+      lvl.size -= take; remaining -= take; totalFilled += take;
       totalNotional += take * lvl.price;
       totalFee += this.computeFee(lvl.price, take, 'TAKER');
     }

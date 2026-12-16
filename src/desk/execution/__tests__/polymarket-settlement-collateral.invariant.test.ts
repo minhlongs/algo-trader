@@ -3,6 +3,8 @@ import { PolymarketSettlementRegistry } from '../polymarket-settlement-registry'
 import { PolymarketFillTracker } from '../polymarket-fill-tracker';
 import { PolymarketCollateralLocks } from '../polymarket-collateral-locks';
 import { PolymarketOrderReconciler } from '../polymarket-order-reconciler';
+import { hydrateFifoLedger, serializeFifoLedger, voidFillInFifoLedger } from '../polymarket-order-reconciler-ledger';
+import { IntegerMicroUnitFifoLedger } from '../integer-micro-unit-fifo-ledger';
 import { fetchPolymarketBalance } from '../polymarket-balance-provider';
 
 describe('Polymarket Settlement Evidence, Fill Tracker, and Collateral Locks Invariants', () => {
@@ -329,5 +331,68 @@ describe('Polymarket Settlement Evidence, Fill Tracker, and Collateral Locks Inv
       locks,
     );
     expect(bal.USDC).toEqual({ free: 925, used: 75, total: 1000 });
+  });
+
+  it('persists sellDisposals across serialize/hydrate and supports split partial SELL voids with zero PnL drift', () => {
+    const reconciler = new PolymarketOrderReconciler(1000);
+    reconciler.createOrder({
+      intentId: 'i-b', orderId: 'o-b', marketId: 'm1', tokenId: 'tok-x',
+      side: 'BUY', requestedSize: 100, limitPrice: 0.4, timestamp: 100,
+    });
+    reconciler.applyEvent({
+      eventId: 'ev-b', orderId: 'o-b', type: 'FILLED',
+      fillSize: 100, fillPrice: 0.4, timestamp: 110,
+    });
+    reconciler.createOrder({
+      intentId: 'i-s', orderId: 'o-s', marketId: 'm1', tokenId: 'tok-x',
+      side: 'SELL', requestedSize: 100, limitPrice: 0.6, timestamp: 120,
+    });
+    reconciler.applyEvent({
+      eventId: 'ev-s', orderId: 'o-s', type: 'FILLED',
+      fillSize: 100, fillPrice: 0.6, timestamp: 130,
+    });
+
+    const snapshot = serializeFifoLedger(reconciler.getFifoLedger());
+    expect(snapshot.sellDisposals).toHaveLength(1);
+
+    const restoredLedger = new IntegerMicroUnitFifoLedger();
+    hydrateFifoLedger(restoredLedger, snapshot, {}, []);
+    const orderRecord = reconciler.getOrder('o-s')!;
+
+    voidFillInFifoLedger(restoredLedger, orderRecord, {
+      fillSize: 40, fillPrice: 0.6, originalEventId: 'ev-s',
+    });
+    voidFillInFifoLedger(restoredLedger, orderRecord, {
+      fillSize: 60, fillPrice: 0.6, originalEventId: 'ev-s',
+    });
+
+    expect(restoredLedger.realizedTradingPnlMicro).toBe(0);
+    expect(restoredLedger.openSharesMicro('tok-x')).toBe(100_000_000);
+    expect(restoredLedger.openCostBasisMicro('tok-x')).toBe(40_000_000);
+  });
+
+  it('prunes terminal records and auto-evicts oldest terminal record at capacity before failing closed', () => {
+    const registry = new PolymarketSettlementRegistry({ maxRecords: 2 });
+    registry.markFillObserved('t-term', 'o-1', 100);
+    registry.recordRestResult('t-term', 'REST_CONFIRMED', 'o-1', 110);
+    registry.recordStreamEvent('t-active', 'PROVISIONAL', 'o-2', 120);
+
+    // At capacity (2/2), inserting t-new evicts terminal t-term instead of throwing
+    expect(registry.canApplyFill('t-new')).toBe(true);
+    registry.recordStreamEvent('t-new', 'PROVISIONAL', 'o-3', 130);
+    expect(registry.size()).toBe(2);
+    expect(registry.getRecord('t-term')).toBeUndefined();
+    expect(registry.getRecord('t-new')).toBeDefined();
+
+    // Now both records are non-terminal -> fails closed
+    expect(registry.canApplyFill('t-overflow')).toBe(false);
+    expect(() => registry.recordStreamEvent('t-overflow', 'PROVISIONAL', 'o-4', 140)).toThrow(/capacity exceeded/i);
+
+    // Explicit pruneTerminal removes only terminal records
+    registry.markFillObserved('t-active', 'o-2', 150);
+    registry.recordRestResult('t-active', 'REST_CONFIRMED', 'o-2', 160);
+    expect(registry.pruneTerminal()).toBe(1);
+    expect(registry.size()).toBe(1);
+    expect(registry.getRecord('t-new')).toBeDefined();
   });
 });
