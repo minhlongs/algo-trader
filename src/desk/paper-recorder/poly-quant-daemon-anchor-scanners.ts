@@ -389,6 +389,7 @@ export async function runDaemonAnchorScanners(
         externalFairByCondition,
         fireEntry,
         now,
+        { shardIndex: opts.shardIndex ?? 0, shardTotal: opts.shardTotal ?? 1 },
       );
       negriskBundleSubmitted = shadowRes.submitted;
       negriskBundleFillRateAlert = shadowRes.latestAlert;
@@ -479,10 +480,17 @@ export async function runNegRiskBundleShadowScan(
   externalFairByCondition: Map<string, ExternalFairEntry>,
   fireEntry: (c: EntryCandidate, now: number) => Promise<EntryOutcome>,
   now: number,
+  shard?: { shardIndex: number; shardTotal: number },
 ): Promise<{ submitted: number; attempts: number; fullCompletions: number; latestAlert: NegRiskBundleFillAlert | null }> {
   const tracker = shadowDeps.fillTracker ?? createNegRiskBundleFillTracker();
   const fullConfig: NegRiskBundleConfig = { ...NEGRISK_BUNDLE_DEFAULT_CONFIG, ...shadowDeps.config };
-  const events = await shadowDeps.eventsLoader(now);
+  const allEvents = await shadowDeps.eventsLoader(now);
+  const shardTotal = shard?.shardTotal ?? 1;
+  const shardIndex = shard?.shardIndex ?? 0;
+  const events =
+    shardTotal > 1
+      ? allEvents.filter((event) => matchesMarketShard(event.id, shardIndex, shardTotal))
+      : allEvents;
   let submitted = 0;
   let latestAlert: NegRiskBundleFillAlert | null = null;
 

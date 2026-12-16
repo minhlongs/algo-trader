@@ -16,6 +16,14 @@ import { ethers } from 'ethers';
 import { logger } from '../../shared/utils/logger';
 
 export const POLYGON_CTF_CONTRACT_ADDRESS = '0x4D97DCd97eC945f40cF65F87097ACe5EA0476045';
+export const POLYGON_CTF_EXCHANGE_ADDRESS = '0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E';
+export const POLYGON_NEGRISK_CTF_EXCHANGE_ADDRESS = '0xC5d563A36AE78145C45a50134d48A1215220f80a';
+
+export const DEFAULT_CTF_EVENT_CONTRACTS: readonly string[] = Object.freeze([
+  POLYGON_CTF_CONTRACT_ADDRESS,
+  POLYGON_CTF_EXCHANGE_ADDRESS,
+  POLYGON_NEGRISK_CTF_EXCHANGE_ADDRESS,
+]);
 
 export const CTF_EVENT_ABI = [
   'event Resolution(bytes32 indexed questionId, uint256 indexed nonce, uint256 indexed timestamp)',
@@ -154,12 +162,18 @@ export function decodeCtfLog(rawLog: RawEvmLog): DecodedCtfEvent | null {
 export class CtfEventListener {
   private readonly provider: ethers.Provider;
   private readonly contract: ethers.Contract;
-  private readonly contractAddress: string;
+  private readonly contractAddress: string | string[];
 
-  constructor(provider: ethers.Provider, contractAddress: string = POLYGON_CTF_CONTRACT_ADDRESS) {
+  constructor(
+    provider: ethers.Provider,
+    contractAddress: string | string[] = [...DEFAULT_CTF_EVENT_CONTRACTS],
+  ) {
     this.provider = provider;
     this.contractAddress = contractAddress;
-    this.contract = new ethers.Contract(contractAddress, CTF_EVENT_ABI, this.provider);
+    const primaryAddress = Array.isArray(contractAddress)
+      ? (contractAddress[0] ?? POLYGON_CTF_CONTRACT_ADDRESS)
+      : contractAddress;
+    this.contract = new ethers.Contract(primaryAddress, CTF_EVENT_ABI, this.provider);
   }
 
   /**
@@ -167,7 +181,7 @@ export class CtfEventListener {
    * Returns `null` (offline-safe no-op) when the env var is absent or blank.
    */
   public static fromEnv(
-    contractAddress: string = POLYGON_CTF_CONTRACT_ADDRESS,
+    contractAddress: string | string[] = [...DEFAULT_CTF_EVENT_CONTRACTS],
     env: Record<string, string | undefined> = process.env,
   ): CtfEventListener | null {
     const rpcUrl = env.ALCHEMY_POLYGON_RPC?.trim();

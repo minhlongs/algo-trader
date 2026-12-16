@@ -107,7 +107,7 @@ export function solveCombinatorialMilp(
   try {
     const model = buildCombinatorialMilpModel(problem);
     const rawResult = solver.Solve(model) as Record<string, number | boolean | undefined>;
-    const feasible = Boolean(rawResult.feasible);
+    const feasible = Boolean(rawResult.feasible) && rawResult.isIntegral !== false;
 
     const assignment: Record<string, 0 | 1> = {};
     if (feasible) {

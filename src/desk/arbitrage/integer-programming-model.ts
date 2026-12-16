@@ -75,31 +75,42 @@ export function buildModel(markets: MarketOpportunity[], config: ILPSolverConfig
       market.liquidity,
       config.budgetUsdc * config.maxMarketExposureFraction,
     );
+    const priceSum = market.yesPrice + market.noPrice;
 
-    if (sizeCapUsdc <= 0 || netEdge <= 0) continue;
+    if (
+      sizeCapUsdc <= 0 ||
+      netEdge <= 0 ||
+      !(priceSum > 0) ||
+      !(market.yesPrice > 0) ||
+      !(market.noPrice > 0)
+    ) {
+      continue;
+    }
 
+    const profitPerUsdc = netEdge / priceSum;
     const matchConstraintKey = `match_${market.marketId}`;
     const capConstraintKey = `cap_${market.marketId}`;
 
-    // Enforce matched-leg arbitrage sizing: size_YES == size_NO
+    // Enforce matched share counts: yesSize / yesPrice == noSize / noPrice
+    // <=> noPrice * yesSize - yesPrice * noSize = 0
     constraints[matchConstraintKey] = { equal: 0 };
     // Enforce per-market combined liquidity and exposure cap
     constraints[capConstraintKey] = { max: sizeCapUsdc };
 
     variables[yesKey(market.marketId)] = {
-      profit: netEdge,
+      profit: profitPerUsdc,
       budget: 1,
       [`market_${market.marketId}_max`]: 1,
       [capConstraintKey]: 1,
-      [matchConstraintKey]: 1,
+      [matchConstraintKey]: market.noPrice,
     };
 
     variables[noKey(market.marketId)] = {
-      profit: netEdge,
+      profit: profitPerUsdc,
       budget: 1,
       [`market_${market.marketId}_max`]: 1,
       [capConstraintKey]: 1,
-      [matchConstraintKey]: -1,
+      [matchConstraintKey]: -market.yesPrice,
     };
   }
 
@@ -231,10 +242,12 @@ export function parseResult(
 
     for (const market of markets) {
       const netEdge = netEdgeMap.get(market.marketId) ?? 0;
+      const priceSum = market.yesPrice + market.noPrice;
+      const profitPerUsdc = priceSum > 0 ? netEdge / priceSum : 0;
 
       const yesSize = Number(solverOutput[yesKey(market.marketId)] ?? 0);
       if (yesSize > 0.001) {
-        const profit = yesSize * netEdge;
+        const profit = yesSize * profitPerUsdc;
         positions.push({ marketId: market.marketId, side: 'YES', size: yesSize, expectedProfit: profit });
         totalCost += yesSize;
         totalExpectedProfit += profit;
@@ -242,7 +255,7 @@ export function parseResult(
 
       const noSize = Number(solverOutput[noKey(market.marketId)] ?? 0);
       if (noSize > 0.001) {
-        const profit = noSize * netEdge;
+        const profit = noSize * profitPerUsdc;
         positions.push({ marketId: market.marketId, side: 'NO', size: noSize, expectedProfit: profit });
         totalCost += noSize;
         totalExpectedProfit += profit;

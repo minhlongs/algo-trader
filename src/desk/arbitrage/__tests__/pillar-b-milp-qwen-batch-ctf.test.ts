@@ -31,7 +31,10 @@ import {
 } from '../../polymarket/clob-v2-order-transport';
 import {
   CTF_EVENT_ABI,
+  DEFAULT_CTF_EVENT_CONTRACTS,
   POLYGON_CTF_CONTRACT_ADDRESS,
+  POLYGON_CTF_EXCHANGE_ADDRESS,
+  POLYGON_NEGRISK_CTF_EXCHANGE_ADDRESS,
   CtfEventListener,
   decodeCtfLog,
 } from '../../polymarket/ctf-event-listener';
@@ -41,13 +44,13 @@ import type { DependencyGraph } from '../../../shared/types/semantic-relationshi
 // ── 1. Constrained MILP & Matched-Leg LP Tests ───────────────────────────────
 
 describe('Pillar B — Constrained JS MILP & Matched-Leg Arbitrage', () => {
-  it('enforces matched-leg sizing (size_YES === size_NO) and liquidity cap in solveILP', () => {
+  it('enforces matched share counts (yesSize/yesPrice === noSize/noPrice) and exact 1x profit in solveILP', () => {
     const market: MarketOpportunity = {
       marketId: 'M_BIN_1',
       question: 'Will BTC close above $100k?',
       yesPrice: 0.42,
       noPrice: 0.48,
-      expectedEdge: 0.08,
+      expectedEdge: 0.10,
       liquidity: 120,
     };
 
@@ -67,10 +70,42 @@ describe('Pillar B — Constrained JS MILP & Matched-Leg Arbitrage', () => {
     const noLeg = result.positions.find(p => p.side === 'NO');
     expect(yesLeg).toBeDefined();
     expect(noLeg).toBeDefined();
-    expect(yesLeg!.size).toBeCloseTo(noLeg!.size, 6);
-    // Combined YES + NO capped by liquidity (120) -> 60 each
-    expect(yesLeg!.size + noLeg!.size).toBeLessThanOrEqual(120 + 1e-6);
-    expect(yesLeg!.size).toBeCloseTo(60, 4);
+    const yesShares = yesLeg!.size / market.yesPrice;
+    const noShares = noLeg!.size / market.noPrice;
+    expect(yesShares).toBeCloseTo(noShares, 6);
+    // Combined YES + NO capped by liquidity (120)
+    expect(yesLeg!.size + noLeg!.size).toBeCloseTo(120, 4);
+    // Exact 1x profit = Q * netEdge
+    expect(result.totalExpectedProfit).toBeCloseTo(yesShares * market.expectedEdge, 5);
+  });
+
+  it('enforces equal share counts and exact 1x profit for asymmetric prices (0.20 / 0.75)', () => {
+    const market: MarketOpportunity = {
+      marketId: 'M_ASYM',
+      question: 'Asymmetric binary market?',
+      yesPrice: 0.20,
+      noPrice: 0.75,
+      expectedEdge: 0.05,
+      liquidity: 190,
+    };
+    const config: ILPSolverConfig = {
+      budgetUsdc: 1000,
+      maxMarketExposureFraction: 0.5,
+      minEdgeThreshold: 0.01,
+      feeRate: 0,
+      timeoutMs: 500,
+    };
+
+    const result = solveILP([market], config);
+    expect(result.feasible).toBe(true);
+    const yesLeg = result.positions.find(p => p.side === 'YES')!;
+    const noLeg = result.positions.find(p => p.side === 'NO')!;
+    // Total USDC = 190, priceSum = 0.95 -> Q = 200 shares -> yesSize = $40, noSize = $150
+    expect(yesLeg.size).toBeCloseTo(40, 4);
+    expect(noLeg.size).toBeCloseTo(150, 4);
+    expect(yesLeg.size / market.yesPrice).toBeCloseTo(noLeg.size / market.noPrice, 6);
+    // Exact 1x profit = 200 shares * $0.05 = $10 (NOT $20)
+    expect(result.totalExpectedProfit).toBeCloseTo(10, 5);
   });
 
   it('solves Duke vs Cornell mutual exclusion combinatorial MILP (sum(z_group) <= 1)', () => {
@@ -171,7 +206,7 @@ describe('Pillar B — Constrained JS MILP & Matched-Leg Arbitrage', () => {
     expect(detected.basket!.positions).toHaveLength(2);
     const yesPos = detected.basket!.positions.find(p => p.side === 'YES');
     const noPos = detected.basket!.positions.find(p => p.side === 'NO');
-    expect(yesPos!.size).toBeCloseTo(noPos!.size, 6);
+    expect(yesPos!.size / 0.05).toBeCloseTo(noPos!.size / 0.90, 6);
   });
 });
 
@@ -443,5 +478,21 @@ describe('Pillar B — Polygon CTF Event Decoder', () => {
   it('returns null gracefully when ALCHEMY_POLYGON_RPC is unset (offline-safe)', () => {
     const listener = CtfEventListener.fromEnv(POLYGON_CTF_CONTRACT_ADDRESS, {});
     expect(listener).toBeNull();
+  });
+
+  it('passes multi-contract CTF + Exchange address array to provider.getLogs by default', async () => {
+    const getLogs = vi.fn(async () => []);
+    const mockProvider = { getLogs } as unknown as ethers.Provider;
+    const listener = new CtfEventListener(mockProvider);
+    await listener.pollCtfEvents(100, 200);
+
+    expect(getLogs).toHaveBeenCalledTimes(1);
+    const filterArg = getLogs.mock.calls[0]?.[0] as { address: string | string[] };
+    expect(filterArg.address).toEqual([
+      POLYGON_CTF_CONTRACT_ADDRESS,
+      POLYGON_CTF_EXCHANGE_ADDRESS,
+      POLYGON_NEGRISK_CTF_EXCHANGE_ADDRESS,
+    ]);
+    expect(DEFAULT_CTF_EVENT_CONTRACTS).toHaveLength(3);
   });
 });

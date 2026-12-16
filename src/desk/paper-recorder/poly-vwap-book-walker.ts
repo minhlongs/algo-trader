@@ -96,14 +96,25 @@ export function walkBookVwap(
   };
 }
 
-/** Compute total displayed USD depth across valid levels (`sum(price * size)`). */
-export function computeDisplayedDepthUsd(levels: ReadonlyArray<BookLevelInput>): number {
+/**
+ * Compute displayed USD depth across valid levels (`sum(price * size)`).
+ * When `maxPriceFromTouch` is provided, only levels within `bestPrice + maxPriceFromTouch`
+ * are included so deep resting tail asks do not inflate near-touch liquidity.
+ */
+export function computeDisplayedDepthUsd(
+  levels: ReadonlyArray<BookLevelInput>,
+  maxPriceFromTouch?: number,
+): number {
+  const sorted = parseSortedAskLevels(levels);
+  if (sorted.length === 0) return 0;
+  const capPrice =
+    typeof maxPriceFromTouch === 'number' && Number.isFinite(maxPriceFromTouch) && maxPriceFromTouch >= 0
+      ? sorted[0].price + maxPriceFromTouch
+      : Number.POSITIVE_INFINITY;
   let depthUsd = 0;
-  for (const lv of levels) {
-    const price = typeof lv.price === 'number' ? lv.price : parseFloat(lv.price);
-    const size = typeof lv.size === 'number' ? lv.size : parseFloat(lv.size);
-    if (Number.isFinite(price) && price > 0 && price < 1 && Number.isFinite(size) && size > 0) {
-      depthUsd += price * size;
+  for (const lv of sorted) {
+    if (lv.price <= capPrice + 1e-12) {
+      depthUsd += lv.price * lv.size;
     }
   }
   return depthUsd;

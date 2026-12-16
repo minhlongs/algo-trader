@@ -337,7 +337,7 @@ export async function attemptMakerOnlyDaemonEntry(
   const bankrollUsd = resolveEffectiveBankrollUsd(opts.bankrollUsd ?? 1000, scorecard.totalRealizedPnl);
   const sizingEdge = candidate.hasPrimarySourceOracle === true ? netEdge : makerFloor.effectiveEdge;
   const kellyRaw = Math.round(bankrollUsd * 0.25 * banditMult * (sizingEdge / (1 - limitPrice)) * 100) / 100;
-  const sideDisplayedDepthUsd = computeDisplayedDepthUsd(sideBook?.asks ?? []);
+  const sideDisplayedDepthUsd = computeDisplayedDepthUsd(sideBook?.asks ?? [], 0.05);
   const bookSpread = bestBid !== null && bestAsk > bestBid ? bestAsk - bestBid : null;
   const pExec = estimateExecutionFillProb(bookSpread, sideDisplayedDepthUsd, Math.max(10, kellyRaw));
   const execKelly = applyExecutionRiskKellySizing({

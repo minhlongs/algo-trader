@@ -54,7 +54,15 @@ export interface ArbViabilityBucketMetrics {
   detectedCount: number;
   actionableCount: number;
   totalNetProfitUsd: number;
+  /**
+   * 0%-fee gross ceiling actionable count: counts bundles whose gross deviation
+   * exceeds `minNetProfitUsd` before thick-leg taker fees and conversion vault fees.
+   */
   makerHybridActionableCount: number;
+  /**
+   * 0%-fee gross ceiling profit in USD: upper-bound gross profit assuming 0% fees
+   * across all legs (excludes thick-leg taker fees and NegRisk conversion vault fees).
+   */
   totalMakerHybridNetProfitUsd: number;
   avgEdgeBps: number;
   medianGrossDeviation: number;
@@ -64,6 +72,8 @@ export interface ArbViabilityBucketMetrics {
 export interface ArbViabilityReplayReport {
   snapshotsEvaluated: number;
   minNetProfitUsd: number;
+  /** Explicit disclosure that makerHybrid* fields represent a 0%-fee gross ceiling. */
+  zeroFeeGrossCeilingNote: string;
   binary: ArbViabilityBucketMetrics;
   negRiskBuyAllYes: ArbViabilityBucketMetrics;
   negRiskBuyAllNo: ArbViabilityBucketMetrics;
@@ -298,6 +308,8 @@ export function evaluateArbViabilityReplay(
   return {
     snapshotsEvaluated: snapshots.length,
     minNetProfitUsd,
+    zeroFeeGrossCeilingNote:
+      'makerHybridActionableCount and totalMakerHybridNetProfitUsd are 0%-fee gross ceilings excluding thick-leg taker fees and conversion vault fees.',
     binary: finalizeBucket(binaryAcc),
     negRiskBuyAllYes: finalizeBucket(buyAllYesAcc),
     negRiskBuyAllNo: finalizeBucket(buyAllNoAcc),

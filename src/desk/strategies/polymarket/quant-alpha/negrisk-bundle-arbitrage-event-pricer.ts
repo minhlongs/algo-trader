@@ -34,6 +34,7 @@ import {
   bestBidPrice,
   frankWolfeProjection,
   makerOptimisationApplies,
+  sizeAtLevel,
   type ImplicationEdge,
 } from './negrisk-bundle-arbitrage-math';
 
@@ -179,9 +180,17 @@ async function priceDirection(
   }
 
   const guaranteedPayoutPusd = direction === 'BUY_ALL_YES' ? 1 : markets.length - 1;
+  const maxAllowedCost =
+    direction === 'BUY_ALL_YES'
+      ? config.maxBundleCostPusd
+      : guaranteedPayoutPusd - Math.max(0, 1 - config.maxBundleCostPusd);
+  const marginalStopThreshold = Math.min(
+    maxAllowedCost,
+    guaranteedPayoutPusd - config.conversionVaultFeePusd - config.minEdgePusd,
+  );
   const bundleShares = findProfitableBundlePrefixShares(
     rawLegs.map((r) => r.book.asks),
-    guaranteedPayoutPusd - config.conversionVaultFeePusd,
+    marginalStopThreshold,
     maxRequestedShares,
     (legIndex, price) => {
       const sched = schedules[legIndex];
@@ -189,7 +198,7 @@ async function priceDirection(
         return calcTakerFeePerShare(sched, price);
       }
       return sched.takerOnly
-        ? calcMakerFeeRate(sched, price) * price
+        ? Math.max(0, calcMakerFeeRate(sched, price) * price)
         : calcTakerFeePerShare(sched, price);
     },
   );
@@ -210,6 +219,7 @@ async function priceDirection(
     const topAsk = bestAskPrice(raw.book.asks, config.tickSize);
     const askPrice = topAsk > 0 ? topAsk : walk.vwap;
     const bidPrice = raw.book.bids.length > 0 ? bestBidPrice(raw.book.bids) : 0;
+    const topDisplayedShares = sizeAtLevel(raw.book.asks, askPrice);
 
     const leg: BundleLeg = {
       tokenId: raw.tokenId,
@@ -220,7 +230,7 @@ async function priceDirection(
       vwapPrice: walk.vwap,
       slippageBps: walk.slippageBps,
       ...(bidPrice > 0 ? { bidPrice } : {}),
-      displayedShares: raw.totalAvailableShares,
+      displayedShares: topDisplayedShares > 0 ? topDisplayedShares : raw.totalAvailableShares,
       totalAvailableShares: raw.totalAvailableShares,
     };
     legs.push(leg);
@@ -232,15 +242,11 @@ async function priceDirection(
       takerFeePusd += calcTakerFeePerShare(schedule, walk.vwap);
     } else {
       takerFeePusd += schedule.takerOnly
-        ? calcMakerFeeRate(schedule, walk.vwap) * walk.vwap
+        ? Math.max(0, calcMakerFeeRate(schedule, walk.vwap) * walk.vwap)
         : calcTakerFeePerShare(schedule, walk.vwap);
     }
   }
 
-  const maxAllowedCost =
-    direction === 'BUY_ALL_YES'
-      ? config.maxBundleCostPusd
-      : guaranteedPayoutPusd - Math.max(0, 1 - config.maxBundleCostPusd);
   if (!(totalCostPusd <= maxAllowedCost)) return null;
 
   const netEdgePusd =

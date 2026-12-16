@@ -174,10 +174,11 @@ function barrierKlFrankWolfe(
       toward[i] = (1 - eps) * vertex[i] + eps * u[i];
     }
 
-    const gap = dot(gradient, point) - dot(gradient, toward);
-    const gU = dot(gradient, u) - dot(gradient, point);
+    let gap = dot(gradient, point) - dot(gradient, toward);
+    const gU = dot(gradient, point) - dot(gradient, u);
 
     // Adaptive barrier contraction decay toward BARRIER_EPS_MIN.
+    const prevEps = eps;
     if (gU < -1e-12) {
       const candidateEps = gap / (-4 * gU);
       if (candidateEps < eps) {
@@ -185,6 +186,13 @@ function barrierKlFrankWolfe(
       }
     } else if (gap <= effTol && eps > BARRIER_EPS_MIN) {
       eps = Math.max(BARRIER_EPS_MIN, eps / 2);
+    }
+
+    if (eps !== prevEps) {
+      for (let i = 0; i < n; i += 1) {
+        toward[i] = (1 - eps) * vertex[i] + eps * u[i];
+      }
+      gap = dot(gradient, point) - dot(gradient, toward);
     }
 
     if (gap <= effTol && eps <= Math.max(BARRIER_EPS_MIN, effTol)) {

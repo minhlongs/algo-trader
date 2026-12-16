@@ -16,6 +16,7 @@ import {
   priceEvent,
 } from '../../strategies/polymarket/quant-alpha/negrisk-bundle-arbitrage-event-pricer';
 import { DEFAULT_CONFIG } from '../../strategies/polymarket/quant-alpha/negrisk-bundle-arbitrage-types';
+import { BundleBook } from '../../strategies/polymarket/quant-alpha/negrisk-bundle-arbitrage-state';
 import {
   computeDisplayedDepthUsd,
   walkBookVwap,
@@ -462,6 +463,160 @@ describe('Pillar A: Barrier KL/Bregman Frank-Wolfe, Buy-All-NO + VWAP + $0.05 Fl
       expect(priced!.quote.bundleShares).toBeCloseTo(500, 4);
       expect(priced!.quote.totalCostPusd).toBeCloseTo(0.80, 4);
       expect(priced!.quote.guaranteedNetProfitUsd).toBeGreaterThan(90);
+    });
+
+    it('P1-2: stops before 0.999 tail asks so 100-share level at sum 0.90 still prices non-null', async () => {
+      const event = makeEvent('ev-prefix-stop', [0.225, 0.225, 0.225, 0.225]);
+      const books: Record<string, OrderBook> = {};
+      for (const m of event.markets) {
+        books[m.yesTokenId] = {
+          market: m.conditionId,
+          asset_id: m.yesTokenId,
+          bids: [{ price: '0.20', size: '100' }],
+          asks: [
+            { price: '0.225', size: '100' },
+            { price: '0.24975', size: '10000' },
+          ],
+          timestamp: '2026-12-16T00:00:00Z',
+          hash: 'h-prefix',
+        };
+        books[m.noTokenId] = {
+          market: m.conditionId,
+          asset_id: m.noTokenId,
+          bids: [{ price: '0.75', size: '100' }],
+          asks: [{ price: '0.80', size: '100' }],
+          timestamp: '2026-12-16T00:00:00Z',
+          hash: 'h-prefix-no',
+        };
+      }
+
+      const priced = await priceEvent(event, {
+        clob: makeMockClob(books),
+        feeResolver: makeZeroFeeResolver(),
+        strategyName: 'negrisk-bundle-arbitrage',
+        config: { ...DEFAULT_CONFIG, maxBundleCostPusd: 0.98, minEdgePusd: 0.02 },
+        implications: noImplications,
+      });
+
+      expect(priced).not.toBeNull();
+      expect(priced!.quote.bundleShares).toBeCloseTo(100, 4);
+      expect(priced!.quote.totalCostPusd).toBeCloseTo(0.90, 4);
+    });
+
+    it('P0-1: BUY_ALL_NO 4-outcome settlement releases N-1 ($3.00) per share with positive realized PnL', () => {
+      const book = new BundleBook();
+      const quote = {
+        eventId: 'ev-buy-all-no-4',
+        eventTitle: '4-outcome NegRisk',
+        direction: 'BUY_ALL_NO' as const,
+        guaranteedPayoutPusd: 3,
+        legs: [0, 1, 2, 3].map((i) => ({
+          tokenId: `no-${i}`,
+          conditionId: `cond-${i}`,
+          outcome: `Outcome ${i}`,
+          side: 'NO' as const,
+          askPrice: 0.725,
+          displayedShares: 10,
+        })),
+        totalCostPusd: 2.90,
+        takerFeePusd: 0,
+        netEdgePusd: 0.10,
+        makerOptimisationApplies: false,
+      };
+
+      book.open(quote, 1_000);
+      for (const leg of quote.legs) {
+        book.recordFill(quote.eventId, {
+          orderId: `ord-${leg.tokenId}`,
+          tokenId: leg.tokenId,
+          conditionId: leg.conditionId,
+          price: 0.725,
+          quantity: 10,
+          aggressive: true,
+          atMs: 1_000,
+        });
+      }
+
+      const cfg = { ...DEFAULT_CONFIG, conversionVaultFeePusd: 0 };
+      const payoutPerShare = book.payoutPerBundlePusd(quote.eventId, cfg);
+      expect(payoutPerShare).toBeCloseTo(3.0, 6);
+
+      const released = book.convert(quote.eventId, cfg);
+      const totalCost = 10 * 2.90;
+      expect(released).toBeCloseTo(30.0, 6);
+      expect(released - totalCost).toBeCloseTo(1.0, 6);
+    });
+
+    it('P1-3: near-touch depth scoping ignores $50,000 tail at 0.98 and caps at 50% of $20 ($10)', () => {
+      const asks = [
+        { price: '0.50', size: '40' }, // $20 near touch
+        { price: '0.98', size: '51020.4' }, // ~$50,000 deep tail
+      ];
+      const nearTouchDepth = computeDisplayedDepthUsd(asks, 0.05);
+      expect(nearTouchDepth).toBeCloseTo(20, 4);
+
+      const sized = applyExecutionRiskKellySizing({
+        kellyRawUsd: 500,
+        maxStakeUsd: 500,
+        pExec: 1.0,
+        displayedDepthUsd: nearTouchDepth,
+      });
+      expect(sized.depthCapUsd).toBeCloseTo(10, 4);
+      expect(sized.sizeUsd).toBeCloseTo(10, 4);
+    });
+
+    it('P0-3: sharded runNegRiskBundleShadowScan partitions events across shards without duplication', async () => {
+      const events = ['ev-shard-a', 'ev-shard-b', 'ev-shard-c', 'ev-shard-d'].map((id) =>
+        makeEvent(id, [0.20, 0.20, 0.20, 0.20]),
+      );
+      const books: Record<string, OrderBook> = {};
+      for (const ev of events) {
+        for (const m of ev.markets) {
+          books[m.yesTokenId] = {
+            market: m.conditionId,
+            asset_id: m.yesTokenId,
+            bids: [{ price: '0.18', size: '100' }],
+            asks: [{ price: '0.20', size: '100' }],
+            timestamp: '2026-12-16T00:00:00Z',
+            hash: `h-${m.yesTokenId}`,
+          };
+          books[m.noTokenId] = {
+            market: m.conditionId,
+            asset_id: m.noTokenId,
+            bids: [{ price: '0.78', size: '100' }],
+            asks: [{ price: '0.82', size: '100' }],
+            timestamp: '2026-12-16T00:00:00Z',
+            hash: `h-${m.noTokenId}`,
+          };
+        }
+      }
+
+      const firedShard0: string[] = [];
+      const firedShard1: string[] = [];
+      const res0 = await runNegRiskBundleShadowScan(
+        { eventsLoader: async () => events, clob: makeMockClob(books), feeResolver: makeZeroFeeResolver() },
+        new Map<string, ExternalFairEntry>(),
+        async (c: EntryCandidate): Promise<EntryOutcome> => {
+          firedShard0.push(c.description);
+          return { entered: true };
+        },
+        Date.now(),
+        { shardIndex: 0, shardTotal: 2 },
+      );
+      const res1 = await runNegRiskBundleShadowScan(
+        { eventsLoader: async () => events, clob: makeMockClob(books), feeResolver: makeZeroFeeResolver() },
+        new Map<string, ExternalFairEntry>(),
+        async (c: EntryCandidate): Promise<EntryOutcome> => {
+          firedShard1.push(c.description);
+          return { entered: true };
+        },
+        Date.now(),
+        { shardIndex: 1, shardTotal: 2 },
+      );
+
+      expect(res0.submitted + res1.submitted).toBe(events.length);
+      const overlap = firedShard0.filter((id) => firedShard1.includes(id));
+      expect(overlap).toHaveLength(0);
     });
   });
 });
