@@ -10,6 +10,12 @@
  *   p_bid   = sigma(r_t - delta_t),   p_ask = sigma(r_t + delta_t)
  */
 
+import type {
+  MarketOrderBookSnapshot,
+  PolyOwnOrderBook,
+  PriceLevel,
+} from './poly-own-orderbook';
+
 export type TickGridMicro = 10_000 | 5_000 | 2_500 | 1_000;
 
 export interface LogOddsAsConfig {
@@ -125,6 +131,24 @@ export class LogOddsAvellanedaStoikovMarketMaker {
       reservationLogOdds,
       optimalHalfSpreadLogOdds,
       inventorySkewLogOdds,
+    };
+  }
+
+  /**
+   * Returns a filtered copy of the L2 market book with our own resting/in-flight
+   * orders subtracted when an `ownOrderBook` is provided.
+   */
+  filterMarketBook(
+    tokenId: string,
+    book: MarketOrderBookSnapshot,
+    ownOrderBook?: PolyOwnOrderBook,
+  ): { bids: PriceLevel[]; asks: PriceLevel[] } {
+    if (ownOrderBook) {
+      return ownOrderBook.subtractFromMarketBook(tokenId, book);
+    }
+    return {
+      bids: book.bids.map((lvl) => ({ price: lvl.price, size: lvl.size })),
+      asks: book.asks.map((lvl) => ({ price: lvl.price, size: lvl.size })),
     };
   }
 }
