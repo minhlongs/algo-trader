@@ -14,6 +14,7 @@ import { loadCanvasState } from '../qk-tui-data.mjs';
 import {
   buildLocalHeartbeatPayload,
   installFleetAgentLaunchd,
+  isRealUserHomeForLaunchd,
   pollFleetOta,
   pruneOldReleases,
   pullFleetNodesCache,
@@ -299,6 +300,9 @@ test('Phase 2 buildRelease packages unified runtime (poly-quant-daemon + fleet-o
     assert.equal(joinOut.nodeId, 'mytho-01');
     assert.equal(fs.statSync(joinOut.cfgPath).mode & 0o777, 0o600);
     assert.equal(fs.existsSync(joinOut.launchd.plistPath), true);
+    assert.equal(joinOut.launchd.bootstrapped, false, 'child process with temp HOME must NEVER bootstrap live macOS launchd');
+    assert.equal(isRealUserHomeForLaunchd(cleanHome, cleanEnv), false, 'tmpdir HOME must fail closed for launchctl');
+    assert.equal(isRealUserHomeForLaunchd(os.userInfo().homedir, { QUANTKIT_NO_LAUNCHD: '1' }), false, 'QUANTKIT_NO_LAUNCHD=1 must disable launchctl');
     assert.ok(fs.readFileSync(joinOut.launchd.plistPath, 'utf8').includes('/current/scripts/quantkit/qk.mjs'), 'LaunchAgent plist must track OTA current symlink');
 
     // Verify qk kit install cashclaw succeeds on standalone install (before includeRuntime:false upgrade)

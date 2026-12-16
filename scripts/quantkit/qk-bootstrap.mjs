@@ -12,6 +12,7 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { isRealUserHomeForLaunchd } from './qk-fleet-agent.mjs';
 
 export const DEFAULT_HF_GGUF_URL = 'https://huggingface.co/unsloth/Qwen3-30B-A3B-GGUF/resolve/main/Qwen3-30B-A3B-Q4_K_M.gguf';
 export const LIGHT_HF_GGUF_URL = 'https://huggingface.co/unsloth/Qwen3-30B-A3B-GGUF/resolve/main/Qwen3-30B-A3B-Q3_K_M.gguf';
@@ -68,7 +69,7 @@ export function installLlamaServerLaunchd({ env = process.env, modelPath, llamaB
   fs.writeFileSync(plistPath, plist, 'utf8');
 
   let bootstrapped = false;
-  if (loadLaunchd && process.platform === 'darwin' && typeof process.getuid === 'function' && path.resolve(home) === path.resolve(os.homedir())) {
+  if (loadLaunchd && isRealUserHomeForLaunchd(home, env)) {
     const domain = `gui/${process.getuid()}`;
     try { execFileSync('launchctl', ['bootout', `${domain}/${label}`], { stdio: 'ignore' }); } catch { /* not loaded */ }
     try {
