@@ -65,6 +65,31 @@ export class SolanaGuardLedger {
     });
   }
 
+  async tryAddOpenPosition(
+    position: OpenPosition,
+    maxOpenPositions: number,
+  ): Promise<{
+    added: boolean;
+    reason?: 'duplicate' | 'max_open_positions';
+    positions: OpenPosition[];
+  }> {
+    let added = false;
+    let reason: 'duplicate' | 'max_open_positions' | undefined;
+    const positions = await this.positionsStore.update([], (current) => {
+      if (current.some((p) => p.mint === position.mint)) {
+        reason = 'duplicate';
+        return current;
+      }
+      if (current.length >= maxOpenPositions) {
+        reason = 'max_open_positions';
+        return current;
+      }
+      added = true;
+      return [...current, position];
+    });
+    return { added, ...(reason ? { reason } : {}), positions };
+  }
+
   async updatePositionPulse(
     mint: string,
     pulse: SocialPulseResult,

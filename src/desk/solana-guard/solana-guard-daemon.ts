@@ -80,7 +80,11 @@ export function buildSolanaTripwireRules(
       action: 'SELL_ALL',
       reason: 'lp_drop',
       evaluate: (ctx) => {
-        if (ctx.position.entryLiquidityUsd <= 0) {
+        if (
+          ctx.position.entryLiquidityUsd <= 0 ||
+          !Number.isFinite(ctx.currentLiquidityUsd) ||
+          ctx.currentLiquidityUsd <= 0
+        ) {
           return false;
         }
         const dropPct =
@@ -115,7 +119,11 @@ export function buildSolanaTripwireRules(
       action: 'SELL_ALL',
       reason: 'price_stop',
       evaluate: (ctx) => {
-        if (ctx.position.entryPriceUsd <= 0) {
+        if (
+          ctx.position.entryPriceUsd <= 0 ||
+          !Number.isFinite(ctx.currentPriceUsd) ||
+          ctx.currentPriceUsd <= 0
+        ) {
           return false;
         }
         const drawdownPct =
@@ -335,7 +343,21 @@ export class SolanaGuardDesk {
       snapshot,
     };
 
-    await this.ledger.addOpenPosition(position);
+    const addResult = await this.ledger.tryAddOpenPosition(
+      position,
+      this.config.maxOpenPositions,
+    );
+    if (!addResult.added) {
+      const msg =
+        addResult.reason === 'max_open_positions'
+          ? `Max open positions (${this.config.maxOpenPositions}) reached concurrently`
+          : `Position already open for ${mint}`;
+      return {
+        entered: false,
+        doorRecord,
+        message: msg,
+      };
+    }
     return {
       entered: true,
       position,
@@ -361,9 +383,21 @@ export class SolanaGuardDesk {
           fetchDexScreenerPair(position.mint, this.fetchFn).catch(() => null),
         ]);
 
-        const currentPriceUsd =
-          pair?.priceUsd !== undefined ? Number(pair.priceUsd) : position.entryPriceUsd;
-        const currentLiquidityUsd = pair?.liquidity?.usd ?? position.entryLiquidityUsd;
+        const rawPrice =
+          pair?.priceUsd !== undefined ? Number(pair.priceUsd) : Number.NaN;
+        const hasValidPrice = Number.isFinite(rawPrice) && rawPrice > 0;
+        const rawLiquidity =
+          pair?.liquidity?.usd !== undefined ? Number(pair.liquidity.usd) : Number.NaN;
+        const hasValidLiquidity = Number.isFinite(rawLiquidity) && rawLiquidity > 0;
+
+        if (!hasValidPrice || !hasValidLiquidity) {
+          logger.warn(
+            `Degraded market data for ${position.symbol} (${position.mint}): priceValid=${String(hasValidPrice)}, liquidityValid=${String(hasValidLiquidity)}; skipping price_stop/lp_drop while keeping on-chain checks active`,
+          );
+        }
+
+        const currentPriceUsd = hasValidPrice ? rawPrice : Number.NaN;
+        const currentLiquidityUsd = hasValidLiquidity ? rawLiquidity : Number.NaN;
 
         // Evaluate structural on-chain + liquidity tripwires FIRST so emergency
         // exits never wait on or spend calls against the pulse provider.
@@ -430,12 +464,15 @@ export class SolanaGuardDesk {
             ? position.tokenAmount / 2
             : position.tokenAmount;
 
+        const fallbackScreenPriceUsd = hasValidPrice
+          ? currentPriceUsd
+          : position.entryPriceUsd;
         let sellFill: Awaited<ReturnType<JupiterQuotePaperExecutor['simulateSell']>>;
         try {
           sellFill = await this.paperExecutor.simulateSell({
             mint: position.mint,
             tokenAmount: sellTokens,
-            screenPriceUsd: currentPriceUsd,
+            screenPriceUsd: fallbackScreenPriceUsd,
             config: this.config,
           });
         } catch (err: unknown) {
@@ -448,7 +485,7 @@ export class SolanaGuardDesk {
             (this.config.reactionDelaySec / 15) * 2,
           );
           const effectivePriceUsd =
-            currentPriceUsd * (1 - reactionDelaySlippagePct / 100);
+            fallbackScreenPriceUsd * (1 - reactionDelaySlippagePct / 100);
           const priorityFeeUsd =
             this.config.priorityFeeSol * FALLBACK_SOL_PRICE_USD;
           const notionalUsd = Math.max(
@@ -458,7 +495,7 @@ export class SolanaGuardDesk {
           sellFill = {
             side: 'SELL',
             mint: position.mint,
-            screenPriceUsd: currentPriceUsd,
+            screenPriceUsd: fallbackScreenPriceUsd,
             effectivePriceUsd,
             tokenAmount: sellTokens,
             notionalUsd,
@@ -500,13 +537,17 @@ export class SolanaGuardDesk {
         };
 
         if (ladder.action === 'SELL_HALF') {
-          await this.ledger.reducePositionHalf(position.mint);
-          await this.ledger.appendClosedTrade(closedTrade);
+          const reduced = await this.ledger.reducePositionHalf(position.mint);
+          if (reduced) {
+            await this.ledger.appendClosedTrade(closedTrade);
+            events.push({ mint: position.mint, ladder, closedTrade });
+          }
         } else {
-          await this.ledger.closePosition(position.mint, closedTrade);
+          const closed = await this.ledger.closePosition(position.mint, closedTrade);
+          if (closed) {
+            events.push({ mint: position.mint, ladder, closedTrade });
+          }
         }
-
-        events.push({ mint: position.mint, ladder, closedTrade });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         logger.warn(

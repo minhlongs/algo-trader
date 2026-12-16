@@ -19,14 +19,90 @@ const VALID_LABELS = new Set<SocialPulseLabel>([
   'dead',
 ]);
 
-function parsePulseLabel(raw: string): SocialPulseLabel {
-  const lower = raw.toLowerCase();
+const SAFE_SYMBOL_RE = /^[A-Za-z0-9._-]{1,16}$/;
+const SAFE_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+export function sanitizePulseMetrics(
+  metrics: SocialPulseMetrics,
+): Record<string, string | number> {
+  const sanitized: Record<string, string | number> = {};
+  if (SAFE_MINT_RE.test(metrics.mint)) {
+    sanitized.mint = metrics.mint;
+  }
+  if (metrics.symbol && SAFE_SYMBOL_RE.test(metrics.symbol)) {
+    sanitized.symbol = metrics.symbol;
+  }
+  if (
+    typeof metrics.volumeH1Usd === 'number' &&
+    Number.isFinite(metrics.volumeH1Usd)
+  ) {
+    sanitized.volumeH1Usd = metrics.volumeH1Usd;
+  }
+  if (
+    typeof metrics.buySellRatioH1 === 'number' &&
+    Number.isFinite(metrics.buySellRatioH1)
+  ) {
+    sanitized.buySellRatioH1 = metrics.buySellRatioH1;
+  }
+  if (
+    typeof metrics.liquidityChangePct === 'number' &&
+    Number.isFinite(metrics.liquidityChangePct)
+  ) {
+    sanitized.liquidityChangePct = metrics.liquidityChangePct;
+  }
+  if (
+    typeof metrics.devDropPct === 'number' &&
+    Number.isFinite(metrics.devDropPct)
+  ) {
+    sanitized.devDropPct = metrics.devDropPct;
+  }
+  if (
+    typeof metrics.top10DropPct === 'number' &&
+    Number.isFinite(metrics.top10DropPct)
+  ) {
+    sanitized.top10DropPct = metrics.top10DropPct;
+  }
+  return sanitized;
+}
+
+export function parsePulseLabel(raw: string): SocialPulseLabel {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return 'steady';
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (
+      parsed !== null &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed)
+    ) {
+      const candidate = (parsed as Record<string, unknown>).label;
+      if (typeof candidate === 'string') {
+        const normalized = candidate.trim().toLowerCase() as SocialPulseLabel;
+        if (VALID_LABELS.has(normalized)) {
+          return normalized;
+        }
+      }
+    }
+  } catch {
+    // Non-JSON single-word response — fall through to strict token matching
+  }
+
+  const normalized = trimmed.toLowerCase().replace(/^["'`.,!?:;]+|["'`.,!?:;]+$/g, '');
+  if (VALID_LABELS.has(normalized as SocialPulseLabel)) {
+    return normalized as SocialPulseLabel;
+  }
+
+  // Whole-word match only when exactly ONE valid label appears (rejects negated/ambiguous text)
+  const matched: SocialPulseLabel[] = [];
   for (const label of VALID_LABELS) {
-    if (lower.includes(label)) {
-      return label;
+    const pattern = new RegExp(`\\b${label}\\b`, 'i');
+    if (pattern.test(trimmed)) {
+      matched.push(label);
     }
   }
-  return 'steady';
+  return matched.length === 1 ? (matched[0] as SocialPulseLabel) : 'steady';
 }
 
 interface OpenAiChatResponse {
@@ -77,7 +153,7 @@ export class Qwen4OnChainVelocityPulse implements SocialPulseProvider {
             },
             {
               role: 'user',
-              content: JSON.stringify(metrics),
+              content: JSON.stringify(sanitizePulseMetrics(metrics)),
             },
           ],
         }),
@@ -181,7 +257,7 @@ export class XaiSearchPulseAdapter implements SocialPulseProvider {
             },
             {
               role: 'user',
-              content: JSON.stringify(metrics),
+              content: JSON.stringify(sanitizePulseMetrics(metrics)),
             },
           ],
         }),
