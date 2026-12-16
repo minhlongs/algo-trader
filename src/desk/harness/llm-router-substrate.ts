@@ -66,13 +66,15 @@ export class LlmRouterSubstrate implements HarnessSubstrate {
           ? await this.router.fastChat(routerReq)
           : await this.router.chat(routerReq);
 
+    const safeTokens =
+      Number.isFinite(res.tokensUsed) && res.tokensUsed >= 0 ? res.tokensUsed : 0;
     const costUsd =
-      res.provider === 'cloud' ? (res.tokensUsed / 1000) * this.cloudUsdPer1kTokens : 0;
+      res.provider === 'cloud' ? (safeTokens / 1000) * this.cloudUsdPer1kTokens : 0;
 
     return {
       content: res.content,
       model: res.model,
-      tokensUsed: res.tokensUsed,
+      tokensUsed: safeTokens,
       latencyMs: res.latencyMs,
       costUsd,
     };

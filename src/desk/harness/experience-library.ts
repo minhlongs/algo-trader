@@ -108,18 +108,35 @@ export function hasValidExperience(candidate: unknown): candidate is ExperienceE
   return ExperienceEntrySchema.safeParse(candidate).success;
 }
 
+export interface ExperienceLibraryOptions {
+  /** Maximum number of entries retained in store (default 500; oldest evicted). */
+  maxEntries?: number;
+}
+
+const DEFAULT_MAX_ENTRIES = 500;
+
 export class ExperienceLibrary {
   private readonly store: ExperienceStore;
+  private readonly maxEntries: number;
   private entries: ExperienceEntry[];
 
-  constructor(store: ExperienceStore = new InMemoryExperienceStore()) {
+  constructor(
+    store: ExperienceStore = new InMemoryExperienceStore(),
+    options: ExperienceLibraryOptions = {},
+  ) {
+    const cap = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
+    if (!Number.isInteger(cap) || cap < 1) {
+      throw new RangeError(`Invalid maxEntries: ${String(cap)} (must be integer >= 1)`);
+    }
     this.store = store;
+    this.maxEntries = cap;
     this.entries = this.store.loadAll();
   }
 
   /**
    * Add a validated cue/lesson/evidence entry to the library.
    * Rejects malformed entries and entries containing lookahead/grader leakage markers.
+   * Evicts oldest entries when exceeding `maxEntries` to bound disk/memory growth.
    */
   add(candidate: ExperienceEntry): ExperienceEntry {
     const entry = ExperienceEntrySchema.parse(candidate);
@@ -130,12 +147,20 @@ export class ExperienceLibrary {
       editsSummary: entry.editsSummary,
     });
 
-    const nextEntries = [...this.entries];
+    let nextEntries = [...this.entries];
     const existingIdx = nextEntries.findIndex((e) => e.id === entry.id);
     if (existingIdx >= 0) {
       nextEntries[existingIdx] = entry;
     } else {
       nextEntries.push(entry);
+    }
+    if (nextEntries.length > this.maxEntries) {
+      nextEntries = nextEntries
+        .sort((a, b) => {
+          if (b.createdAtMs !== a.createdAtMs) return b.createdAtMs - a.createdAtMs;
+          return a.id.localeCompare(b.id);
+        })
+        .slice(0, this.maxEntries);
     }
     this.store.saveAll(nextEntries);
     this.entries = nextEntries;
