@@ -1138,6 +1138,7 @@ describe('REA Binary Universe & Positional Settlement', () => {
           exitPrice: 1,
           pnl: 0.33,
           resolvedAt: now - (25 - i) * 60_000,
+          resolutionSource: 'clob-api',
         });
       }
       // Older trade resolves LATEST -> must appear at recentClosed[0]
@@ -1146,6 +1147,7 @@ describe('REA Binary Universe & Positional Settlement', () => {
         exitPrice: 1,
         pnl: 6.67,
         resolvedAt: now - 10_000,
+        resolutionSource: 'clob-api',
       });
 
       const hbPath = path.join(tmpDir, 'quant-daemon.json');
