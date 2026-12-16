@@ -250,30 +250,31 @@ export function createPolyDaemonExecutionRuntime(
         voidFill?.orderId,
         ts,
       );
-      if (verdict === 'REST_CONFIRMED') {
+      if (record.venueState === 'REST_CONFIRMED') {
         const releasedCollateralUsdc = collateralLocks.releaseOnSettlementConfirmed(tradeId);
         return { record, voidAction, voidedOrder: null, releasedCollateralUsdc };
       }
 
-      const releasedCollateralUsdc = collateralLocks.releaseOnSettlementVoided(tradeId);
       let voidedOrder: ReconciledOrderRecord | null = null;
       let finalRecord = record;
-      if (voidAction) {
-        if (opts.reconciler && voidFill) {
-          voidedOrder = opts.reconciler.voidFill({
-            voidEventId: voidFill.voidEventId ?? `void-${tradeId}`,
-            orderId: voidFill.orderId,
-            fillSize: voidFill.fillSize,
-            fillPrice: voidFill.fillPrice,
-            feeUsdc: voidFill.feeUsdc,
-            rebateUsdc: voidFill.rebateUsdc,
-            liquidityRewardUsdc: voidFill.liquidityRewardUsdc,
-            originalEventId: voidFill.originalEventId,
-            timestamp: ts,
-          });
-        }
+      if (voidAction && opts.reconciler && voidFill) {
+        voidedOrder = opts.reconciler.voidFill({
+          voidEventId: voidFill.voidEventId ?? `void-${tradeId}`,
+          orderId: voidFill.orderId,
+          fillSize: voidFill.fillSize,
+          fillPrice: voidFill.fillPrice,
+          feeUsdc: voidFill.feeUsdc,
+          rebateUsdc: voidFill.rebateUsdc,
+          liquidityRewardUsdc: voidFill.liquidityRewardUsdc,
+          originalEventId: voidFill.originalEventId,
+          timestamp: ts,
+        });
         finalRecord = settlementRegistry.markVoidObserved(tradeId, ts);
       }
+      const releasedCollateralUsdc =
+        record.venueState === 'REST_FAILED'
+          ? collateralLocks.releaseOnSettlementVoided(tradeId)
+          : 0;
       return { record: finalRecord, voidAction, voidedOrder, releasedCollateralUsdc };
     },
 

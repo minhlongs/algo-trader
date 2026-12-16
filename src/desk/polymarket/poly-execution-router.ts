@@ -219,7 +219,7 @@ export class PolyExecutionRouter {
         res.accepted &&
         typeof res.orderId === 'string' &&
         res.orderId.length > 0 &&
-        (status === undefined || status === 'accepted' || status === 'resting' || status === 'open');
+        (status === undefined || status === 'accepted' || status === 'resting' || status === 'open' || status === 'live');
 
       if (isRestingAck && res.orderId) {
         if (this.ownOrderBook && validPrice && shareSize > 0) {

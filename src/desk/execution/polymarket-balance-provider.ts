@@ -31,21 +31,17 @@ export async function fetchPolymarketBalance(
       if (provided.USDC) {
         const refresh = collateralLocks.applyRefresh(ticket, provided.USDC.total);
         if (refresh.status === 'FRESH') {
-          const used = Math.max(provided.USDC.used, refresh.lockedUsdc);
           return {
             ...provided,
-            USDC: { free: Math.max(0, refresh.totalUsdc - used), used, total: refresh.totalUsdc },
+            USDC: applyLocksToUsdc(refresh.totalUsdc, provided.USDC.used, collateralLocks),
           };
         }
         const lastTotal = collateralLocks.getLastVenueTotalUsdc();
-        if (lastTotal > 0) {
-          const locked = collateralLocks.getTotalLockedUsdc();
-          return {
-            ...provided,
-            USDC: { free: collateralLocks.computeFreeUsdc(lastTotal), used: locked, total: lastTotal },
-          };
-        }
-        return { ...provided, USDC: applyLocksToUsdc(provided.USDC.total, provided.USDC.used, collateralLocks) };
+        const locked = collateralLocks.getTotalLockedUsdc();
+        return {
+          ...provided,
+          USDC: { free: collateralLocks.computeFreeUsdc(lastTotal), used: locked, total: lastTotal },
+        };
       }
       return provided;
     }

@@ -37,7 +37,8 @@ export function parseWsMessage(raw: string): ParsedEvent[] {
         if (!assetId) continue;
         let bestBid = entry.best_bid !== undefined ? parseFloat(String(entry.best_bid)) : 0;
         let bestAsk = entry.best_ask !== undefined ? parseFloat(String(entry.best_ask)) : 0;
-        if (!(bestBid > 0) && !(bestAsk > 0) && entry.price !== undefined) {
+        const hasPositiveSize = entry.size === undefined || parseFloat(String(entry.size)) > 0;
+        if (!(bestBid > 0) && !(bestAsk > 0) && entry.price !== undefined && hasPositiveSize) {
           const p = parseFloat(String(entry.price));
           const side = String(entry.side ?? '').toUpperCase();
           if (Number.isFinite(p) && p > 0) {
