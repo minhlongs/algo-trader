@@ -64,11 +64,38 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
     repoRoot ? path.join(repoRoot, 'data', 'poly-next-input.json') : null,
     path.join(nodeDir, 'poly-next-input.json'),
   ].filter(Boolean));
-  const nextInput = nextInputHit.data;
+  const rawNextInput = nextInputHit.data;
   const age = formatSyncAge(daemon?.updatedAtMs ?? null, nowMs, lang);
+  const numOrNull = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) ? Number(v) : null);
+  let hudLegacyReplaced = false;
+  try {
+    const pausePolyPath = path.join(polyStateDir, 'pause-poly');
+    if (fs.existsSync(pausePolyPath)) {
+      hudLegacyReplaced = /replaced-by-poly-quant-daemon/i.test(fs.readFileSync(pausePolyPath, 'utf8').slice(0, 128));
+    }
+  } catch { /* ignore */ }
+  const LEGACY_STALE_MS = 24 * 60 * 60 * 1000;
+  const daemonVersion = typeof daemon?.runtimeVersion === 'string' && daemon.runtimeVersion.trim() ? daemon.runtimeVersion.trim() : null;
+  const daemonUpdatedAtMs = numOrNull(daemon?.updatedAtMs);
+  const daemonIsLive = Boolean(daemon?.pid && daemonUpdatedAtMs !== null && nowMs - daemonUpdatedAtMs < 15 * 60_000);
+  const daemonIsMakerOnly = /maker-only/i.test(String(daemon?.mode || '')) || Boolean(daemonVersion);
+  const nextInputUpdatedAtMs = numOrNull(rawNextInput?.updatedAtMs)
+    ?? (typeof rawNextInput?.updatedAt === 'string' && Number.isFinite(Date.parse(rawNextInput.updatedAt)) ? Date.parse(rawNextInput.updatedAt) : null);
+  const nextInputIsStale = nextInputUpdatedAtMs !== null && nowMs - nextInputUpdatedAtMs > LEGACY_STALE_MS;
+  const ignoreLegacyNextInput = hudLegacyReplaced || nextInputIsStale || (daemonIsLive && daemonIsMakerOnly);
+  const nextInput = ignoreLegacyNextInput ? null : rawNextInput;
+  const filterStaleLinter = hudLegacyReplaced || (daemonIsLive && daemonIsMakerOnly);
   const rawLinter = readJsonlTailCached(path.join(polyStateDir, 'quant-linter.jsonl'), 24);
   const linterTail = rawLinter
     .filter((ev) => !(Array.isArray(ev?.findings) && ev.findings.length === 0))
+    .filter((ev) => {
+      if (!filterStaleLinter) return true;
+      const evMs = numOrNull(ev?.tsMs)
+        ?? (typeof (ev?.ts || ev?.timestamp) === 'string' && Number.isFinite(Date.parse(ev.ts || ev.timestamp))
+          ? Date.parse(ev.ts || ev.timestamp)
+          : null);
+      return evMs === null || nowMs - evMs <= LEGACY_STALE_MS;
+    })
     .map((ev) => {
       const f0 = Array.isArray(ev?.findings) && ev.findings[0] && typeof ev.findings[0] === 'object' ? ev.findings[0] : null;
       const tsFromMs = ev?.tsMs !== null && ev?.tsMs !== undefined && Number.isFinite(Number(ev.tsMs))
@@ -86,7 +113,6 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
   const skipActive = Object.values(skipMap).filter((v) => Number(v?.expiresAt ?? v) > nowMs).length;
   const rawHudEq = hudState?.equity ?? hudState?.equityUsd;
   const legacyHudEquityUsd = rawHudEq !== null && rawHudEq !== undefined && rawHudEq !== '' && typeof rawHudEq !== 'boolean' && Number.isFinite(Number(rawHudEq)) ? Number(rawHudEq) : null;
-  const numOrNull = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) ? Number(v) : null);
   const bankrollUsd = numOrNull(daemon?.bankrollUsd);
   const daemonRealizedPnlUsd = numOrNull(daemon?.realizedPnlUsd);
   const blotterMtmUsd = numOrNull(blotterRaw?.openTotalMtmUsd) ?? numOrNull(daemon?.openMtmUsd) ?? 0;
@@ -94,13 +120,6 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
     ?? (bankrollUsd !== null ? Number((bankrollUsd + (daemonRealizedPnlUsd ?? Number(baseState?.poly?.realizedPnlUsd ?? 0)) + blotterMtmUsd).toFixed(2)) : null);
   const hudEquityUsd = daemonEquityUsd ?? legacyHudEquityUsd;
   const equitySource = daemonEquityUsd !== null ? 'daemon' : (legacyHudEquityUsd !== null ? 'hud' : 'none');
-  let hudLegacyReplaced = false;
-  try {
-    const pausePolyPath = path.join(polyStateDir, 'pause-poly');
-    if (fs.existsSync(pausePolyPath)) {
-      hudLegacyReplaced = /replaced-by-poly-quant-daemon/i.test(fs.readFileSync(pausePolyPath, 'utf8').slice(0, 128));
-    }
-  } catch { /* ignore */ }
 
   return {
     pid: daemon?.pid ?? null,
@@ -129,7 +148,7 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
     blotter: {
       updatedAtMs: blotterRaw?.updatedAtMs ?? null,
       openCount: Number(blotterRaw?.openCount ?? daemon?.openTrades ?? 0),
-      openTotalMtmUsd: Number(blotterRaw?.openTotalMtmUsd ?? 0),
+      openTotalMtmUsd: blotterMtmUsd,
       openTrades: Array.isArray(blotterRaw?.openTrades) ? blotterRaw.openTrades : [],
       recentClosed: Array.isArray(blotterRaw?.recentClosed) ? blotterRaw.recentClosed : [],
     },
@@ -143,7 +162,7 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
     daemonRealizedPnlUsd,
     openMtmUsd: blotterMtmUsd,
     daemonResolvedN: numOrNull(daemon?.resolvedN),
-    daemonVersion: typeof daemon?.runtimeVersion === 'string' && daemon.runtimeVersion.trim() ? daemon.runtimeVersion.trim() : null,
+    daemonVersion,
     hudUpdatedAtMs: hudState?.updatedAtMs ?? null,
     hudLegacyReplaced,
     linterTail,

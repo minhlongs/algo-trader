@@ -213,3 +213,85 @@ test('null-safety on malformed blotter entries, HF tail close-only filter, CC cl
   assert.ok(ccClosedFrame.includes('▲ +$42.50'), 'CC winning close must use ▲ glyph');
   assert.ok(ccClosedFrame.includes('▼ -$18.20'), 'CC losing close must use ▼ glyph');
 });
+
+test('live maker-only daemon ignores stale legacy poly-next-input.json and filters >24h quant-linter.jsonl', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-tui-legacy-parity-'));
+  const stateDir = path.join(dir, 'state');
+  const dataDir = path.join(dir, 'data');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+  const nowMs = 1797400000000;
+  try {
+    fs.writeFileSync(path.join(stateDir, 'quant-daemon.json'), JSON.stringify({
+      pid: 87913,
+      mode: 'maker-only-daemon',
+      runtimeVersion: '3.3.10',
+      trackedMarkets: 40,
+      openTrades: 7,
+      openMtmUsd: 26.4,
+      bankrollUsd: 1000,
+      updatedAtMs: nowMs - 10_000,
+    }));
+    fs.writeFileSync(path.join(dataDir, 'poly-next-input.json'), JSON.stringify({
+      updatedAtMs: nowMs - 48 * 3_600_000,
+      sessionSeq: 3582,
+      lastMode: 'deep-tournament',
+      recommendedNextMode: 'watch',
+      consecutiveZeroTradeTurns: 6,
+      skipMarkets: { m1: { expiresAt: nowMs - 1000 }, m2: { expiresAt: nowMs + 60_000 } },
+    }));
+    fs.writeFileSync(path.join(stateDir, 'quant-linter.jsonl'), [
+      JSON.stringify({ tsMs: nowMs - 36 * 3_600_000, severity: 'ADVISORY', code: 'L3_STALE_OLD', message: 'old advisory' }),
+      JSON.stringify({ tsMs: nowMs - 2 * 3_600_000, severity: 'WARN', code: 'L1_FRESH_WARN', message: 'recent warning' }),
+    ].join('\n') + '\n');
+
+    const env = { HOME: dir, POLYKIT_STATE_DIR: stateDir, QUANTKIT_FLEET_LAKE_DIR: path.join(dir, 'lake'), NO_COLOR: '1' };
+    const detail = loadPolyKitDetail({ poly: { realizedPnlUsd: 0 } }, { repoRoot: dir, env, nowMs, lang: 'bi' });
+    assert.equal(detail.sessionSeq, null, 'live maker-only daemon must ignore legacy poly-next-input sessionSeq');
+    assert.equal(detail.skipTotal, 0, 'live maker-only daemon must ignore stale legacy skipMarkets');
+    assert.equal(detail.skipActive, 0);
+    assert.equal(detail.linterTail.length, 1, 'linter tail must filter out >24h stale advisories');
+    assert.equal(detail.linterTail[0].code, 'L1_FRESH_WARN');
+
+    const frame = renderPolyHighQuantCanvas(
+      { nowMs, poly: { resolvedN: 0, p0Count: 0, realizedPnlUsd: 0 } },
+      detail,
+      { cols: 120, rows: 36, liveCtx: { live: { pulseOn: true, pulse: '● LIVE 1s', series: {} } }, env },
+    );
+    assert.ok(frame.includes('maker-only-daemon │ v3.3.10 │ MTM +$26.40'), 'ENGINE line must render daemon SSOT');
+    assert.equal(frame.includes('#3582'), false, 'stale legacy sessionSeq must never override daemon ENGINE line');
+
+    // Legacy fallback: when daemon is not maker-only and nextInput is fresh (<24h), preserve #seq rendering
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-tui-legacy-fresh-'));
+    const legacyState = path.join(legacyDir, 'state');
+    const legacyData = path.join(legacyDir, 'data');
+    fs.mkdirSync(legacyState, { recursive: true });
+    fs.mkdirSync(legacyData, { recursive: true });
+    try {
+      fs.writeFileSync(path.join(legacyState, 'quant-daemon.json'), JSON.stringify({
+        pid: 4242,
+        mode: 'paper-daemon',
+        updatedAtMs: nowMs - 5_000,
+      }));
+      fs.writeFileSync(path.join(legacyData, 'poly-next-input.json'), JSON.stringify({
+        updatedAtMs: nowMs - 60_000,
+        sessionSeq: 19,
+        lastMode: 'scan',
+        recommendedNextMode: 'hold',
+      }));
+      const legacyEnv = { HOME: legacyDir, POLYKIT_STATE_DIR: legacyState, QUANTKIT_FLEET_LAKE_DIR: path.join(legacyDir, 'lake'), NO_COLOR: '1' };
+      const legacyDetail = loadPolyKitDetail({ poly: { realizedPnlUsd: 0 } }, { repoRoot: legacyDir, env: legacyEnv, nowMs, lang: 'bi' });
+      assert.equal(legacyDetail.sessionSeq, 19);
+      const legacyFrame = renderPolyHighQuantCanvas(
+        { nowMs, poly: { resolvedN: 0, p0Count: 0, realizedPnlUsd: 0 } },
+        legacyDetail,
+        { cols: 120, rows: 36, liveCtx: { live: { pulseOn: true, pulse: '● LIVE 1s', series: {} } }, env: legacyEnv },
+      );
+      assert.ok(legacyFrame.includes('#19 scan→hold'));
+    } finally {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
