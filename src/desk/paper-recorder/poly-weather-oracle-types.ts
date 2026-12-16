@@ -83,6 +83,10 @@ export interface WeatherOracleSignal {
   readonly volume24hr: number;
   readonly yesTokenId?: string;
   readonly noTokenId?: string;
+  /** Station UTC offset in seconds from Open-Meteo (e.g. -18000 for America/New_York EST). */
+  readonly utcOffsetSeconds?: number;
+  /** Forecast lead days relative to station local date (0 = same-day peak window). */
+  readonly leadDays?: number;
 }
 
 export interface WeatherOracleScanReport {
