@@ -1,27 +1,29 @@
 /**
- * Prices one Gamma event as a buy-N-of-N bundle.
+ * Prices one Gamma event as a buy-N-of-N bundle (both BUY_ALL_YES and BUY_ALL_NO).
  *
- * Every price in the returned quote comes from a real ask book — a leg whose
- * ask side is empty ends the quote, because a bundle is only worth what can
- * actually be crossed. Fees come from `resolveStrategyFeeSchedule`, i.e. from
- * the market the venue publishes, never from a category keyword.
- *
- * The implication graph fed to the projection is injected rather than inferred.
- * The report assumes an offline-verified dependency graph with a mutex against
- * bad inference; absent one, `noImplications` is the plain simplex, which is
- * the safe degenerate case — it can only make the projection stricter, never
- * let an inconsistent event through.
+ * Every price in the returned quote comes from real ask book levels walked via
+ * multi-level VWAP (`walkBookVwap`). Bundle size is capped at `min(availableShares)`
+ * across all legs, and a configurable minimum guaranteed net profit floor
+ * (`minNetProfitUsd`, default `$0.05`) is enforced after CLOB V2 parabolic fees
+ * and VWAP slippage.
  */
 
 import type { ClobClient } from '../../../polymarket/clob-client';
+type OrderBook = Awaited<ReturnType<ClobClient['getOrderBook']>>;
 import type { GammaEvent } from '../../../polymarket/gamma-client';
 import type { FeeScheduleResolver } from '../../../polymarket/fee-schedule-resolver';
 import {
   calcMakerFeeRate,
   calcTakerFeePerShare,
+  type PolymarketFeeSchedule,
 } from '../../../polymarket/polymarket-fee-calculator';
+import {
+  findProfitableBundlePrefixShares,
+  walkBookVwap,
+} from '../../../paper-recorder/poly-vwap-book-walker';
 import { resolveStrategyFeeSchedule } from './quant-alpha-fee-schedule';
 import type {
+  BundleDirection,
   BundleLeg,
   BundleProjection,
   BundleQuote,
@@ -30,13 +32,14 @@ import type {
 import {
   bestAskPrice,
   bestBidPrice,
-  bundleNetEdge,
   frankWolfeProjection,
   makerOptimisationApplies,
   sizeAtLevel,
-  totalAskCost,
   type ImplicationEdge,
 } from './negrisk-bundle-arbitrage-math';
+
+/** Default minimum guaranteed net profit floor in USD after fees and slippage. */
+export const DEFAULT_MIN_NET_PROFIT_USD = 0.05;
 
 /** The implication graph decides the projection's feasible set. */
 export type ImplicationGraphFn = (event: GammaEvent) => ImplicationEdge[];
@@ -65,11 +68,8 @@ export function bundleableMarkets(event: GammaEvent): GammaEvent['markets'] {
 }
 
 /**
- * Quote one event, or return null when it cannot be priced honestly.
- *
- * Returns null for: too few or too many outcomes, an empty ask side on any
- * leg, an unknown fee schedule on any leg, a bundle that costs too much, too
- * little edge, or (when required) a projection that did not converge.
+ * Quote one event across both BUY_ALL_YES (payout $1) and BUY_ALL_NO (payout $(N-1)),
+ * returning the highest guaranteed-net-profit bundle or null when no honest arb exists.
  */
 export async function priceEvent(
   event: GammaEvent,
@@ -80,39 +80,13 @@ export async function priceEvent(
   if (markets.length < config.minEventOutcomeCount) return null;
   if (markets.length > config.maxEventOutcomeCount) return null;
 
-  const legs: BundleLeg[] = [];
-  let takerFeePusd = 0;
-  let feeRateMax = 0;
+  const [yesQuote, noQuote] = await Promise.all([
+    priceDirection(event, markets, 'BUY_ALL_YES', options),
+    priceDirection(event, markets, 'BUY_ALL_NO', options),
+  ]);
 
-  for (const market of markets) {
-    const leg = await priceLeg(market.yesTokenId, market.conditionId, market.groupItemTitle ?? '', options);
-    if (!leg) return null;
-    legs.push(leg);
-
-    const schedule = await resolveStrategyFeeSchedule(
-      options.feeResolver,
-      leg.tokenId,
-      options.strategyName,
-    );
-    // Unknown cost is not a cost of zero: refuse the whole event.
-    if (!schedule) return null;
-    feeRateMax = Math.max(feeRateMax, schedule.rate);
-    // Aggressive legs pay taker fee; thin maker legs earn maker rebate on
-    // takerOnly schedules or pay schedule rate when takerOnly is false.
-    if (leg.displayedShares >= config.thinLegMaxDisplayedShares) {
-      takerFeePusd += calcTakerFeePerShare(schedule, leg.askPrice);
-    } else {
-      takerFeePusd += schedule.takerOnly
-        ? calcMakerFeeRate(schedule, leg.askPrice) * leg.askPrice
-        : calcTakerFeePerShare(schedule, leg.askPrice);
-    }
-  }
-
-  const totalCostPusd = totalAskCost(legs);
-  if (!(totalCostPusd <= config.maxBundleCostPusd)) return null;
-
-  const netEdgePusd = bundleNetEdge(totalCostPusd, takerFeePusd, config.conversionVaultFeePusd);
-  if (!(netEdgePusd >= config.minEdgePusd)) return null;
+  const bestQuote = selectBestQuote(yesQuote, noQuote);
+  if (!bestQuote) return null;
 
   const projection = frankWolfeProjection(
     markets.map((market) => clampProbability(market.yesPrice)),
@@ -126,19 +100,7 @@ export async function priceEvent(
   if (config.fwRequireConverged && !projection.converged) return null;
 
   return {
-    quote: {
-      eventId: event.id,
-      eventTitle: event.title,
-      legs,
-      totalCostPusd,
-      takerFeePusd,
-      netEdgePusd,
-      makerOptimisationApplies: makerOptimisationApplies(
-        feeRateMax,
-        config.makerOptimisedFeeRateMin,
-        config.makerOptimisedFeeRateMax,
-      ),
-    },
+    quote: bestQuote,
     projection: {
       probabilities: projection.probabilities,
       converged: projection.converged,
@@ -148,26 +110,170 @@ export async function priceEvent(
   };
 }
 
-/** One leg, priced off its own book. Null when nothing is offered to buy. */
-async function priceLeg(
-  tokenId: string,
-  conditionId: string,
-  outcome: string,
+function selectBestQuote(
+  yesQuote: BundleQuote | null,
+  noQuote: BundleQuote | null,
+): BundleQuote | null {
+  if (!yesQuote) return noQuote;
+  if (!noQuote) return yesQuote;
+  const yesProfit = yesQuote.guaranteedNetProfitUsd ?? yesQuote.netEdgePusd;
+  const noProfit = noQuote.guaranteedNetProfitUsd ?? noQuote.netEdgePusd;
+  return noProfit > yesProfit ? noQuote : yesQuote;
+}
+
+interface RawLegBook {
+  readonly tokenId: string;
+  readonly conditionId: string;
+  readonly outcome: string;
+  readonly book: OrderBook;
+  readonly totalAvailableShares: number;
+}
+
+async function priceDirection(
+  event: GammaEvent,
+  markets: GammaEvent['markets'],
+  direction: BundleDirection,
   options: EventPricingOptions,
-): Promise<BundleLeg | null> {
-  const book = await options.clob.getOrderBook(tokenId);
-  const askPrice = bestAskPrice(book.asks, options.config.tickSize);
-  if (!(askPrice > 0)) return null;
-  const displayedShares = sizeAtLevel(book.asks, askPrice);
-  if (!(displayedShares > 0)) return null;
-  const bidPrice = book.bids.length > 0 ? bestBidPrice(book.bids) : 0;
+): Promise<BundleQuote | null> {
+  const { config } = options;
+  const side: 'YES' | 'NO' = direction === 'BUY_ALL_YES' ? 'YES' : 'NO';
+  const rawLegs: RawLegBook[] = [];
+  let minAvailableShares = Number.POSITIVE_INFINITY;
+
+  for (const market of markets) {
+    const tokenId = side === 'YES' ? market.yesTokenId : market.noTokenId;
+    if (!tokenId) return null;
+    let book: OrderBook;
+    try {
+      book = await options.clob.getOrderBook(tokenId);
+    } catch {
+      return null;
+    }
+    const probe = walkBookVwap(book.asks, 1);
+    if (!(probe.totalAvailableShares > 0)) return null;
+    minAvailableShares = Math.min(minAvailableShares, probe.totalAvailableShares);
+    rawLegs.push({
+      tokenId,
+      conditionId: market.conditionId,
+      outcome: market.groupItemTitle ?? '',
+      book,
+      totalAvailableShares: probe.totalAvailableShares,
+    });
+  }
+
+  if (!Number.isFinite(minAvailableShares) || !(minAvailableShares > 0)) return null;
+  const maxRequestedShares =
+    typeof config.targetBundleShares === 'number' && config.targetBundleShares > 0
+      ? Math.min(config.targetBundleShares, minAvailableShares)
+      : minAvailableShares;
+
+  const schedules: PolymarketFeeSchedule[] = [];
+  for (const raw of rawLegs) {
+    const schedule = await resolveStrategyFeeSchedule(
+      options.feeResolver,
+      raw.tokenId,
+      options.strategyName,
+    );
+    // Unknown cost is not a cost of zero: refuse the whole event.
+    if (!schedule) return null;
+    schedules.push(schedule);
+  }
+
+  const guaranteedPayoutPusd = direction === 'BUY_ALL_YES' ? 1 : markets.length - 1;
+  const maxAllowedCost =
+    direction === 'BUY_ALL_YES'
+      ? config.maxBundleCostPusd
+      : guaranteedPayoutPusd - Math.max(0, 1 - config.maxBundleCostPusd);
+  const marginalStopThreshold = Math.min(
+    maxAllowedCost,
+    guaranteedPayoutPusd - config.conversionVaultFeePusd - config.minEdgePusd,
+  );
+  const bundleShares = findProfitableBundlePrefixShares(
+    rawLegs.map((r) => r.book.asks),
+    marginalStopThreshold,
+    maxRequestedShares,
+    (legIndex, price) => {
+      const sched = schedules[legIndex];
+      if (rawLegs[legIndex].totalAvailableShares >= config.thinLegMaxDisplayedShares) {
+        return calcTakerFeePerShare(sched, price);
+      }
+      return sched.takerOnly
+        ? Math.max(0, calcMakerFeeRate(sched, price) * price)
+        : calcTakerFeePerShare(sched, price);
+    },
+  );
+  if (!(bundleShares > 0)) return null;
+
+  const legs: BundleLeg[] = [];
+  let totalCostPusd = 0;
+  let takerFeePusd = 0;
+  let feeRateMax = 0;
+  let maxSlippageBps = 0;
+
+  for (let i = 0; i < rawLegs.length; i += 1) {
+    const raw = rawLegs[i];
+    const schedule = schedules[i];
+    const walk = walkBookVwap(raw.book.asks, bundleShares);
+    if (!walk.sufficientDepth || !(walk.vwap > 0)) return null;
+
+    const topAsk = bestAskPrice(raw.book.asks, config.tickSize);
+    const askPrice = topAsk > 0 ? topAsk : walk.vwap;
+    const bidPrice = raw.book.bids.length > 0 ? bestBidPrice(raw.book.bids) : 0;
+    const topDisplayedShares = sizeAtLevel(raw.book.asks, askPrice);
+
+    const leg: BundleLeg = {
+      tokenId: raw.tokenId,
+      conditionId: raw.conditionId,
+      outcome: raw.outcome,
+      side,
+      askPrice,
+      vwapPrice: walk.vwap,
+      slippageBps: walk.slippageBps,
+      ...(bidPrice > 0 ? { bidPrice } : {}),
+      displayedShares: topDisplayedShares > 0 ? topDisplayedShares : raw.totalAvailableShares,
+      totalAvailableShares: raw.totalAvailableShares,
+    };
+    legs.push(leg);
+    totalCostPusd += walk.vwap;
+    maxSlippageBps = Math.max(maxSlippageBps, walk.slippageBps);
+    feeRateMax = Math.max(feeRateMax, schedule.rate);
+
+    if (leg.displayedShares >= config.thinLegMaxDisplayedShares) {
+      takerFeePusd += calcTakerFeePerShare(schedule, walk.vwap);
+    } else {
+      takerFeePusd += schedule.takerOnly
+        ? Math.max(0, calcMakerFeeRate(schedule, walk.vwap) * walk.vwap)
+        : calcTakerFeePerShare(schedule, walk.vwap);
+    }
+  }
+
+  if (!(totalCostPusd <= maxAllowedCost)) return null;
+
+  const netEdgePusd =
+    guaranteedPayoutPusd - totalCostPusd - takerFeePusd - config.conversionVaultFeePusd;
+  if (!(netEdgePusd >= config.minEdgePusd)) return null;
+
+  const guaranteedNetProfitUsd = netEdgePusd * bundleShares;
+  const minNetProfitUsd = config.minNetProfitUsd ?? DEFAULT_MIN_NET_PROFIT_USD;
+  if (!(guaranteedNetProfitUsd >= minNetProfitUsd)) return null;
+
   return {
-    tokenId,
-    conditionId,
-    outcome,
-    askPrice,
-    ...(bidPrice > 0 ? { bidPrice } : {}),
-    displayedShares,
+    eventId: event.id,
+    eventTitle: event.title,
+    direction,
+    legs,
+    guaranteedPayoutPusd,
+    bundleShares,
+    totalCostPusd,
+    takerFeePusd,
+    netEdgePusd,
+    guaranteedNetProfitUsd,
+    maxSlippageBps,
+    makerOptimisationApplies: makerOptimisationApplies(
+      feeRateMax,
+      config.makerOptimisedFeeRateMin,
+      config.makerOptimisedFeeRateMax,
+    ),
   };
 }
 

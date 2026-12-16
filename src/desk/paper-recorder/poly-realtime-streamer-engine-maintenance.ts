@@ -7,9 +7,17 @@
  * poly-realtime-streamer-engine.ts.
  */
 import { logger } from '../../shared/utils/logger';
+import { clobClient } from '../polymarket/clob-client';
+import { GammaClientImpl } from '../polymarket/strategy-runner-types';
 import { fetchBarrierExternalVolSnapshot, mergeBarrierExternalVol } from './poly-barrier-external-vol';
 import { sweepAndFillMakerAmbushes } from './poly-binh-phap-ambush';
-import { buildDaemonAmbushProbes, pruneDaemonMaps, runDaemonAnchorScanners } from './poly-quant-daemon-anchor-scanners';
+import {
+  buildDaemonAmbushProbes,
+  createNegRiskBundleFillTracker,
+  pruneDaemonMaps,
+  runDaemonAnchorScanners,
+  type NegRiskBundleShadowDeps,
+} from './poly-quant-daemon-anchor-scanners';
 import { backfillClosedTradeResolutions, resolveOpenPaperTrades } from './resolution-tracker';
 import { evaluateStrategyTournament, evolveStrategyArm, type StrategyLeaderboardEntry } from './strategy-tournament';
 import { StreamerBrain } from './poly-realtime-streamer-engine-brain';
@@ -42,6 +50,20 @@ export class StreamerMaintenance extends StreamerBrain {
    * the Promise.allSettled fail-soft precedent in start() (lifecycle I4-I5).
    */
   private maintenanceInFlight = false;
+  private readonly negriskBundleFillTracker = createNegRiskBundleFillTracker();
+  private negriskBundleShadowDeps: NegRiskBundleShadowDeps | null = null;
+
+  private getNegRiskBundleShadowDeps(): NegRiskBundleShadowDeps {
+    if (!this.negriskBundleShadowDeps) {
+      const gamma = new GammaClientImpl();
+      this.negriskBundleShadowDeps = {
+        eventsLoader: () => gamma.getEvents(50),
+        clob: clobClient,
+        fillTracker: this.negriskBundleFillTracker,
+      };
+    }
+    return this.negriskBundleShadowDeps;
+  }
 
   /** Trigger one immediate fail-soft maintenance pass (resolve, ambush sweep, MTM flush, heartbeat). */
   async triggerMaintenanceNow(): Promise<void> {
@@ -113,13 +135,23 @@ export class StreamerMaintenance extends StreamerBrain {
             this.marketsByCondition,
             this.externalFairByCondition,
             (c, ts) => this.fireEntryFromBot(c, ts),
-            { nowMs: now, shardIndex: this.shardIndex, shardTotal: this.shardTotal },
+            {
+              nowMs: now,
+              shardIndex: this.shardIndex,
+              shardTotal: this.shardTotal,
+              deps: { negriskBundleShadow: this.getNegRiskBundleShadowDeps() },
+            },
           );
           this.weatherSameDayActive = Boolean(summary.weatherHasSameDayLead0);
-          const total = summary.weatherSubmitted + summary.negriskSubmitted + summary.crossVenueSubmitted;
+          const negriskBundleSubmitted = summary.negriskBundleSubmitted ?? 0;
+          const total =
+            summary.weatherSubmitted +
+            summary.negriskSubmitted +
+            negriskBundleSubmitted +
+            summary.crossVenueSubmitted;
           if (total > 0) {
             logger.info(
-              `[ANCHOR:SCAN] Submitted ${total} anchor candidate(s) (weather=${summary.weatherSubmitted} negrisk=${summary.negriskSubmitted} xvenue=${summary.crossVenueSubmitted})`,
+              `[ANCHOR:SCAN] Submitted ${total} anchor candidate(s) (weather=${summary.weatherSubmitted} negrisk=${summary.negriskSubmitted} bundle=${negriskBundleSubmitted} xvenue=${summary.crossVenueSubmitted})`,
             );
           }
         } catch (err) {

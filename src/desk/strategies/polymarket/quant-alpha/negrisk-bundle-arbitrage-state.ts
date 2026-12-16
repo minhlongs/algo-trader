@@ -158,7 +158,15 @@ export class BundleBook {
     if (!record || record.converted || !(basketsUnder(record) > 0)) return 0;
     record.converted = true;
     this.telemetry = { ...this.telemetry, complete: this.telemetry.complete + 1 };
-    return basketsUnder(record) * (1 - config.conversionVaultFeePusd);
+    const payoutPerShare = record.quote.guaranteedPayoutPusd ?? 1;
+    return basketsUnder(record) * (payoutPerShare - config.conversionVaultFeePusd);
+  }
+
+  /** Net pUSD released per converted bundle share after vault fee. */
+  payoutPerBundlePusd(eventId: string, config: NegRiskBundleConfig): number {
+    const record = this.records.get(eventId);
+    const payoutPerShare = record?.quote.guaranteedPayoutPusd ?? 1;
+    return payoutPerShare - config.conversionVaultFeePusd;
   }
 
   /** Complete basket share count a record supports right now. */

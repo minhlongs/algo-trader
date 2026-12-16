@@ -1,4 +1,8 @@
 /**
+ * @deprecated Legacy split-merge arbitrage executor (pre-CLOB V2 flat 2% fee model).
+ * Use the canonical `NegRiskBundleArbitrageStrategy` in
+ * `src/desk/strategies/polymarket/quant-alpha/negrisk-bundle-arbitrage.ts` instead.
+ *
  * Split-Merge Arbitrage Executor
  * Strategy: buy YES + NO on same binary market when sum < $1.00,
  * then merge both tokens on-chain for $1.00 guaranteed payout.

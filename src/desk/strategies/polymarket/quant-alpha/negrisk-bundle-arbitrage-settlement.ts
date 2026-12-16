@@ -142,7 +142,7 @@ export async function settleOrRecordBundle(params: SettleBundleParams): Promise<
       await orderManager.settleBundleConversion?.({
         legs: fills.map((f) => ({ tokenId: f.tokenId, aggressive: f.aggressive })),
         quantity: qty,
-        payoutPerBundlePusd: 1 - cfg.conversionVaultFeePusd,
+        payoutPerBundlePusd: book.payoutPerBundlePusd(eventId, cfg),
         timestamp: new Date(nowMs).toISOString(),
       });
       logger.info('Bundle converted on paper', strategyName, { eventId, releasedPusd: released });
