@@ -117,4 +117,68 @@ describe('Empirical Evaluator & Qwen Drift Harness Optimizer (PR 3/3)', () => {
     expect(report.distilledExperienceId).toBeDefined();
     expect(library.listAll()).toHaveLength(1);
   });
+
+  it('guards NaN trades, clamps negative-equity drawdown to [0, 1], skips NaN closePrice, and rejects 100%-filtered drift candidates', async () => {
+    const dirtyTrades = [
+      sampleTrade(Number.NaN, 0.1, 0),
+      sampleTrade(-1500, 0.1, 1), // exceeds synthetic 1000 equity -> drawdown must clamp at 1.0
+      sampleTrade(100, 0.1, 2),
+    ];
+    const metrics = evaluateTradesEmpirically({
+      trades: dirtyTrades,
+      binaryInsights: [
+        {
+          insight: {
+            id: 'ins-nan',
+            symbol: 'POLY-BTC-100K',
+            direction: 'UP',
+            type: 'PRICE',
+            generatedTimeMs: 1_700_000_000_000,
+            closeTimeMs: 1_700_086_400_000,
+            periodMs: 86_400_000,
+            referenceValue: 0.5,
+            confidence: 0.7,
+            sourceModel: 'qwen-m1max',
+            score: {
+              direction: 0,
+              magnitude: 0,
+              brierScore: null,
+              clvBps: null,
+              isFinalScore: true,
+              updatedTimeMs: 1_700_000_000_000,
+            },
+          },
+          closePrice: Number.NaN,
+          nowMs: 1_700_086_400_000,
+        },
+      ],
+    });
+    expect(metrics.sampleCount).toBe(2);
+    expect(metrics.maxDrawdown).toBeLessThanOrEqual(1);
+    expect(metrics.maxDrawdown).toBeGreaterThanOrEqual(0);
+    expect(metrics.brierScore).toBeUndefined();
+    expect(Number.isFinite(metrics.empiricalScore)).toBe(true);
+
+    // When all trades exceed candidate maxSlippagePct, degenerate candidates are dropped and base wins
+    const allHighFeeTrades = [sampleTrade(10, 2.0, 0), sampleTrade(12, 2.0, 1)]; // 4% fee ratio > 1.5%
+    const report = await runDriftHarnessOptimization({
+      source: 'qwen-btc-poly',
+      metrics: {
+        signalCount: 30,
+        closedTradeCount: 2,
+        winRate: 0.4,
+        sharpe: 0.1,
+        windowStartMs: 1_700_000_000_000,
+        windowEndMs: 1_700_604_800_000,
+      },
+      triggerReasons: ['win_rate_below_threshold'],
+      trades: allHighFeeTrades,
+      experienceLibrary: new ExperienceLibrary(new InMemoryExperienceStore()),
+      k: 1,
+      mode: 'parallel',
+      asOfTimestampMs: 1_700_604_800_000,
+    });
+    expect(report.selectionMethod).toBe('fallback-base');
+    expect(report.improvedOverBase).toBe(false);
+  });
 });

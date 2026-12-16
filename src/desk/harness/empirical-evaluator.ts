@@ -42,7 +42,7 @@ function finiteOr(value: number | null | undefined, fallback: number): number {
 export function evaluateTradesEmpirically(
   input: EmpiricalEvaluationInput,
 ): HarnessProbeMetrics {
-  const trades = [...input.trades];
+  const trades = input.trades.filter((t) => Number.isFinite(t.netPnl));
   const tradeStats = buildTradeStatistics(trades);
 
   let sharpe = finiteOr(tradeStats.sharpePerTrade, 0);
@@ -51,16 +51,16 @@ export function evaluateTradesEmpirically(
   if (input.equityCurve && input.equityCurve.length >= 2) {
     const portStats = buildPortfolioStatistics([...input.equityCurve]);
     sharpe = finiteOr(portStats.sharpeRatio, sharpe);
-    maxDrawdown = Math.max(0, finiteOr(portStats.maxDrawdown, 0));
+    maxDrawdown = Math.min(1, Math.max(0, finiteOr(portStats.maxDrawdown, 0)));
   } else if (trades.length > 0) {
-    // Derive peak-to-trough relative drawdown from cumulative trade PnL if no equity curve supplied
+    // Derive peak-to-trough relative drawdown clamped to [0, 1] when no equity curve supplied
     let equity = 1000;
     let peak = equity;
     for (const t of trades) {
       equity += t.netPnl;
       if (equity > peak) peak = equity;
       if (peak > 0) {
-        const dd = (peak - equity) / peak;
+        const dd = Math.min(1, Math.max(0, (peak - equity) / peak));
         if (dd > maxDrawdown) maxDrawdown = dd;
       }
     }
@@ -73,6 +73,7 @@ export function evaluateTradesEmpirically(
     let clvSum = 0;
     let count = 0;
     for (const obs of input.binaryInsights) {
+      if (!Number.isFinite(obs.closePrice)) continue;
       const scored = brierClvScorer.score(obs.insight, obs.closePrice, obs.nowMs);
       if (scored.brierScore !== null && Number.isFinite(scored.brierScore)) {
         brierSum += scored.brierScore;

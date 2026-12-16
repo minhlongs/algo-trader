@@ -144,6 +144,14 @@ describe('StrategyLabAgent (empirical + Harness²)', () => {
 
       expect(outcome.method).toBe('tie-breaker');
       expect(outcome.winner.label).toBe('strat-b');
+
+      // Duplicate strategy IDs are deduplicated safely without BudgetLedger DUPLICATE_LABEL crash
+      const deduped = await agent.selectBestStrategyWithHarness(
+        'weekly-dedup',
+        ['strat-a', 'strat-a', 'strat-b'],
+        { 'strat-a': s1, 'strat-b': s2 },
+      );
+      expect(deduped.winner.label).toBe('strat-a');
     });
   });
 

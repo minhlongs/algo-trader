@@ -156,12 +156,13 @@ export class StrategyLabAgent {
     inputsByStrategy?: Readonly<Record<string, EmpiricalEvaluationInput>>,
     tieBreaker?: AnonymizedTieBreaker,
   ): Promise<SelectionOutcome> {
-    if (strategyIds.length === 0) {
+    const uniqueIds = Array.from(new Set(strategyIds));
+    if (uniqueIds.length === 0) {
       throw new Error('Cannot select best strategy from an empty list');
     }
 
     const ledger = new BudgetLedger();
-    const candidates: HarnessRolloutResult[] = strategyIds.map((id) => {
+    const candidates: HarnessRolloutResult[] = uniqueIds.map((id) => {
       const data = inputsByStrategy?.[id] ?? this.strategyData.get(id);
       const metrics = data ? evaluateTradesEmpirically(data) : undefined;
       const valid = Boolean(data && data.trades.length > 0 && metrics);
@@ -191,7 +192,7 @@ export class StrategyLabAgent {
       taskId,
       k: 1,
       mode: 'parallel',
-      baseLabel: strategyIds[0],
+      baseLabel: uniqueIds[0],
       candidates,
       tieBreaker,
     });

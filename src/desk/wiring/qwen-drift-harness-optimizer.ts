@@ -148,36 +148,58 @@ function buildEmpiricalDriftProbeRunner(
 
   return {
     async probe(config: HarnessConfig, label: string) {
-      // Filter historical trades by the candidate's stricter edge/slippage discipline when trades exist
-      const filteredTrades = trades.filter((t) => {
-        const notional = Math.max(1e-9, Math.abs(t.entryPrice * t.quantity));
-        const feeRatio = t.fees / notional;
-        return feeRatio <= config.thresholds.maxSlippagePct;
-      });
+      if (trades.length > 0) {
+        const filteredTrades = trades.filter((t) => {
+          const notional = Math.max(1e-9, Math.abs(t.entryPrice * t.quantity));
+          const feeRatio = t.fees / notional;
+          return Number.isFinite(feeRatio) && feeRatio <= config.thresholds.maxSlippagePct;
+        });
 
-      const evaluated =
-        filteredTrades.length > 0
-          ? evaluateTradesEmpirically({
-              trades: filteredTrades,
-              equityCurve: input.equityCurve,
-              binaryInsights: input.binaryInsights,
-            })
-          : {
-              ...baseEval,
-              // When no raw trade history was attached, score deterministically off observed drift metrics + guardrail tightening
-              empiricalScore: Number(
-                (
-                  (input.metrics.sharpe ?? 0) +
-                  (config.thresholds.minConfidence - 0.6) * 1.2 +
-                  ((config.personaWeights['risk-analyst'] ?? 1.0) - 1.0) * 0.25 +
-                  (0.015 - config.thresholds.maxSlippagePct) * 15
-                ).toFixed(6),
-              ),
-            };
+        // Reject degenerate candidates that filter out 100% of historical trades
+        if (filteredTrades.length === 0) {
+          return {
+            valid: false,
+            outputSummary: '',
+            costUsd: 0,
+            tokensUsed: 0,
+            error: 'Candidate maxSlippagePct filtered out all historical trades',
+          };
+        }
+
+        const evaluated = evaluateTradesEmpirically({
+          trades: filteredTrades,
+          equityCurve: filteredTrades.length === trades.length ? input.equityCurve : undefined,
+          binaryInsights: input.binaryInsights,
+        });
+
+        return {
+          valid: true,
+          outputSummary: `${label}: score=${evaluated.empiricalScore.toFixed(4)} sharpe=${(evaluated.sharpe ?? 0).toFixed(3)} winRate=${(evaluated.winRate ?? 0).toFixed(3)} n=${evaluated.sampleCount ?? 0}`,
+          metrics: evaluated,
+          costUsd: 0,
+          tokensUsed: 0,
+        };
+      }
+
+      const baseSharpe =
+        typeof input.metrics.sharpe === 'number' && Number.isFinite(input.metrics.sharpe)
+          ? input.metrics.sharpe
+          : 0;
+      const evaluated = {
+        ...baseEval,
+        empiricalScore: Number(
+          (
+            baseSharpe +
+            (config.thresholds.minConfidence - 0.6) * 1.2 +
+            ((config.personaWeights['risk-analyst'] ?? 1.0) - 1.0) * 0.25 +
+            (0.015 - config.thresholds.maxSlippagePct) * 15
+          ).toFixed(6),
+        ),
+      };
 
       return {
         valid: true,
-        outputSummary: `${label}: score=${evaluated.empiricalScore.toFixed(4)} sharpe=${(evaluated.sharpe ?? 0).toFixed(3)} winRate=${(evaluated.winRate ?? 0).toFixed(3)} n=${evaluated.sampleCount ?? 0}`,
+        outputSummary: `${label}: score=${evaluated.empiricalScore.toFixed(4)} sharpe=${(evaluated.sharpe ?? 0).toFixed(3)} winRate=${(evaluated.winRate ?? 0).toFixed(3)} n=0`,
         metrics: evaluated,
         costUsd: 0,
         tokensUsed: 0,

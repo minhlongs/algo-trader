@@ -137,6 +137,10 @@ export async function evaluateAndQueue(source: string): Promise<void> {
     for (const reason of triggerReasons) {
       await insertReviewTask(source, reason, metrics);
     }
+    const decision = triggerReasons.length > 0 ? 'queued_review' : 'ok';
+    span.setAttribute('qwen.decision', decision);
+    await persistRunJournal(source, metrics, decision, triggerReasons);
+    await emitReviewBacklogGauges();
     if (triggerReasons.length > 0 && process.env.HARNESS_DRIFT_OPTIMIZER_ENABLED === 'true') {
       try {
         const report = await runDriftHarnessOptimization({ source, metrics, triggerReasons });
@@ -151,9 +155,5 @@ export async function evaluateAndQueue(source: string): Promise<void> {
         logger.warn('[QwenSignalsLoop] Drift harness optimization failed', { source, err });
       }
     }
-    const decision = triggerReasons.length > 0 ? 'queued_review' : 'ok';
-    span.setAttribute('qwen.decision', decision);
-    await persistRunJournal(source, metrics, decision, triggerReasons);
-    await emitReviewBacklogGauges();
   });
 }
