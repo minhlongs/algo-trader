@@ -339,4 +339,31 @@ describe('BinaryL2MatchEngine', () => {
     expect(strictFills[0]?.filledSize).toBe(14);
     expect(engine.getRestingOrders()).toHaveLength(0);
   });
+
+  it('keeps shared queue synchronized across multi-trade sequences and prunes depleted touch levels', () => {
+    const engine = new BinaryL2MatchEngine();
+    engine.updateBook({
+      timestampMs: 100,
+      bids: [{ price: 0.50, size: 100 }],
+      asks: [{ price: 0.55, size: 50 }],
+    });
+    engine.submitOrder({ id: 'q-1', side: 'BUY', type: 'LIMIT', price: 0.50, size: 20, timestampMs: 100 });
+    engine.submitOrder({ id: 'q-2', side: 'BUY', type: 'LIMIT', price: 0.50, size: 30, timestampMs: 101 });
+
+    expect(engine.onMarketTrade('SELL', 0.50, 60, 110)).toEqual([]);
+    const fills2 = engine.onMarketTrade('SELL', 0.50, 70, 120);
+    expect(fills2.map((f) => ({ id: f.orderId, size: f.filledSize }))).toEqual([
+      { id: 'q-1', size: 20 },
+      { id: 'q-2', size: 10 },
+    ]);
+
+    // Exhaust top ask on touch fill, then POST_ONLY at 0.50 should rest cleanly (no zombie 0-size ask)
+    engine.updateBook({
+      timestampMs: 130,
+      bids: [{ price: 0.49, size: 10 }],
+      asks: [{ price: 0.50, size: 20 }, { price: 0.52, size: 10 }],
+    });
+    const postOnly = engine.submitOrder({ id: 'po-1', side: 'BUY', type: 'POST_ONLY', price: 0.50, size: 5, timestampMs: 131 });
+    expect(postOnly.status).toBe('RESTING');
+  });
 });

@@ -95,6 +95,8 @@ export class BinaryL2MatchEngine {
     }
     this.resting.length = 0;
     this.resting.push(...remainingResting);
+    while (this.bids.length > 0 && this.bids[0]!.size <= EPS) this.bids.shift();
+    while (this.asks.length > 0 && this.asks[0]!.size <= EPS) this.asks.shift();
     return fills;
   }
 
@@ -137,14 +139,14 @@ export class BinaryL2MatchEngine {
     let remaining = size;
     const consumedQueueByPrice = new Map<number, number>();
     for (const order of eligible) {
-      if (remaining <= EPS) break;
       const alreadyConsumed = consumedQueueByPrice.get(order.price) ?? 0;
       order.queueAhead = Math.max(0, order.queueAhead - alreadyConsumed);
+      if (remaining <= EPS) continue;
       const consumeQueue = Math.min(order.queueAhead, remaining);
       order.queueAhead -= consumeQueue;
       remaining -= consumeQueue;
-      consumedQueueByPrice.set(order.price, alreadyConsumed + consumeQueue);
-      if (remaining <= EPS) break;
+      if (consumeQueue > 0) consumedQueueByPrice.set(order.price, alreadyConsumed + consumeQueue);
+      if (remaining <= EPS) continue;
       const fillSize = Math.min(order.remainingSize, remaining);
       order.remainingSize -= fillSize;
       remaining -= fillSize;
