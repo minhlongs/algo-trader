@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PolyBookIntegrityGate } from '../poly-book-integrity';
 import { OrderBookStream } from '../orderbook-stream';
+import { parseWsMessage } from '../orderbook-stream-parse';
 
 describe('PolyBookIntegrityGate', () => {
   beforeEach(() => {
@@ -160,5 +161,60 @@ describe('PolyBookIntegrityGate', () => {
     expect(updates).toHaveLength(2);
     expect(stream.getIntegrityHealth().droppedPreSnapshot).toBe(1);
     stream.disconnect();
+  });
+
+  it('does not double-arm or leak timers when onRecoveryNeeded re-enters onReconnect() or unsubscribe()+subscribe()', () => {
+    let reconnectCalls = 0;
+    const gateReconnect = new PolyBookIntegrityGate({
+      snapshotTimeoutMs: 1000,
+      maxRecoveryRetries: 3,
+      onRecoveryNeeded: () => {
+        reconnectCalls++;
+        if (reconnectCalls === 1) gateReconnect.onReconnect();
+      },
+    });
+
+    gateReconnect.subscribe('asset-reenter-1');
+    vi.advanceTimersByTime(1000);
+    expect(reconnectCalls).toBe(1);
+
+    // onReconnect() reset attempts to 0 and armed a single fresh 1000ms timer
+    vi.advanceTimersByTime(1000);
+    expect(reconnectCalls).toBe(2);
+    gateReconnect.dispose();
+
+    let resubCalls = 0;
+    const gateResub = new PolyBookIntegrityGate({
+      snapshotTimeoutMs: 1000,
+      maxRecoveryRetries: 3,
+      onRecoveryNeeded: (assetId) => {
+        resubCalls++;
+        if (resubCalls === 1) {
+          gateResub.unsubscribe(assetId);
+          gateResub.subscribe(assetId);
+        }
+      },
+    });
+
+    gateResub.subscribe('asset-reenter-2');
+    vi.advanceTimersByTime(1000);
+    expect(resubCalls).toBe(1);
+
+    // Only the new subscription's timer should fire at 1000ms (no orphaned old timer)
+    vi.advanceTimersByTime(1000);
+    expect(resubCalls).toBe(2);
+    gateResub.dispose();
+  });
+
+  it('does not coerce empty-string timestamps to 0 in parseWsMessage()', () => {
+    const events = parseWsMessage(JSON.stringify({
+      event_type: 'book',
+      asset_id: 'tok-empty-ts',
+      bids: [{ price: '0.50', size: '5' }],
+      asks: [{ price: '0.52', size: '5' }],
+      timestamp: '',
+    }));
+    expect(events).toHaveLength(1);
+    expect(events[0].timestampMs).toBeUndefined();
   });
 });

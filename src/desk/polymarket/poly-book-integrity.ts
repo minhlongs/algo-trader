@@ -178,22 +178,22 @@ export class PolyBookIntegrityGate {
   private armRecoveryTimer(assetId: string, state: AssetBookState): void {
     if (this.disposed || !this.onRecoveryNeeded || this.snapshotTimeoutMs <= 0) return;
     if (state.recoveryAttempts >= this.maxRecoveryRetries) return;
+    this.clearTimer(state);
     const delayMs = Math.min(this.snapshotTimeoutMs * 2 ** state.recoveryAttempts, this.maxRecoveryBackoffMs);
     state.recoveryTimer = setTimeout(() => {
       state.recoveryTimer = null;
-      if (this.disposed || state.synced || !this.assets.has(assetId)) return;
+      if (this.disposed || state.synced || this.assets.get(assetId) !== state) return;
       state.recoveryAttempts++;
       this.recoveryTriggers++;
       this.onRecoveryNeeded?.(assetId, state.recoveryAttempts);
-      if (!state.synced && this.assets.has(assetId)) this.armRecoveryTimer(assetId, state);
+      if (!state.synced && !state.recoveryTimer && this.assets.get(assetId) === state) this.armRecoveryTimer(assetId, state);
     }, delayMs);
     if (typeof state.recoveryTimer.unref === 'function') state.recoveryTimer.unref();
   }
 
   private clearTimer(state: AssetBookState): void {
-    if (state.recoveryTimer) {
-      clearTimeout(state.recoveryTimer);
-      state.recoveryTimer = null;
-    }
+    if (!state.recoveryTimer) return;
+    clearTimeout(state.recoveryTimer);
+    state.recoveryTimer = null;
   }
 }

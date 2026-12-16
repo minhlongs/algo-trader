@@ -5,42 +5,20 @@
  * discard global events, and auto-close cleanly when empty.
  */
 import WebSocket from 'ws';
+import { buildChunkedSubscribePayloads } from './orderbook-stream-parse';
+import type {
+  PoolSocket,
+  PolyMarketWsPoolOptions,
+  PolyWsPoolStats,
+  SocketFactory,
+} from './poly-ws-connection-pool-types';
+
+export type { PoolSocket, PolyMarketWsPoolOptions, PolyWsPoolStats, SocketFactory };
 
 const WS_OPEN_STATE = 1;
 const DEFAULT_WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws/market';
 const DEFAULT_MAX_SUBS = 250;
 const GLOBAL_EVENT_TYPES = new Set(['market_resolved', 'new_market', 'global']);
-
-export interface PoolSocket {
-  readonly readyState: number;
-  send(data: string): void;
-  close(code?: number, reason?: string): void;
-  on(event: 'open', listener: () => void): unknown;
-  on(event: 'message', listener: (data: string | Buffer | ArrayBuffer | Buffer[]) => void): unknown;
-  on(event: 'error', listener: (err: Error) => void): unknown;
-  on(event: 'close', listener: (code: number, reason: Buffer) => void): unknown;
-  removeAllListeners?(): unknown;
-}
-export type SocketFactory = (url: string, shardId: number) => PoolSocket;
-export interface PolyMarketWsPoolOptions {
-  url?: string;
-  maxSubscriptionsPerShard?: number;
-  socketFactory?: SocketFactory;
-  isGlobalEvent?: (raw: string) => boolean;
-  onMessage?: (raw: string, shardId: number) => void;
-  onGlobalEvent?: (raw: string, shardId: number) => void;
-  onError?: (err: Error, shardId: number) => void;
-  onClose?: (code: number, shardId: number) => void;
-}
-export interface PolyWsPoolStats {
-  readonly shardCount: number;
-  readonly primaryActive: boolean;
-  readonly secondaryShardCount: number;
-  readonly totalSubscriptions: number;
-  readonly maxSubscriptionsPerShard: number;
-  readonly discardedGlobalEvents: number;
-  readonly subscriptionsByShard: Record<number, number>;
-}
 interface PoolShard { readonly id: number; readonly socket: PoolSocket; readonly assets: Set<string>; }
 
 function defaultIsGlobalEvent(raw: string): boolean {
@@ -50,7 +28,7 @@ function defaultIsGlobalEvent(raw: string): boolean {
     const parsed = JSON.parse(trimmed) as Record<string, unknown>;
     const eventType = String(parsed['event_type'] ?? parsed['type'] ?? '');
     if (GLOBAL_EVENT_TYPES.has(eventType)) return true;
-    return eventType.length > 0 && parsed['asset_id'] === undefined && !Array.isArray(parsed['price_changes']);
+    return eventType.length > 0 && parsed['asset_id'] === undefined && parsed['market'] === undefined && !Array.isArray(parsed['price_changes']);
   } catch {
     return false;
   }
@@ -86,6 +64,19 @@ export class PolyMarketWsPool {
     if (!this.closed && !this.shards.has(0)) this.createShard(0);
   }
 
+  isPrimaryConnected(): boolean {
+    return this.shards.get(0)?.socket.readyState === WS_OPEN_STATE;
+  }
+
+  resubscribe(assetId: string): void {
+    if (this.closed) return;
+    const trimmed = assetId.trim();
+    const shardId = this.assetToShard.get(trimmed);
+    if (shardId === undefined) return;
+    const shard = this.shards.get(shardId);
+    if (shard && shard.socket.readyState === WS_OPEN_STATE) this.sendSubscribe(shard.socket, [trimmed]);
+  }
+
   subscribe(assetIds: Iterable<string>): void {
     if (this.closed) return;
     this.ensurePrimaryShard();
@@ -101,9 +92,7 @@ export class PolyMarketWsPool {
       addedByShard.set(shard, list);
     }
     for (const [shard, newlyAdded] of addedByShard.entries()) {
-      if (shard.socket.readyState === WS_OPEN_STATE && newlyAdded.length > 0) {
-        shard.socket.send(JSON.stringify({ type: 'subscribe', assets_ids: newlyAdded }));
-      }
+      if (shard.socket.readyState === WS_OPEN_STATE && newlyAdded.length > 0) this.sendSubscribe(shard.socket, newlyAdded);
     }
   }
 
@@ -123,7 +112,7 @@ export class PolyMarketWsPool {
     }
     for (const [shard, removed] of removedByShard.entries()) {
       if (shard.socket.readyState === WS_OPEN_STATE && removed.length > 0) {
-        shard.socket.send(JSON.stringify({ type: 'unsubscribe', assets_ids: removed }));
+        this.safeSend(shard.socket, JSON.stringify({ type: 'unsubscribe', assets_ids: removed }));
       }
       if (shard.id !== 0 && shard.assets.size === 0) this.closeShard(shard);
     }
@@ -154,7 +143,7 @@ export class PolyMarketWsPool {
   private findOrSpawnAvailableShard(): PoolShard {
     for (const id of Array.from(this.shards.keys()).sort((a, b) => a - b)) {
       const shard = this.shards.get(id);
-      if (shard && shard.assets.size < this.maxSubscriptionsPerShard) return shard;
+      if (shard && shard.socket.readyState <= WS_OPEN_STATE && shard.assets.size < this.maxSubscriptionsPerShard) return shard;
     }
     return this.createShard(this.nextSecondaryShardId++);
   }
@@ -165,27 +154,39 @@ export class PolyMarketWsPool {
     this.shards.set(id, shard);
     socket.on('open', () => {
       if (this.closed || this.shards.get(id) !== shard) return;
-      if (shard.assets.size > 0 && socket.readyState === WS_OPEN_STATE) {
-        socket.send(JSON.stringify({ type: 'subscribe', assets_ids: Array.from(shard.assets) }));
-      }
+      if (shard.assets.size > 0 && socket.readyState === WS_OPEN_STATE) this.sendSubscribe(socket, shard.assets);
     });
     socket.on('message', (data) => {
       if (this.closed || this.shards.get(id) !== shard) return;
       const raw = rawDataToString(data);
       if (this.isGlobalEvent(raw)) {
-        if (id === 0) {
-          this.options.onGlobalEvent?.(raw, 0);
-          this.options.onMessage?.(raw, 0);
-        } else {
-          this.discardedGlobalEvents++;
-        }
+        if (id === 0) { this.options.onGlobalEvent?.(raw, 0); this.options.onMessage?.(raw, 0); }
+        else this.discardedGlobalEvents++;
         return;
       }
       this.options.onMessage?.(raw, id);
     });
-    socket.on('error', (err) => { if (!this.closed) this.options.onError?.(err, id); });
-    socket.on('close', (code) => { if (!this.closed) this.options.onClose?.(code, id); });
+    socket.on('error', (err) => {
+      if (this.closed || this.shards.get(id) !== shard) return;
+      this.options.onError?.(err, id);
+    });
+    socket.on('close', (code) => {
+      if (this.closed || this.shards.get(id) !== shard) return;
+      this.shards.delete(id);
+      for (const assetId of shard.assets) {
+        if (this.assetToShard.get(assetId) === id) this.assetToShard.delete(assetId);
+      }
+      this.options.onClose?.(code, id);
+    });
     return shard;
+  }
+
+  private sendSubscribe(socket: PoolSocket, assetIds: Iterable<string>): void {
+    for (const payload of buildChunkedSubscribePayloads(assetIds)) this.safeSend(socket, payload);
+  }
+
+  private safeSend(socket: PoolSocket, payload: string): void {
+    try { socket.send(payload); } catch { /* socket closed concurrently */ }
   }
 
   private closeShard(shard: PoolShard): void {

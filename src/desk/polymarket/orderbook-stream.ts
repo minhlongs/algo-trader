@@ -41,6 +41,10 @@ export class OrderBookStream extends EventEmitter {
     this.eventBus = eventBus ?? tradingEventBus;
     this.bookIntegrityGate = options?.bookIntegrityGate ?? new PolyBookIntegrityGate({
       onRecoveryNeeded: (assetId) => {
+        if (this.wsPool) {
+          this.wsPool.resubscribe(assetId);
+          return;
+        }
         if (this.ws?.readyState === WebSocket.OPEN) this.sendSubscribe(assetId);
       },
     });
@@ -92,7 +96,12 @@ export class OrderBookStream extends EventEmitter {
 
   /** Initiate WebSocket connection to Polymarket CLOB. */
   connect(): void {
-    if (this.closed || this.ws?.readyState === WebSocket.OPEN) return;
+    if (this.closed) return;
+    if (this.wsPool) {
+      this.wsPool.ensurePrimaryShard();
+      return;
+    }
+    if (this.ws?.readyState === WebSocket.OPEN) return;
     logger.info('[OrderBookStream] Connecting', { url: 'wss://ws-subscriptions-clob.polymarket.com/ws/market' });
     try {
       this.ws = new WebSocket('wss://ws-subscriptions-clob.polymarket.com/ws/market');
@@ -132,7 +141,9 @@ export class OrderBookStream extends EventEmitter {
   }
 
   /** Check if WebSocket is currently connected. */
-  isConnected(): boolean { return this.ws?.readyState === WebSocket.OPEN; }
+  isConnected(): boolean {
+    return this.wsPool ? this.wsPool.isPrimaryConnected() : this.ws?.readyState === WebSocket.OPEN;
+  }
 
   /** Get all currently subscribed token IDs. */
   getSubscribedTokens(): string[] { return Array.from(this.subscribedTokenIds); }

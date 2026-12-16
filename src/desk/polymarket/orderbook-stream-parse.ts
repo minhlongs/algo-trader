@@ -36,7 +36,7 @@ export function parseWsMessage(raw: string): ParsedEvent[] {
 
       if (bestBid > 0 || bestAsk > 0) {
         const rawTs = data?.timestamp ?? event.timestamp;
-        const parsedTs = rawTs !== undefined ? Number(rawTs) : undefined;
+        const parsedTs = rawTs !== undefined && rawTs !== '' ? Number(rawTs) : undefined;
         const rawSeq = event.seq ?? event.sequence;
         results.push({
           tokenId,
