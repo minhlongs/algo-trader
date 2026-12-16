@@ -6,7 +6,7 @@
  */
 
 import { fmtSignedUsd } from './qk-tui-bento.mjs';
-import { buildCommanderVerdict, buildDataTrustBadges, buildGateMatrix } from './qk-tui-command.mjs';
+import { buildCommanderVerdict, buildDataTrustBadges, buildGateMatrix, filterActiveDriftClusters } from './qk-tui-command.mjs';
 
 const ROLE_LABELS = Object.freeze({ CHINH: { vi: 'CHÍNH', en: 'MAIN' }, KY: { vi: 'KỲ', en: 'FLANK' }, HAU_BI: { vi: 'HẬU BỊ', en: 'RESERVE' } });
 
@@ -107,7 +107,7 @@ export function buildDoctrineLessons(state, liveCtx, gates, lang = 'bi') {
   const gHf = gates?.hf && typeof gates.hf === 'object' ? gates.hf : { ready: false, roundTrips: 0 };
   const d = state?.dossier || {};
   const bugs = (Array.isArray(d.fastTrackBugsP0) ? d.fastTrackBugsP0 : []).filter((b) => b && typeof b === 'object');
-  const drift = (Array.isArray(d.statDriftClusters) ? d.statDriftClusters : []).filter((x) => x && typeof x === 'object');
+  const drift = filterActiveDriftClusters(d.statDriftClusters, state, ctx);
   const staleNodes = (Array.isArray(state?.nodes) ? state.nodes : []).filter((n) => n && n.ageLevel === 'CRITICAL');
   const hfCoins = (Array.isArray(ctx.hfDetail?.coins) ? ctx.hfDetail.coins : []).filter((c) => c && typeof c === 'object');
   const topVeto = hfCoins.find((c) => c.vetoShort && c.vetoShort !== 'PASS');
@@ -185,7 +185,7 @@ export function buildWarRoomModel(state, liveCtx = {}, manifests = null, lang = 
   const triage = state?.triage || { activeDispatches: [], issues24h: 0, staleStreaks: {} };
   const activeCount = Array.isArray(triage.activeDispatches) ? triage.activeDispatches.length : 0;
   const p0Count = Array.isArray(state?.dossier?.fastTrackBugsP0) ? state.dossier.fastTrackBugsP0.length : 0;
-  const driftCount = Array.isArray(state?.dossier?.statDriftClusters) ? state.dossier.statDriftClusters.length : 0;
+  const driftCount = filterActiveDriftClusters(state?.dossier?.statDriftClusters, state, ctx).length;
   const hasCriticalNode = (Array.isArray(state?.nodes) ? state.nodes : []).some((n) => n && n.ageLevel === 'CRITICAL');
   const maxStaleStreak = Object.values(triage.staleStreaks || {}).reduce((mx, v) => Math.max(mx, Number(v) || 0), 0);
   const agents = {

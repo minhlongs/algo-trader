@@ -13,7 +13,7 @@ import {
 } from '../qk-tui-blotter.mjs';
 import { getPalette, readRuntimeWatermark } from '../qk-tui-bento.mjs';
 import { computeTuiBuildFingerprint, parseRestoredTuiState, resolveReloadCommand } from '../qk-tui.mjs';
-import { buildDataTrustBadges, buildSeverityTape } from '../qk-tui-command.mjs';
+import { buildCommanderVerdict, buildDataTrustBadges, buildSeverityTape, filterActiveDriftClusters } from '../qk-tui-command.mjs';
 import { deriveUnitPosture } from '../qk-tui-doctrine.mjs';
 import { createLiveTracker } from '../qk-tui-live.mjs';
 import { renderPolyHighQuantCanvas } from '../qk-tui-quant-admin.mjs';
@@ -429,6 +429,43 @@ test('War Room recognizes *.plist.DISABLED for HyperForestKit (STANDBY/DISABLED,
       { cols: 120, rows: 32, liveCtx: { live: { pulseOn: true, pulse: '● LIVE 1s', series: {} } }, env },
     );
     assert.ok(polyFrame.includes('Sh 2W/1L'), 'PolyKit REALIZED must display Shadow W/L counter when recentClosed is non-empty');
+
+    // OODA verdict & Zone 3 tape ignore drift clusters from policyDisabled/frozen kits and display real uniqueN (never N=?)
+    const stateWithDrifts = {
+      nowMs,
+      cashclaw: { frozenPaperLab: true },
+      dossier: {
+        statDriftClusters: [
+          { kit: 'hyperforestkit', strategyArm: 'funding_carry', uniqueN: 61, ci95UpperUsd: -0.05, rootCauseTag: 'STAT_DRIFT' },
+          { kit: 'cashclawkit', strategyArm: 'cex-momentum', uniqueN: 40, ci95UpperUsd: -1.2, rootCauseTag: 'STAT_DRIFT' },
+        ],
+      },
+    };
+    assert.equal(filterActiveDriftClusters(stateWithDrifts.dossier.statDriftClusters, stateWithDrifts, { hfDetail }).length, 0);
+    const verdictClean = buildCommanderVerdict(stateWithDrifts, { hfDetail }, 'en');
+    assert.equal(verdictClean.code, 'HOLD_FIRE');
+    const tapeClean = buildSeverityTape(stateWithDrifts, { hfDetail }, { filterMode: 'exc' });
+    assert.equal(tapeClean.rows.some((r) => r.sev.includes('[DRIFT]')), false);
+
+    // Active (non-disabled) HF & unfrozen CC are retained; null liveCtx does not throw
+    const activeBothState = {
+      nowMs,
+      cashclaw: { frozenPaperLab: false },
+      dossier: {
+        statDriftClusters: [
+          { kit: 'hyperforestkit', strategyArm: 'funding_carry', uniqueN: 61, ci95UpperUsd: -0.05, rootCauseTag: 'STAT_DRIFT' },
+          { kit: 'cashclawkit', strategyArm: 'cex-momentum', uniqueN: 40, ci95UpperUsd: 0.1, avgClvBps: -120, rootCauseTag: 'CALIBRATION_DRIFT' },
+          { kit: 'polykit', strategyArm: 'nan-arm', uniqueN: Number.NaN, n: 33, ci95UpperUsd: Number.NaN, avgClvBps: Number.NaN, rootCauseTag: 'STAT_DRIFT' },
+        ],
+      },
+    };
+    assert.equal(filterActiveDriftClusters(activeBothState.dossier.statDriftClusters, activeBothState, null).length, 3);
+    const tapeActive = buildSeverityTape(activeBothState, { hfDetail: hfActive, ccDetail: { policyDisabled: false } }, { filterMode: 'exc' });
+    const driftRows = tapeActive.rows.filter((r) => r.sev.includes('[DRIFT]'));
+    assert.equal(driftRows.length, 3);
+    assert.ok(driftRows[0].msg.includes('N=61 CI95<0'), 'Zone 3 DRIFT row must display uniqueN and CI95<0');
+    assert.ok(driftRows[1].msg.includes('N=40 CLV -120bp'), 'Zone 3 DRIFT row must display CLV reason when ci95 >= 0');
+    assert.ok(driftRows[2].msg.includes('N=33 DRIFT'), 'Zone 3 DRIFT row must fall back cleanly on NaN fields');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
