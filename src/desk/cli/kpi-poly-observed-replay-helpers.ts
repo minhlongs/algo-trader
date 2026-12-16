@@ -10,6 +10,11 @@ import type { ReplayedBookStep } from '../polymarket/l2/l2-replay';
 import { parseLevels } from '../polymarket/orderbook-levels';
 import { calcMakerRebatePerShare } from '../polymarket/polymarket-fee-calculator';
 import type { QuoteFill } from '../strategies/polymarket/quant-alpha/toxicity-aware-market-maker-state';
+import type {
+  ArbViabilityBinaryMarket,
+  ArbViabilityNegRiskEvent,
+  ArbViabilitySnapshot,
+} from './kpi-poly-arb-viability-benchmark';
 import type { KpiClosedCycle, KpiMakerMarkoutSample } from './kpi-poly-types';
 
 export function twoSidedMid(
@@ -156,4 +161,46 @@ export async function buildRealMakerMarkouts(
     });
   }
   return samples;
+}
+
+export function buildArbViabilitySnapshot(
+  timestampMs: number,
+  markets: readonly GammaMarket[],
+  liveEvents: readonly GammaEvent[],
+  bookByAsset: ReadonlyMap<string, RawOrderBook>,
+): ArbViabilitySnapshot {
+  const toBinaryMarket = (m: GammaMarket): ArbViabilityBinaryMarket | null => {
+    if (!m.yesTokenId || !m.noTokenId) return null;
+    const yesBook = bookByAsset.get(m.yesTokenId);
+    const noBook = bookByAsset.get(m.noTokenId);
+    if (!yesBook && !noBook) return null;
+    return {
+      conditionId: m.conditionId,
+      yesTokenId: m.yesTokenId,
+      noTokenId: m.noTokenId,
+      yesAsks: yesBook?.asks ?? [],
+      noAsks: noBook?.asks ?? [],
+    };
+  };
+
+  const binaryMarkets: ArbViabilityBinaryMarket[] = [];
+  for (const m of markets) {
+    const bm = toBinaryMarket(m);
+    if (bm) binaryMarkets.push(bm);
+  }
+
+  const negRiskEvents: ArbViabilityNegRiskEvent[] = [];
+  for (const ev of liveEvents) {
+    if (!ev.markets || ev.markets.length < 2) continue;
+    const legs: ArbViabilityBinaryMarket[] = [];
+    for (const m of ev.markets) {
+      const bm = toBinaryMarket(m);
+      if (bm) legs.push(bm);
+    }
+    if (legs.length === ev.markets.length) {
+      negRiskEvents.push({ eventId: ev.id, legs });
+    }
+  }
+
+  return { timestampMs, binaryMarkets, negRiskEvents };
 }

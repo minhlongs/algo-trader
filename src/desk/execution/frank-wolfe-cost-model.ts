@@ -1,4 +1,8 @@
 /**
+ * @deprecated Legacy Frank-Wolfe multi-leg cost model retained for `execution-path-planner`.
+ * For canonical 2026 Polymarket NegRisk bundle arbitrage, use
+ * `src/desk/strategies/polymarket/quant-alpha/negrisk-bundle-arbitrage.ts`.
+ *
  * Frank-Wolfe Multi-Leg Execution Optimizer — Cost Model & Primitives
  * Cost model, gradient, and linear minimization oracle.
  */

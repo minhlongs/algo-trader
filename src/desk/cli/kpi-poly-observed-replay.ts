@@ -19,6 +19,7 @@ import { ToxicityAwareMarketMakerStrategy } from '../strategies/polymarket/quant
 import { NegRiskBundleArbitrageStrategy } from '../strategies/polymarket/quant-alpha/negrisk-bundle-arbitrage';
 import { PrimarySourceNewsLatencyStrategy } from '../strategies/polymarket/quant-alpha/primary-source-news-latency';
 import {
+  buildArbViabilitySnapshot,
   buildCyclesFromClosedTrades,
   buildObservedClobClient,
   buildObservedGammaClient,
@@ -26,6 +27,11 @@ import {
   snapshotMarketsToGamma,
   twoSidedMid,
 } from './kpi-poly-observed-replay-helpers';
+import {
+  evaluateArbViabilityReplay,
+  type ArbViabilityReplayReport,
+  type ArbViabilitySnapshot,
+} from './kpi-poly-arb-viability-benchmark';
 import type { KpiClosedCycle, KpiMakerMarkoutSample } from './kpi-poly-types';
 
 export interface ObservedReplayOutput {
@@ -36,6 +42,7 @@ export interface ObservedReplayOutput {
   basketAttempts: number;
   completeBaskets: number;
   markouts: KpiMakerMarkoutSample[];
+  arbViability2026: ArbViabilityReplayReport;
 }
 
 export async function runObservedQuantAlphaReplay(params: {
@@ -94,6 +101,7 @@ export async function runObservedQuantAlphaReplay(params: {
   );
 
   const equityCurve: Array<{ timestamp: string; equity: number }> = [];
+  const arbSnapshots: ArbViabilitySnapshot[] = [];
   if (params.l2Steps.length > 0) {
     const stride = Math.max(1, Math.floor(params.l2Steps.length / 8));
     try {
@@ -114,6 +122,7 @@ export async function runObservedQuantAlphaReplay(params: {
           await mm.execute();
           await nr.execute();
           await nl.execute();
+          arbSnapshots.push(buildArbViabilitySnapshot(step.t, latestMarkets, params.liveEvents, bookByAsset));
           equityCurve.push({
             timestamp: stepIso,
             equity: oms[0].getCurrentEquity() + oms[1].getCurrentEquity() + oms[2].getCurrentEquity(),
@@ -145,5 +154,6 @@ export async function runObservedQuantAlphaReplay(params: {
     basketAttempts: basket.attempts,
     completeBaskets: basket.complete,
     markouts,
+    arbViability2026: evaluateArbViabilityReplay(arbSnapshots),
   };
 }
