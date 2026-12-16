@@ -17,6 +17,7 @@ import {
   recordFillInFifoLedger,
   recordSettlementInFifoLedger,
   serializeFifoLedger,
+  voidFillInFifoLedger,
   type FifoLedgerSnapshot,
   type ReconcilerFifoSummary,
 } from './polymarket-order-reconciler-ledger';
@@ -123,6 +124,66 @@ export class PolymarketOrderReconciler {
       case 'TIMEOUT_UNKNOWN': order.status = 'UNKNOWN'; break;
     }
     order.updatedAt = Math.max(order.updatedAt, event.timestamp);
+    return { ...order };
+  }
+
+  /**
+   * Compensating reversal for a fill whose on-chain settlement failed (`REST_FAILED`).
+   * Idempotent by `voidEventId`; reverses order fill size, cash, fees, position, and FIFO ledger
+   * so `reconcile().unexplainedDriftUsdc === 0`.
+   */
+  voidFill(params: {
+    voidEventId: string;
+    orderId: string;
+    fillSize: number;
+    fillPrice?: number;
+    feeUsdc?: number;
+    rebateUsdc?: number;
+    liquidityRewardUsdc?: number;
+    timestamp: number;
+  }): ReconciledOrderRecord {
+    const order = this.orders.get(params.orderId);
+    if (!order) throw new Error(`Unknown orderId in voidFill: ${params.orderId}`);
+    if (this.processedEvents.has(params.voidEventId)) return { ...order };
+    this.processedEvents.add(params.voidEventId);
+
+    const voidSize = Math.min(params.fillSize, order.filledSize);
+    if (voidSize > 0) {
+      const fillPrice = params.fillPrice ?? (order.avgFillPrice || order.limitPrice);
+      const fee = params.feeUsdc ?? 0;
+      const rewardUsdc = (params.rebateUsdc ?? 0) + (params.liquidityRewardUsdc ?? 0);
+      voidFillInFifoLedger(this.fifoLedger, order, {
+        fillSize: voidSize,
+        fillPrice,
+        feeUsdc: fee,
+        rebateUsdc: params.rebateUsdc,
+        liquidityRewardUsdc: params.liquidityRewardUsdc,
+      });
+
+      const remainingSize = Math.max(0, order.filledSize - voidSize);
+      if (remainingSize <= 1e-12) {
+        order.filledSize = 0;
+        order.avgFillPrice = 0;
+        order.status = 'ACKNOWLEDGED';
+      } else {
+        const remainingNotional = order.filledSize * order.avgFillPrice - voidSize * fillPrice;
+        order.filledSize = remainingSize;
+        order.avgFillPrice = Math.max(0, remainingNotional / remainingSize);
+        order.status = 'PARTIALLY_FILLED';
+      }
+
+      order.feesPaidUsdc = Math.max(0, order.feesPaidUsdc - fee);
+      const cashDelta = (order.side === 'BUY' ? -1 : 1) * voidSize * fillPrice + rewardUsdc;
+      this.cashUsdc -= cashDelta - fee;
+      this.netFillCashDeltaUsdc -= cashDelta;
+      this.totalFeesUsdc -= fee;
+
+      const curPos = this.positions.get(order.tokenId) ?? 0;
+      const nextPos = order.side === 'BUY' ? curPos - voidSize : curPos + voidSize;
+      this.positions.set(order.tokenId, Math.abs(nextPos) < 1e-12 ? 0 : nextPos);
+    }
+
+    order.updatedAt = Math.max(order.updatedAt, params.timestamp);
     return { ...order };
   }
 

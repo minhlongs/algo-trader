@@ -9,6 +9,7 @@
 import {
   IntegerMicroUnitFifoLedger,
   MICRO_PER_PUSD,
+  mulDivMicro,
   type OpenLot,
   type UnrealizedMtmResult,
 } from './integer-micro-unit-fifo-ledger';
@@ -64,6 +65,65 @@ export function recordFillInFifoLedger(
 
   ensureSufficientLots(ledger, order.tokenId, sharesMicro, priceMicro);
   ledger.apply({ kind: 'sell', tokenId: order.tokenId, sharesMicro, priceMicro, feeMicro, rebateMicro, liquidityRewardMicro });
+}
+
+export interface VoidFillFifoParams {
+  fillSize: number;
+  fillPrice?: number;
+  feeUsdc?: number;
+  rebateUsdc?: number;
+  liquidityRewardUsdc?: number;
+}
+
+/**
+ * Compensating reversal of a previously recorded fill in `IntegerMicroUnitFifoLedger`.
+ * Reverses cash, fee/rebate/reward accruals, and FIFO open lots cleanly.
+ */
+export function voidFillInFifoLedger(
+  ledger: IntegerMicroUnitFifoLedger,
+  order: ReconciledOrderRecord,
+  params: VoidFillFifoParams,
+): void {
+  if (params.fillSize <= 0) return;
+
+  const fillPrice = params.fillPrice ?? (order.avgFillPrice || order.limitPrice);
+  const rawFeeUsdc = params.feeUsdc ?? 0;
+  const positiveFeeUsdc = rawFeeUsdc > 0 ? rawFeeUsdc : 0;
+  const implicitMakerRebateUsdc = rawFeeUsdc < 0 ? -rawFeeUsdc : 0;
+  const sharesMicro = Math.round(params.fillSize * MICRO_PER_PUSD);
+  const priceMicro = Math.round(fillPrice * MICRO_PER_PUSD);
+  const feeMicro = Math.round(positiveFeeUsdc * MICRO_PER_PUSD);
+  const rebateMicro = Math.round(((params.rebateUsdc ?? 0) + implicitMakerRebateUsdc) * MICRO_PER_PUSD);
+  const liquidityRewardMicro = Math.round((params.liquidityRewardUsdc ?? 0) * MICRO_PER_PUSD);
+  const notionalMicro = mulDivMicro(sharesMicro, priceMicro);
+
+  ledger.totalTakerFeesPaidMicro -= feeMicro;
+  ledger.accruedRebateIncomeMicro -= rebateMicro;
+  ledger.accruedLiquidityRewardMicro -= liquidityRewardMicro;
+
+  if (order.side === 'BUY') {
+    ledger.realizableCashMicro -= rebateMicro + liquidityRewardMicro - notionalMicro - feeMicro;
+    const lots = ledger.openLots.get(order.tokenId);
+    if (lots && lots.length > 0) {
+      let remaining = sharesMicro;
+      for (let i = lots.length - 1; i >= 0 && remaining > 0; i--) {
+        const lot = lots[i]!;
+        const remove = Math.min(lot.sharesMicro, remaining);
+        const removeFee = Math.floor((lot.entryFeeMicro * remove) / lot.sharesMicro);
+        lot.sharesMicro -= remove;
+        lot.entryFeeMicro -= removeFee;
+        remaining -= remove;
+        if (lot.sharesMicro === 0) lots.splice(i, 1);
+      }
+      if (lots.length === 0) ledger.openLots.delete(order.tokenId);
+    }
+    return;
+  }
+
+  ledger.realizableCashMicro -= notionalMicro - feeMicro + rebateMicro + liquidityRewardMicro;
+  const lots = ledger.openLots.get(order.tokenId) ?? [];
+  lots.unshift({ sharesMicro, priceMicro, entryFeeMicro: 0 });
+  ledger.openLots.set(order.tokenId, lots);
 }
 
 function ensureSufficientLots(

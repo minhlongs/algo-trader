@@ -34,6 +34,9 @@ import {
   type RedeemablePosition,
   type RedeemSubmissionResult,
 } from './poly-auto-redeem-worker';
+import { PolymarketSettlementRegistry } from '../execution/polymarket-settlement-registry';
+import { PolymarketFillTracker } from '../execution/polymarket-fill-tracker';
+import { PolymarketCollateralLocks } from '../execution/polymarket-collateral-locks';
 
 export interface PolyDaemonExecutionRuntimeOptions {
   readonly repoRoot: string;
@@ -52,6 +55,9 @@ export interface PolyDaemonExecutionRuntimeOptions {
   readonly listRedeemable?: () => Promise<readonly RedeemablePosition[]>;
   readonly submitRedeem?: (pos: RedeemablePosition) => Promise<RedeemSubmissionResult>;
   readonly fetchImpl?: typeof fetch;
+  readonly settlementRegistry?: PolymarketSettlementRegistry;
+  readonly fillTracker?: PolymarketFillTracker;
+  readonly collateralLocks?: PolymarketCollateralLocks;
 }
 
 export interface PolyDaemonExecutionRuntime {
@@ -60,6 +66,9 @@ export interface PolyDaemonExecutionRuntime {
   readonly redeemWorker: PolyAutoRedeemWorker;
   readonly liveOrdersStore: PolyLiveOrdersStore | null;
   readonly liveAdapter: LiveClobPostOnlyAdapter | null;
+  readonly settlementRegistry: PolymarketSettlementRegistry;
+  readonly fillTracker: PolymarketFillTracker;
+  readonly collateralLocks: PolymarketCollateralLocks;
   reconcileStartup: () => Promise<StartupReconcileResult | null>;
   runAutoRedeemPass: () => Promise<AutoRedeemRunReport>;
   emergencyCancelAll: (reason: string) => Promise<{ ok: boolean; cancelledCount: number }>;
@@ -180,12 +189,19 @@ export function createPolyDaemonExecutionRuntime(
     submitRedeem: opts.submitRedeem ?? (async () => ({ ok: false, error: 'relayer_not_configured' })),
   });
 
+  const settlementRegistry = opts.settlementRegistry ?? new PolymarketSettlementRegistry();
+  const fillTracker = opts.fillTracker ?? new PolymarketFillTracker({ settlementRegistry });
+  const collateralLocks = opts.collateralLocks ?? new PolymarketCollateralLocks();
+
   return {
     mode,
     router,
     redeemWorker,
     liveOrdersStore,
     liveAdapter,
+    settlementRegistry,
+    fillTracker,
+    collateralLocks,
 
     async reconcileStartup(): Promise<StartupReconcileResult | null> {
       if (mode !== 'live' || !liveOrdersStore) {
