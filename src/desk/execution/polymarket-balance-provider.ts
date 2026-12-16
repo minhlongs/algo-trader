@@ -25,11 +25,31 @@ export async function fetchPolymarketBalance(
   collateralLocks?: PolymarketCollateralLocks,
 ): Promise<ExchangeBalance> {
   if (options.balanceProvider) {
-    const provided = await options.balanceProvider();
-    if (collateralLocks && provided.USDC) {
-      return { ...provided, USDC: applyLocksToUsdc(provided.USDC.total, provided.USDC.used, collateralLocks) };
+    if (collateralLocks) {
+      const ticket = collateralLocks.beginRefresh();
+      const provided = await options.balanceProvider();
+      if (provided.USDC) {
+        const refresh = collateralLocks.applyRefresh(ticket, provided.USDC.total);
+        if (refresh.status === 'FRESH') {
+          const used = Math.max(provided.USDC.used, refresh.lockedUsdc);
+          return {
+            ...provided,
+            USDC: { free: Math.max(0, refresh.totalUsdc - used), used, total: refresh.totalUsdc },
+          };
+        }
+        const lastTotal = collateralLocks.getLastVenueTotalUsdc();
+        if (lastTotal > 0) {
+          const locked = collateralLocks.getTotalLockedUsdc();
+          return {
+            ...provided,
+            USDC: { free: collateralLocks.computeFreeUsdc(lastTotal), used: locked, total: lastTotal },
+          };
+        }
+        return { ...provided, USDC: applyLocksToUsdc(provided.USDC.total, provided.USDC.used, collateralLocks) };
+      }
+      return provided;
     }
-    return provided;
+    return options.balanceProvider();
   }
 
   const balances: ExchangeBalance = {};

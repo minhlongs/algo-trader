@@ -34,9 +34,30 @@ import {
   type RedeemablePosition,
   type RedeemSubmissionResult,
 } from './poly-auto-redeem-worker';
-import { PolymarketSettlementRegistry } from '../execution/polymarket-settlement-registry';
+import { PolymarketSettlementRegistry, type OrderFillVoidedAction, type SettlementTradeRecord } from '../execution/polymarket-settlement-registry';
 import { PolymarketFillTracker } from '../execution/polymarket-fill-tracker';
 import { PolymarketCollateralLocks } from '../execution/polymarket-collateral-locks';
+import type { PolymarketOrderReconciler, ReconciledOrderRecord } from '../execution/polymarket-order-reconciler';
+import { PolyOwnOrderBook } from './poly-own-orderbook';
+
+export interface SettlementVoidFillInput {
+  readonly orderId: string;
+  readonly fillSize: number;
+  readonly fillPrice?: number;
+  readonly feeUsdc?: number;
+  readonly rebateUsdc?: number;
+  readonly liquidityRewardUsdc?: number;
+  readonly originalEventId?: string;
+  readonly voidEventId?: string;
+  readonly timestamp?: number;
+}
+
+export interface ApplySettlementRestVerdictResult {
+  readonly record: SettlementTradeRecord;
+  readonly voidAction: OrderFillVoidedAction | null;
+  readonly voidedOrder: ReconciledOrderRecord | null;
+  readonly releasedCollateralUsdc: number;
+}
 
 export interface PolyDaemonExecutionRuntimeOptions {
   readonly repoRoot: string;
@@ -58,6 +79,8 @@ export interface PolyDaemonExecutionRuntimeOptions {
   readonly settlementRegistry?: PolymarketSettlementRegistry;
   readonly fillTracker?: PolymarketFillTracker;
   readonly collateralLocks?: PolymarketCollateralLocks;
+  readonly ownOrderBook?: PolyOwnOrderBook;
+  readonly reconciler?: PolymarketOrderReconciler;
 }
 
 export interface PolyDaemonExecutionRuntime {
@@ -69,6 +92,13 @@ export interface PolyDaemonExecutionRuntime {
   readonly settlementRegistry: PolymarketSettlementRegistry;
   readonly fillTracker: PolymarketFillTracker;
   readonly collateralLocks: PolymarketCollateralLocks;
+  readonly ownOrderBook: PolyOwnOrderBook;
+  applySettlementRestVerdict: (
+    tradeId: string,
+    verdict: 'REST_CONFIRMED' | 'REST_FAILED',
+    voidFill?: SettlementVoidFillInput,
+    now?: number,
+  ) => ApplySettlementRestVerdictResult;
   reconcileStartup: () => Promise<StartupReconcileResult | null>;
   runAutoRedeemPass: () => Promise<AutoRedeemRunReport>;
   emergencyCancelAll: (reason: string) => Promise<{ ok: boolean; cancelledCount: number }>;
@@ -173,12 +203,19 @@ export function createPolyDaemonExecutionRuntime(
     });
   }
 
+  const settlementRegistry = opts.settlementRegistry ?? new PolymarketSettlementRegistry();
+  const fillTracker = opts.fillTracker ?? new PolymarketFillTracker({ settlementRegistry });
+  const collateralLocks = opts.collateralLocks ?? new PolymarketCollateralLocks();
+  const ownOrderBook = opts.ownOrderBook ?? new PolyOwnOrderBook();
+
   const router = new PolyExecutionRouter({
     executionMode: mode,
     globalKillFlagPath,
     licenseCheck: opts.licenseCheck,
     liveAdapter: liveAdapter ?? undefined,
     liveOrdersStore: liveOrdersStore ?? undefined,
+    ownOrderBook,
+    collateralLocks,
     paperSubmit: opts.paperSubmit ?? defaultPaperSubmit,
   });
 
@@ -189,10 +226,6 @@ export function createPolyDaemonExecutionRuntime(
     submitRedeem: opts.submitRedeem ?? (async () => ({ ok: false, error: 'relayer_not_configured' })),
   });
 
-  const settlementRegistry = opts.settlementRegistry ?? new PolymarketSettlementRegistry();
-  const fillTracker = opts.fillTracker ?? new PolymarketFillTracker({ settlementRegistry });
-  const collateralLocks = opts.collateralLocks ?? new PolymarketCollateralLocks();
-
   return {
     mode,
     router,
@@ -202,6 +235,47 @@ export function createPolyDaemonExecutionRuntime(
     settlementRegistry,
     fillTracker,
     collateralLocks,
+    ownOrderBook,
+
+    applySettlementRestVerdict(
+      tradeId: string,
+      verdict: 'REST_CONFIRMED' | 'REST_FAILED',
+      voidFill?: SettlementVoidFillInput,
+      now?: number,
+    ): ApplySettlementRestVerdictResult {
+      const ts = now ?? voidFill?.timestamp ?? Date.now();
+      const { record, voidAction } = settlementRegistry.recordRestResult(
+        tradeId,
+        verdict,
+        voidFill?.orderId,
+        ts,
+      );
+      if (verdict === 'REST_CONFIRMED') {
+        const releasedCollateralUsdc = collateralLocks.releaseOnSettlementConfirmed(tradeId);
+        return { record, voidAction, voidedOrder: null, releasedCollateralUsdc };
+      }
+
+      const releasedCollateralUsdc = collateralLocks.releaseOnSettlementVoided(tradeId);
+      let voidedOrder: ReconciledOrderRecord | null = null;
+      let finalRecord = record;
+      if (voidAction) {
+        if (opts.reconciler && voidFill) {
+          voidedOrder = opts.reconciler.voidFill({
+            voidEventId: voidFill.voidEventId ?? `void-${tradeId}`,
+            orderId: voidFill.orderId,
+            fillSize: voidFill.fillSize,
+            fillPrice: voidFill.fillPrice,
+            feeUsdc: voidFill.feeUsdc,
+            rebateUsdc: voidFill.rebateUsdc,
+            liquidityRewardUsdc: voidFill.liquidityRewardUsdc,
+            originalEventId: voidFill.originalEventId,
+            timestamp: ts,
+          });
+        }
+        finalRecord = settlementRegistry.markVoidObserved(tradeId, ts);
+      }
+      return { record: finalRecord, voidAction, voidedOrder, releasedCollateralUsdc };
+    },
 
     async reconcileStartup(): Promise<StartupReconcileResult | null> {
       if (mode !== 'live' || !liveOrdersStore) {

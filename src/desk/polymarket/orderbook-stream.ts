@@ -49,6 +49,10 @@ export class OrderBookStream extends EventEmitter {
       },
     });
     this.wsPool = options?.wsPool ?? null;
+    if (this.wsPool) {
+      this.wsPool.addReconnectListener(() => this.bookIntegrityGate.onReconnect());
+      this.wsPool.addCloseListener(() => this.bookIntegrityGate.onReconnect());
+    }
     this.setMaxListeners(100);
   }
 
