@@ -882,18 +882,29 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     const brain = providerCfg?.mode ?? providerCfg?.brain ?? (metalOk ? 'local-metal' : 'unconfigured');
     const brainReady = brain === 'observer' || brain === 'cloud-byok' ? true : metalOk;
     const bundledDaemon = fs.existsSync(path.join(REPO_ROOT, 'scripts', 'polykit-metal', 'poly-daemon-bundle.mjs'));
+    const shadowBinaries = ['/opt/homebrew/bin/qk', '/usr/local/bin/qk'].filter((p) => {
+      try { return fs.existsSync(p); } catch { return false; }
+    });
+    const realSelf = (() => { try { return fs.realpathSync(__filename); } catch { return __filename; } })();
+    const runtimeMode = realSelf.includes(`${path.sep}quantkit${path.sep}releases${path.sep}`) ? 'ota-current' : 'dev-repo';
     const report = {
       ok: lic.allowEntries && manifestsOk && brainReady,
       brain,
       bundledDaemon,
+      runtimeMode,
+      shadowBinaries,
       license: { status: lic.status, tier: lic.claims?.tier ?? null, allowEntries: lic.allowEntries, closeOnly: lic.closeOnly },
       manifestsOk,
       metal8090: metalOk,
       qosGateway8091: gwOk,
     };
-    outResult(report, asJson, [
-      `[qk doctor] brain=${brain} | license=${lic.status} (tier=${lic.claims?.tier ?? 'none'}) | manifests=${manifestsOk ? 'OK' : 'ERR'} | :8090=${metalOk ? 'UP' : 'DOWN'} | :8091=${gwOk ? 'UP' : 'OPT'}`,
-    ]);
+    const humanLines = [
+      `[qk doctor] brain=${brain} | runtime=${runtimeMode} | license=${lic.status} (tier=${lic.claims?.tier ?? 'none'}) | manifests=${manifestsOk ? 'OK' : 'ERR'} | :8090=${metalOk ? 'UP' : 'DOWN'} | :8091=${gwOk ? 'UP' : 'OPT'}`,
+    ];
+    if (shadowBinaries.length > 0) {
+      humanLines.push(`[qk doctor] WARN: shadow binary detected (${shadowBinaries.join(', ')}) — run \`brew uninstall qk\` to prevent PATH shadowing.`);
+    }
+    outResult(report, asJson, humanLines);
     return report.ok ? 0 : lic.allowEntries ? 1 : lic.exitCode;
   }
 

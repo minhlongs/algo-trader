@@ -11,7 +11,8 @@ import {
   renderClosedBadge,
   renderOpenBadge,
 } from '../qk-tui-blotter.mjs';
-import { getPalette } from '../qk-tui-bento.mjs';
+import { getPalette, readRuntimeWatermark } from '../qk-tui-bento.mjs';
+import { computeTuiBuildFingerprint, parseRestoredTuiState, resolveReloadCommand } from '../qk-tui.mjs';
 import { buildSeverityTape } from '../qk-tui-command.mjs';
 import { createLiveTracker } from '../qk-tui-live.mjs';
 import { renderPolyHighQuantCanvas } from '../qk-tui-quant-admin.mjs';
@@ -291,6 +292,71 @@ test('live maker-only daemon ignores stale legacy poly-next-input.json and filte
     } finally {
       fs.rmSync(legacyDir, { recursive: true, force: true });
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('TUI auto-reload fingerprint tracks current symlink + sibling mjs, restores UI state safely, and resolves ota-current reload target', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-tui-autoreload-'));
+  const stateDir = path.join(dir, 'qk-state');
+  const rel1 = path.join(stateDir, 'releases', '1.4.1-aaa', 'scripts', 'quantkit');
+  const rel2 = path.join(stateDir, 'releases', '1.4.2-bbb', 'scripts', 'quantkit');
+  fs.mkdirSync(rel1, { recursive: true });
+  fs.mkdirSync(rel2, { recursive: true });
+  fs.writeFileSync(path.join(rel1, 'qk.mjs'), '// v1\n');
+  fs.writeFileSync(path.join(rel1, 'qk-tui-war-room.mjs'), '// wr1\n');
+  fs.writeFileSync(path.join(rel2, 'qk.mjs'), '// v2\n');
+  fs.writeFileSync(path.join(stateDir, 'releases', '1.4.2-bbb', 'VERSION'), '1.4.2-bbb\n');
+  fs.symlinkSync(path.join(stateDir, 'releases', '1.4.1-aaa'), path.join(stateDir, 'current'), 'dir');
+
+  try {
+    const env = { HOME: dir, QUANTKIT_STATE_DIR: stateDir };
+    const fp1 = computeTuiBuildFingerprint({ qkScriptPath: path.join(rel1, 'qk.mjs'), env });
+    // Swap current symlink -> fingerprint MUST change immediately
+    fs.unlinkSync(path.join(stateDir, 'current'));
+    fs.symlinkSync(path.join(stateDir, 'releases', '1.4.2-bbb'), path.join(stateDir, 'current'), 'dir');
+    const fp2 = computeTuiBuildFingerprint({ qkScriptPath: path.join(rel1, 'qk.mjs'), env });
+    assert.notEqual(fp1, fp2, 'OTA current symlink swap must change TUI build fingerprint');
+
+    // resolveReloadCommand must point to current/scripts/quantkit/qk.mjs (not old release path)
+    const reloadCmd = resolveReloadCommand({
+      qkScriptPath: path.join(rel1, 'qk.mjs'),
+      argv: ['node', path.join(rel1, 'qk.mjs'), 'canvas', '--mode', 'war-room'],
+      env,
+    });
+    assert.equal(reloadCmd.args[1], path.join(stateDir, 'current', 'scripts', 'quantkit', 'qk.mjs'));
+    assert.deepEqual(reloadCmd.args.slice(2), ['canvas', '--mode', 'war-room']);
+
+    // parseRestoredTuiState allowlists valid fields and rejects garbage
+    const restored = parseRestoredTuiState({
+      QK_TUI_RESTORE_JSON: JSON.stringify({
+        activeKit: 'poly',
+        activeViewMode: 'war-room',
+        activeLang: 'vi',
+        orderFilter: 'open',
+        tapeFilter: 'all',
+        zoomZone: 2,
+        selectedUnitIdx: 1,
+        studyOpen: true,
+      }),
+    });
+    assert.deepEqual(restored, {
+      activeKit: 'poly',
+      activeViewMode: 'war-room',
+      activeLang: 'vi',
+      orderFilter: 'open',
+      tapeFilter: 'all',
+      zoomZone: 2,
+      selectedUnitIdx: 1,
+      studyOpen: true,
+    });
+    assert.equal(parseRestoredTuiState({ QK_TUI_RESTORE_JSON: '{bad-json' }), null);
+
+    // Watermark reads nodeId + current/VERSION cleanly (keyed by env, no cross-test cache pollution)
+    fs.writeFileSync(path.join(stateDir, 'fleet-agent.json'), JSON.stringify({ nodeId: 'mytho-01' }));
+    const wm = readRuntimeWatermark(env);
+    assert.equal(wm, 'mytho-01 · v1.4.2-bbb');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

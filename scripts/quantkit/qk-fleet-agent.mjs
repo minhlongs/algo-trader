@@ -61,8 +61,92 @@ export function readFleetAgentConfig(env = process.env) {
   };
 }
 
+export function readInstalledVersion({ stateDir, env = process.env } = {}) {
+  const home = env.HOME || os.homedir();
+  const base = stateDir || env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
+  const candidates = [
+    path.join(base, 'current', 'VERSION'),
+    path.resolve(__dirname, '..', '..', 'VERSION'),
+  ];
+  for (const vf of candidates) {
+    try {
+      if (fs.existsSync(vf)) {
+        const v = fs.readFileSync(vf, 'utf8').trim();
+        if (v) return v;
+      }
+    } catch { /* ignore */ }
+  }
+  return '0.0.0';
+}
+
+export function pruneOldReleases(stateDir, keepCount = 3, activeTarget = null) {
+  const releasesDir = path.join(stateDir, 'releases');
+  if (!fs.existsSync(releasesDir)) return [];
+  const activeReal = activeTarget ? (() => { try { return fs.realpathSync(activeTarget); } catch { return path.resolve(activeTarget); } })() : null;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(releasesDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => {
+        const full = path.join(releasesDir, d.name);
+        let mtimeMs = 0;
+        let real = full;
+        try { mtimeMs = fs.statSync(full).mtimeMs; } catch { /* ignore */ }
+        try { real = fs.realpathSync(full); } catch { /* ignore */ }
+        return { name: d.name, full, real, mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  } catch { return []; }
+  const removed = [];
+  let kept = 0;
+  for (const item of entries) {
+    if (activeReal && item.real === activeReal) {
+      kept += 1;
+      continue;
+    }
+    if (kept < keepCount) {
+      kept += 1;
+      continue;
+    }
+    try {
+      fs.rmSync(item.full, { recursive: true, force: true });
+      removed.push(item.name);
+    } catch { /* ignore */ }
+  }
+  return removed;
+}
+
+function defaultKickstartQuantDaemon({ home }) {
+  if (process.platform !== 'darwin' || typeof process.getuid !== 'function') return false;
+  if (path.resolve(home) !== path.resolve(os.homedir())) return false;
+  const label = 'com.polykit.quant-daemon';
+  const plistPath = path.join(home, 'Library', 'LaunchAgents', `${label}.plist`);
+  if (!fs.existsSync(plistPath)) return false;
+  try {
+    // Strictly kickstart ONLY com.polykit.quant-daemon — NEVER touch llama-server :8090.
+    execFileSync('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${label}`], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function defaultVerifyDaemonHealthy({ polyStateDir, swapStartedAtMs, timeoutMs = 15_000 }) {
+  const daemonPath = path.join(polyStateDir, 'quant-daemon.json');
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    const snap = readJsonSafe(daemonPath);
+    if (snap && Number.isFinite(Number(snap.updatedAtMs)) && Number(snap.updatedAtMs) >= swapStartedAtMs) {
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return false;
+}
+
 export function buildLocalHeartbeatPayload({ env = process.env, nowMs = Date.now() } = {}) {
   const home = env.HOME || os.homedir();
+  const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
   const polyStateDir = env.POLYKIT_STATE_DIR || path.join(home, '.local', 'share', 'polykit-metal', 'state');
   const daemon = readJsonSafe(path.join(polyStateDir, 'quant-daemon.json')) || {};
   const blotter = readJsonSafe(path.join(polyStateDir, 'poly-blotter.json')) || {};
@@ -72,9 +156,10 @@ export function buildLocalHeartbeatPayload({ env = process.env, nowMs = Date.now
     ? dossier.nodeSummaries.find((n) => n && (n.nodeId === cfg.nodeId || n.nodeId === 'node1-local')) || dossier.nodeSummaries[0]
     : null;
   const poly = localSummary?.poly || {};
+  const installedVer = readInstalledVersion({ stateDir, env });
   return {
     nodeId: cfg.nodeId,
-    version: String(daemon.runtimeVersion || env.QUANTKIT_VERSION || '1.2.0'),
+    version: installedVer !== '0.0.0' ? installedVer : String(daemon.runtimeVersion || env.QUANTKIT_VERSION || '1.2.0'),
     os: `${process.platform}-${process.arch}`,
     mode: String(daemon.mode || 'paper-daemon'),
     equityUsd: daemon.equityUsd ?? null,
@@ -120,7 +205,14 @@ export async function pushFleetHeartbeat({ env = process.env, fetchImpl = global
   return { ok: res.ok, status: res.status, nodeId: payload.nodeId, response: body };
 }
 
-export async function pollFleetOta({ env = process.env, fetchImpl = globalThis.fetch, nowMs = Date.now(), manifestOverride = null } = {}) {
+export async function pollFleetOta({
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  nowMs = Date.now(),
+  manifestOverride = null,
+  restartDaemonFn = null,
+  verifyDaemonHealthyFn = null,
+} = {}) {
   const cfg = readFleetAgentConfig(env);
   const home = env.HOME || os.homedir();
   const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
@@ -144,8 +236,7 @@ export async function pollFleetOta({ env = process.env, fetchImpl = globalThis.f
     return { ok: true, action: 'kill_switch_activated', flagPath };
   }
 
-  const verFile = path.resolve(__dirname, '..', '..', 'VERSION');
-  const currentVersion = fs.existsSync(verFile) ? fs.readFileSync(verFile, 'utf8').trim() : '0.0.0';
+  const currentVersion = readInstalledVersion({ stateDir, env });
   const version = String(manifest.version || '').trim();
   const tarballUrl = String(manifest.tarballUrl || '').trim();
   const sha256 = String(manifest.sha256 || '').trim().toLowerCase();
@@ -162,6 +253,9 @@ export async function pollFleetOta({ env = process.env, fetchImpl = globalThis.f
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-ota-'));
   const tmpTar = path.join(tmpDir, `quantkit-v${version}.tar.gz`);
   const releaseDir = path.join(stateDir, 'releases', version);
+  const doRestart = restartDaemonFn || (() => defaultKickstartQuantDaemon({ home }));
+  const doVerify = verifyDaemonHealthyFn || ((swapStartedAtMs) => defaultVerifyDaemonHealthy({ polyStateDir, swapStartedAtMs }));
+  let daemonRestarted = false;
   try {
     const dl = await fetchImpl(tarballUrl);
     if (!dl.ok) return { ok: false, reason: `tarball_download_${dl.status}` };
@@ -172,10 +266,20 @@ export async function pollFleetOta({ env = process.env, fetchImpl = globalThis.f
     const otaRes = await applyCanaryOtaRelease({
       baseDir: stateDir, version, expectedSha256: sha256, artifactPath: tmpTar, releaseDir,
       nodeId: cfg.nodeId, targetTier,
-      healthCheckFn: async (destDir) => fs.existsSync(path.join(destDir, 'scripts', 'quantkit', 'qk.mjs')),
+      healthCheckFn: async (destDir) => {
+        if (!fs.existsSync(path.join(destDir, 'scripts', 'quantkit', 'qk.mjs'))) return false;
+        const swapStartedAtMs = Date.now();
+        daemonRestarted = Boolean(await doRestart());
+        if (!daemonRestarted) return true;
+        return Boolean(await doVerify(swapStartedAtMs));
+      },
     });
+    if (otaRes.status === 'ROLLED_BACK' && daemonRestarted) {
+      try { await doRestart(); } catch { /* ignore */ }
+    }
+    const pruned = otaRes.ok && otaRes.status === 'ACTIVATED' ? pruneOldReleases(stateDir, 3, otaRes.activeTarget) : [];
     const action = otaRes.status === 'CANARY_WAIT' ? 'canary_skipped' : (otaRes.ok ? 'ota_applied' : 'ota_failed');
-    return { ok: otaRes.ok || otaRes.status === 'CANARY_WAIT', action, releaseDir, otaRes };
+    return { ok: otaRes.ok || otaRes.status === 'CANARY_WAIT', action, releaseDir, daemonRestarted, pruned, otaRes };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -227,7 +331,7 @@ export function installFleetAgentLaunchd({ env = process.env, qkScriptPath, load
     '<plist version="1.0"><dict>',
     `  <key>Label</key><string>${label}</string>`,
     `  <key>ProgramArguments</key><array>\n${argsXml}\n  </array>`,
-    '  <key>StartInterval</key><integer>300</integer>',
+    '  <key>StartInterval</key><integer>120</integer>',
     '  <key>RunAtLoad</key><true/>',
     `  <key>StandardOutPath</key><string>${xmlEscape(path.join(logDir, 'fleet-agent.out.log'))}</string>`,
     `  <key>StandardErrorPath</key><string>${xmlEscape(path.join(logDir, 'fleet-agent.err.log'))}</string>`,
@@ -244,5 +348,5 @@ export function installFleetAgentLaunchd({ env = process.env, qkScriptPath, load
       bootstrapped = true;
     } catch { /* non-fatal in headless CI */ }
   }
-  return { ok: true, label, plistPath, bootstrapped, startIntervalSec: 300 };
+  return { ok: true, label, plistPath, bootstrapped, startIntervalSec: 120 };
 }

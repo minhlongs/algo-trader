@@ -6,6 +6,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -48,6 +49,76 @@ function summarizeSopResult(stepId, res) {
 const VALID_KITS = new Set(['admin', 'poly', 'hyperforest', 'cashclaw']);
 const LANG_CYCLE = ['bi', 'vi', 'en'];
 const VIEW_MODES = ['non-quant', 'quant', 'war-room'];
+const VALID_ORDER_FILTERS = new Set(['all', 'open', 'closed']);
+const VALID_TAPE_FILTERS = new Set(['exc', 'all']);
+
+export function computeTuiBuildFingerprint({ qkScriptPath = DEFAULT_QK_PATH, env = process.env } = {}) {
+  const home = env.HOME || os.homedir();
+  const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
+  const currentLink = path.join(stateDir, 'current');
+  let currentReal = '';
+  try {
+    if (fs.existsSync(currentLink)) currentReal = fs.realpathSync(currentLink);
+  } catch { /* ignore */ }
+  let maxMtime = 0;
+  try {
+    const dir = path.dirname(qkScriptPath);
+    if (fs.existsSync(dir)) {
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.mjs')) continue;
+        try {
+          const mt = fs.statSync(path.join(dir, name)).mtimeMs;
+          if (mt > maxMtime) maxMtime = mt;
+        } catch { /* ignore */ }
+      }
+    }
+  } catch { /* ignore */ }
+  return `${currentReal}|${Math.floor(maxMtime)}`;
+}
+
+export function resolveReloadCommand({ qkScriptPath = DEFAULT_QK_PATH, argv = process.argv, env = process.env } = {}) {
+  const home = env.HOME || os.homedir();
+  const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
+  const localWrapper = path.join(home, '.local', 'bin', 'qk');
+  const otaCurrentQk = path.join(stateDir, 'current', 'scripts', 'quantkit', 'qk.mjs');
+  const cliArgs = argv.slice(2);
+  if (env.QK_DEV === '1' && fs.existsSync(qkScriptPath)) {
+    return { cmd: process.execPath, args: ['--no-warnings', qkScriptPath, ...cliArgs] };
+  }
+  if (fs.existsSync(otaCurrentQk)) {
+    return { cmd: process.execPath, args: ['--no-warnings', otaCurrentQk, ...cliArgs] };
+  }
+  if (fs.existsSync(localWrapper)) {
+    try {
+      const real = fs.realpathSync(localWrapper);
+      if (!real.includes('/Cellar/') && !real.startsWith('/opt/homebrew/')) {
+        return { cmd: localWrapper, args: cliArgs };
+      }
+    } catch { /* ignore */ }
+  }
+  return { cmd: process.execPath, args: ['--no-warnings', qkScriptPath, ...cliArgs] };
+}
+
+export function parseRestoredTuiState(env = process.env) {
+  const raw = env?.QK_TUI_RESTORE_JSON;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      activeKit: VALID_KITS.has(parsed.activeKit) ? parsed.activeKit : null,
+      activeViewMode: VIEW_MODES.includes(parsed.activeViewMode) ? parsed.activeViewMode : null,
+      activeLang: LANG_CYCLE.includes(parsed.activeLang) ? parsed.activeLang : null,
+      orderFilter: VALID_ORDER_FILTERS.has(parsed.orderFilter) ? parsed.orderFilter : null,
+      tapeFilter: VALID_TAPE_FILTERS.has(parsed.tapeFilter) ? parsed.tapeFilter : null,
+      zoomZone: Number.isInteger(parsed.zoomZone) && parsed.zoomZone >= 0 && parsed.zoomZone <= 3 ? parsed.zoomZone : null,
+      selectedUnitIdx: Number.isInteger(parsed.selectedUnitIdx) && parsed.selectedUnitIdx >= 0 ? parsed.selectedUnitIdx : null,
+      studyOpen: typeof parsed.studyOpen === 'boolean' ? parsed.studyOpen : null,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function resolveInitialKit(initialKit, entitledKits) {
   if (initialKit && VALID_KITS.has(initialKit) && initialKit !== 'admin') return initialKit;
@@ -107,18 +178,21 @@ export async function runQuantKitCanvas({
     return 0;
   }
 
+  const restored = parseRestoredTuiState(env);
+  if (restored?.activeLang) activeLang = restored.activeLang;
+  if (restored?.activeViewMode) activeViewMode = restored.activeViewMode;
   const initState = loadCanvasState({ repoRoot, env, lang: activeLang });
-  let activeKit = resolveInitialKit(initialKit, initState.entitledKits);
+  let activeKit = restored?.activeKit || resolveInitialKit(initialKit, initState.entitledKits);
   let view = initialSop ? 'sop' : 'main'; // main | sop | detail | glossary
   let activeSopId = initialSop || 1;
   let selectedStep = 0;
   let selectedCard = 0;
-  let selectedUnitIdx = 0;
+  let selectedUnitIdx = restored?.selectedUnitIdx ?? 0;
   let activeUnitCount = Math.max(1, initState.kitManifests?.length || 3);
-  let studyOpen = false;
-  let tapeFilter = 'exc'; // exc | all
-  let orderFilter = 'all'; // all | open | closed
-  let zoomZone = 0; // 0=all, 1=zone1, 2=zone2, 3=zone3
+  let studyOpen = restored?.studyOpen ?? false;
+  let tapeFilter = restored?.tapeFilter || 'exc'; // exc | all
+  let orderFilter = restored?.orderFilter || 'all'; // all | open | closed
+  let zoomZone = restored?.zoomZone ?? 0; // 0=all, 1=zone1, 2=zone2, 3=zone3
   let busyText = '';
   let confirmState = null; // { sopId, step, expectedWord, typed }
   const stepResults = {};
@@ -126,22 +200,26 @@ export async function runQuantKitCanvas({
   let activeRun = false;
   let activeChild = null;
   let timer = null;
+  let reloadHandler = null;
 
-  const readScriptMtime = () => {
-    try { return fs.statSync(qkScriptPath).mtimeMs; } catch { return 0; }
-  };
-  const bootMtimeMs = readScriptMtime();
+  const bootFingerprint = computeTuiBuildFingerprint({ qkScriptPath, env });
   let lastMtimeCheckMs = Date.now();
   let updateAvailable = false;
 
   const draw = () => {
     if (cleanedUp) return;
     const nowDrawMs = Date.now();
-    if (!updateAvailable && nowDrawMs - lastMtimeCheckMs >= 30_000) {
+    if (nowDrawMs - lastMtimeCheckMs >= 5_000) {
       lastMtimeCheckMs = nowDrawMs;
-      if (readScriptMtime() > bootMtimeMs) updateAvailable = true;
+      if (computeTuiBuildFingerprint({ qkScriptPath, env }) !== bootFingerprint) {
+        updateAvailable = true;
+      }
     }
-    const effectiveBusyText = busyText || (updateAvailable ? '[UPDATE AVAILABLE — press R to reload]' : '');
+    if (updateAvailable && !confirmState && !activeRun && view === 'main' && typeof reloadHandler === 'function') {
+      reloadHandler();
+      return;
+    }
+    const effectiveBusyText = busyText || (updateAvailable ? '[AUTO-RELOAD PENDING...]' : '');
     const { state, liveCtx } = buildLiveBundle(activeLang);
     activeUnitCount = Math.max(1, state.kitManifests?.length || 3);
     let frame = '';
@@ -282,6 +360,40 @@ export async function runQuantKitCanvas({
       resolve(code);
     };
     const onSig = () => cleanup(0);
+    const triggerInPlaceReload = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (timer) clearInterval(timer);
+      if (activeChild) {
+        try { activeChild.kill('SIGTERM'); } catch { /* ignore */ }
+        activeChild = null;
+      }
+      process.stdin.off('data', onData);
+      process.stdout.off('resize', draw);
+      process.off('SIGINT', onSig);
+      process.off('SIGTERM', onSig);
+      try { process.stdin.setRawMode(false); } catch { /* ignore */ }
+      process.stdin.pause();
+      process.stdout.write('\x1b[?2026l\x1b[?25h\x1b[?1049l');
+      const restorePayload = JSON.stringify({
+        activeKit,
+        activeViewMode,
+        activeLang,
+        orderFilter,
+        tapeFilter,
+        zoomZone,
+        selectedUnitIdx,
+        studyOpen,
+      });
+      const { cmd, args } = resolveReloadCommand({ qkScriptPath, argv: process.argv, env });
+      const child = spawn(cmd, args, {
+        stdio: 'inherit',
+        env: { ...env, QK_TUI_RESTORE_JSON: restorePayload },
+      });
+      child.on('exit', (code) => resolve(code ?? 0));
+      child.on('error', () => resolve(1));
+    };
+    reloadHandler = triggerInPlaceReload;
 
     const onData = (buf) => {
       const ch = buf.toString('utf8');
@@ -321,23 +433,7 @@ export async function runQuantKitCanvas({
 
       if (ch === 'q' || ch === 'Q') return cleanup(0);
       if (ch === 'R') {
-        if (cleanedUp) return;
-        cleanedUp = true;
-        if (timer) clearInterval(timer);
-        if (activeChild) {
-          try { activeChild.kill('SIGTERM'); } catch { /* ignore */ }
-          activeChild = null;
-        }
-        process.stdin.off('data', onData);
-        process.stdout.off('resize', draw);
-        process.off('SIGINT', onSig);
-        process.off('SIGTERM', onSig);
-        try { process.stdin.setRawMode(false); } catch { /* ignore */ }
-        process.stdin.pause();
-        process.stdout.write('\x1b[?2026l\x1b[?25h\x1b[?1049l');
-        const child = spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', env });
-        child.on('exit', (code) => resolve(code ?? 0));
-        child.on('error', () => resolve(1));
+        triggerInPlaceReload();
         return;
       }
       if (ch === 'l' || ch === 'L') {
