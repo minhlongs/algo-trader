@@ -4,6 +4,10 @@
  */
 
 import type { SignalCandidate } from './signal-validator-types';
+import {
+  buildDomainExperiencePromptSection,
+  type ExperiencePromptInjectionOptions,
+} from './harness-experience-bridge';
 
 /** Dynamic system prompt construction */
 export function getCombinedSystemPrompt(): string {
@@ -51,11 +55,16 @@ JSON schema:
 }`;
 }
 
-/** Build the user prompt from a signal candidate */
-export function buildCombinedUserPrompt(signal: SignalCandidate): string {
+/** Build the user prompt from a signal candidate, optionally injecting bounded same-domain lessons. */
+export function buildCombinedUserPrompt(
+  signal: SignalCandidate,
+  experienceOptions?: ExperiencePromptInjectionOptions,
+): string {
   const marketLines = signal.markets
     .map(m => ` - ${m.title} (id=${m.id}) YES=${m.yesPrice.toFixed(3)} NO=${m.noPrice.toFixed(3)}`)
     .join('\n');
+
+  const experienceSection = buildDomainExperiencePromptSection(signal, experienceOptions);
 
   return `Evaluate this Polymarket arbitrage signal candidate:
 
@@ -64,7 +73,7 @@ Expected edge: ${(signal.expectedEdge * 100).toFixed(2)}%
 Strategy reasoning: ${signal.reasoning}
 
 Markets involved:
-${marketLines}
+${marketLines}${experienceSection}
 
 Evaluate each of the active personas, generate their votes, and output the final validation decision.`;
 }
