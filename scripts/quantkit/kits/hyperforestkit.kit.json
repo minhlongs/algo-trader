@@ -13,8 +13,13 @@
   },
   "entrypoints": {
     "cli": "../hyperforest_ai_fund/scripts/hyperforest-metal/hyperforest-metal.mjs",
-    "daemon": "../hyperforest_ai_fund/start_hyperforest.py",
+    "daemon": "../hyperforest_ai_fund/src/core/cross_venue/shadow_daemon.py",
     "hud": "../hyperforest_ai_fund/scripts/hyperforest-metal/hyperforest-metal.mjs hud"
+  },
+  "telemetry": {
+    "stateFile": "data/cross_venue_shadow/shadow_state.json",
+    "recordsFile": "data/cross_venue_shadow/shadow_records.jsonl",
+    "walDb": "data/cross_venue_shadow/orders_wal.db"
   },
   "doctrine": {
     "role": "KY",

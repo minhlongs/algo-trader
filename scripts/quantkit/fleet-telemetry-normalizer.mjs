@@ -268,8 +268,10 @@ function normalizeHyperForest(nodeDir, meta, events) {
 
 function normalizeCashClaw(nodeDir, meta, events) {
   const tel = readJsonSafe(path.join(nodeDir, 'cc-binh-phap-telemetry.json'));
+  const terrain = String(tel?.terrain || 'UNKNOWN');
+  const posture = String(tel?.posture || 'PAPER_LAB');
+
   if (tel && Number(tel.mtmDdPct ?? 0) >= 3) {
-    const terrain = String(tel.terrain || 'UNKNOWN');
     events.push({
       schemaVersion: '1.0',
       eventId: hashEventId([meta.nodeId, 'cashclawkit', 'dd', String(tel.updatedAtMs || meta.exportedAtMs || '')]),
@@ -287,6 +289,67 @@ function normalizeCashClaw(nodeDir, meta, events) {
       rootCauseTag: 'REGIME_SHIFT',
       dedupKey: `cashclawkit:dd:${meta.nodeId}:${terrain}`,
       rawRef: { file: 'cc-binh-phap-telemetry.json' },
+    });
+  }
+
+  if (Array.isArray(tel?.recentClosed)) {
+    for (const trade of tel.recentClosed) {
+      if (!trade || typeof trade !== 'object') continue;
+      const pnl = Number(trade.pnlUsd ?? trade.pnl ?? 0);
+      const sym = String(trade.symbol || trade.instrument || 'UNKNOWN');
+      const arm = String(trade.strategy || posture || 'cashclaw-binh-phap');
+      const tsMs = Number(trade.closedAtMs || trade.tsMs || tel.updatedAtMs || meta.exportedAtMs || Date.now());
+      const tradeId = String(trade.id ?? `${sym}:${tsMs}`);
+      events.push({
+        schemaVersion: '1.0',
+        eventId: hashEventId([meta.nodeId, 'cashclawkit', 'closed', tradeId]),
+        tsMs,
+        nodeId: meta.nodeId,
+        gitHeadSha: meta.gitHeadSha,
+        kit: 'cashclawkit',
+        mode: 'shadow',
+        eventType: 'TRADE_CLOSED',
+        severity: 'STAT_DRIFT',
+        instrument: sym,
+        strategyArm: arm,
+        regimeBucket: String(trade.terrain || terrain),
+        metrics: { pnlUsd: Number(pnl.toFixed(4)), posture },
+        rootCauseTag: pnl < 0 ? 'UNCLASSIFIED' : 'WIN',
+        dedupKey: `cashclawkit:closed:${meta.nodeId}:${sym}:${arm}:${tradeId}`,
+        rawRef: { file: 'cc-binh-phap-telemetry.json', id: trade.id ?? null },
+      });
+    }
+  }
+
+  const runEventsFile = fs.existsSync(path.join(nodeDir, 'cc-nautilus-run-events.jsonl'))
+    ? 'cc-nautilus-run-events.jsonl'
+    : 'nautilus-run-events.jsonl';
+  for (const ev of readJsonlSafe(path.join(nodeDir, runEventsFile), 200)) {
+    if (!ev || typeof ev !== 'object') continue;
+    const evType = String(ev.event || ev.type || ev.eventType || '').trim();
+    const sev = String(ev.severity || ev.level || '').trim().toUpperCase();
+    const isFault = sev === 'ERROR' || sev === 'CRITICAL' || /ERROR|FAIL|FAULT|CRASH/i.test(evType);
+    if (!isFault) continue;
+    const parsedTs = Number(ev.tsMs) || (ev.ts || ev.timestamp ? Date.parse(String(ev.ts || ev.timestamp)) : NaN);
+    const tsMs = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : Number(meta.exportedAtMs || Date.now());
+    const sym = String(ev.symbol || ev.instrument || 'CEX_PORTFOLIO');
+    events.push({
+      schemaVersion: '1.0',
+      eventId: hashEventId([meta.nodeId, 'cashclawkit', 'run-event', String(tsMs), evType, sym]),
+      tsMs,
+      nodeId: meta.nodeId,
+      gitHeadSha: meta.gitHeadSha,
+      kit: 'cashclawkit',
+      mode: 'shadow',
+      eventType: 'RUN_EVENT_HEALTH',
+      severity: 'NEAR_MISS',
+      instrument: sym,
+      strategyArm: String(ev.strategy || posture || 'cashclaw-binh-phap'),
+      regimeBucket: evType || sev || 'RUN_EVENT',
+      metrics: { pnlUsd: 0, posture },
+      rootCauseTag: 'EXECUTION_BUG',
+      dedupKey: `cashclawkit:run-event:${meta.nodeId}:${evType || sev}:${sym}`,
+      rawRef: { file: runEventsFile, event: evType || null },
     });
   }
 }

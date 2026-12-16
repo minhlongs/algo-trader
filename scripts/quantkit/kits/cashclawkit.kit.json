@@ -14,6 +14,12 @@
   "entrypoints": {
     "cli": "../trade-bot/scripts/cashclaw-metal/cashclaw-metal.mjs"
   },
+  "telemetry": {
+    "stateFile": "binh-phap-telemetry.json",
+    "positionsFile": "binh-phap-positions.json",
+    "runEventsFile": "nautilus-run-events.jsonl",
+    "sqliteDb": "binh-phap.sqlite"
+  },
   "doctrine": {
     "role": "HAU_BI",
     "unitLabel": "CashClaw",
