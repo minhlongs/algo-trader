@@ -9,44 +9,27 @@
 import type { PolymarketSettlementRegistry } from './polymarket-settlement-registry';
 
 export interface TrackedFillEvent {
-  readonly tradeId: string;
-  readonly venueOrderId: string;
-  readonly fillSize: number;
-  readonly fillPrice: number;
-  readonly feeUsdc?: number;
-  readonly timestamp: number;
+  readonly tradeId: string; readonly venueOrderId: string; readonly fillSize: number;
+  readonly fillPrice: number; readonly feeUsdc?: number; readonly timestamp: number;
 }
-
 export type TrackedOrderStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FILLED';
-export type FillApplyReason = 'APPLIED' | 'BUFFERED' | 'BLOCKED_REST_FAILED' | 'DUPLICATE_TRADE';
-
+export type FillApplyReason =
+  | 'APPLIED' | 'BUFFERED' | 'BLOCKED_REST_FAILED' | 'DUPLICATE_TRADE'
+  | 'INVALID_FILL_SIZE' | 'ORDER_ALREADY_FILLED' | 'OVERFILL';
 export interface TrackedOrderState {
-  readonly venueOrderId: string;
-  readonly orderSize: number;
-  filledSize: number;
-  remainingSize: number;
-  status: TrackedOrderStatus;
-  dustSnapped: boolean;
+  readonly venueOrderId: string; readonly orderSize: number; filledSize: number;
+  remainingSize: number; status: TrackedOrderStatus; dustSnapped: boolean;
 }
-
 export interface FillApplyResult {
-  readonly applied: boolean;
-  readonly reason: FillApplyReason;
-  readonly order?: TrackedOrderState;
-  readonly dustSnapped?: boolean;
+  readonly applied: boolean; readonly reason: FillApplyReason;
+  readonly order?: TrackedOrderState; readonly dustSnapped?: boolean;
 }
-
 export interface RegisterOrderDrainResult {
-  readonly order: TrackedOrderState;
-  readonly drainedFills: TrackedFillEvent[];
-  readonly skippedTradeIds: string[];
+  readonly order: TrackedOrderState; readonly drainedFills: TrackedFillEvent[]; readonly skippedTradeIds: string[];
 }
-
 export interface PolymarketFillTrackerOptions {
-  readonly settlementRegistry?: PolymarketSettlementRegistry;
-  readonly dustThreshold?: number;
-  readonly maxBufferedPerOrder?: number;
-  readonly maxBufferedTotal?: number;
+  readonly settlementRegistry?: PolymarketSettlementRegistry; readonly dustThreshold?: number;
+  readonly maxBufferedPerOrder?: number; readonly maxBufferedTotal?: number;
 }
 
 const DEFAULT_DUST_THRESHOLD = 1e-4;
@@ -56,6 +39,7 @@ const DEFAULT_MAX_BUFFERED_TOTAL = 5_000;
 export class PolymarketFillTracker {
   private readonly orders = new Map<string, TrackedOrderState>();
   private readonly preRegBuffer = new Map<string, TrackedFillEvent[]>();
+  private readonly bufferedTradeIds = new Set<string>();
   private readonly appliedTradeIds = new Set<string>();
   private readonly settlementRegistry?: PolymarketSettlementRegistry;
   private readonly dustThreshold: number;
@@ -80,7 +64,12 @@ export class PolymarketFillTracker {
   }
 
   onFill(event: TrackedFillEvent): FillApplyResult {
-    if (this.appliedTradeIds.has(event.tradeId)) return { applied: false, reason: 'DUPLICATE_TRADE' };
+    if (!Number.isFinite(event.fillSize) || event.fillSize <= 0) {
+      return { applied: false, reason: 'INVALID_FILL_SIZE' };
+    }
+    if (this.appliedTradeIds.has(event.tradeId) || this.bufferedTradeIds.has(event.tradeId)) {
+      return { applied: false, reason: 'DUPLICATE_TRADE' };
+    }
     if (!this.orders.has(event.venueOrderId)) {
       this.bufferPreRegistrationFill(event);
       return { applied: false, reason: 'BUFFERED' };
@@ -102,6 +91,7 @@ export class PolymarketFillTracker {
     if (buffered.length > 0) {
       this.preRegBuffer.delete(venueOrderId);
       this.bufferedTotal -= buffered.length;
+      for (const fill of buffered) this.bufferedTradeIds.delete(fill.tradeId);
     }
 
     const drainedFills: TrackedFillEvent[] = [];
@@ -124,16 +114,24 @@ export class PolymarketFillTracker {
     }
     queue.push(event);
     this.preRegBuffer.set(event.venueOrderId, queue);
+    this.bufferedTradeIds.add(event.tradeId);
     this.bufferedTotal += 1;
   }
 
   private applyToRegisteredOrder(event: TrackedFillEvent): FillApplyResult {
+    if (!Number.isFinite(event.fillSize) || event.fillSize <= 0) {
+      return { applied: false, reason: 'INVALID_FILL_SIZE' };
+    }
     if (this.appliedTradeIds.has(event.tradeId)) return { applied: false, reason: 'DUPLICATE_TRADE' };
     if (this.settlementRegistry && !this.settlementRegistry.canApplyFill(event.tradeId)) {
       return { applied: false, reason: 'BLOCKED_REST_FAILED' };
     }
     const order = this.orders.get(event.venueOrderId);
     if (!order) return { applied: false, reason: 'BUFFERED' };
+    if (order.status === 'FILLED') return { applied: false, reason: 'ORDER_ALREADY_FILLED', order: { ...order } };
+    if (order.filledSize + event.fillSize > order.orderSize + this.dustThreshold) {
+      return { applied: false, reason: 'OVERFILL', order: { ...order } };
+    }
 
     this.appliedTradeIds.add(event.tradeId);
     order.filledSize += event.fillSize;

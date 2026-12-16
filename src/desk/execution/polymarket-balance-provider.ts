@@ -14,7 +14,21 @@ export async function fetchPolymarketBalance(
   collateralLocks?: PolymarketCollateralLocks,
 ): Promise<ExchangeBalance> {
   if (options.balanceProvider) {
-    return options.balanceProvider();
+    const provided = await options.balanceProvider();
+    if (collateralLocks && provided.USDC) {
+      const lockedOrderUsdc = Math.max(provided.USDC.used, collateralLocks.getReservedOrdersUsdc());
+      const unsettledBuyUsdc = collateralLocks.getUnsettledBuySpendUsdc();
+      const usedUsdc = lockedOrderUsdc + unsettledBuyUsdc;
+      return {
+        ...provided,
+        USDC: {
+          free: Math.max(0, provided.USDC.total - usedUsdc),
+          used: usedUsdc,
+          total: provided.USDC.total,
+        },
+      };
+    }
+    return provided;
   }
 
   const balances: ExchangeBalance = {};

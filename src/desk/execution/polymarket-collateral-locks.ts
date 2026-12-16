@@ -7,21 +7,10 @@
  * newer free USDC.
  */
 
-export interface RefreshTicket {
-  readonly session: number;
-  readonly epoch: number;
-}
-
+export interface RefreshTicket { readonly session: number; readonly epoch: number; }
 export type BalanceRefreshResult =
-  | {
-      readonly status: 'FRESH';
-      readonly freeUsdc: number;
-      readonly totalUsdc: number;
-      readonly lockedUsdc: number;
-    }
-  | {
-      readonly status: 'STALE';
-    };
+  | { readonly status: 'FRESH'; readonly freeUsdc: number; readonly totalUsdc: number; readonly lockedUsdc: number; }
+  | { readonly status: 'STALE'; };
 
 export class PolymarketCollateralLocks {
   private readonly orderReservations = new Map<string, number>();
@@ -32,9 +21,7 @@ export class PolymarketCollateralLocks {
   private lastVenueTotalUsdc = 0;
 
   reserveOrder(orderId: string, usdcAmount: number): void {
-    if (!Number.isFinite(usdcAmount) || usdcAmount < 0) {
-      throw new Error(`Invalid reservation amount for ${orderId}: ${usdcAmount}`);
-    }
+    if (!Number.isFinite(usdcAmount) || usdcAmount < 0) throw new Error(`Invalid reservation amount for ${orderId}: ${usdcAmount}`);
     this.orderReservations.set(orderId, usdcAmount);
   }
 
@@ -45,15 +32,14 @@ export class PolymarketCollateralLocks {
   }
 
   noteUnsettledBuySpend(tradeId: string, usdcAmount: number): void {
-    if (!Number.isFinite(usdcAmount) || usdcAmount < 0) {
-      throw new Error(`Invalid unsettled BUY spend for ${tradeId}: ${usdcAmount}`);
-    }
+    if (!Number.isFinite(usdcAmount) || usdcAmount < 0) throw new Error(`Invalid unsettled BUY spend for ${tradeId}: ${usdcAmount}`);
     this.unsettledBuySpend.set(tradeId, usdcAmount);
   }
 
   releaseOnSettlementConfirmed(tradeId: string): number {
     const prev = this.unsettledBuySpend.get(tradeId) ?? 0;
     this.unsettledBuySpend.delete(tradeId);
+    if (prev > 0) this.appliedEpoch = Math.max(this.appliedEpoch, this.nextEpoch - 1);
     return prev;
   }
 
@@ -75,44 +61,19 @@ export class PolymarketCollateralLocks {
     return sum;
   }
 
-  getTotalLockedUsdc(): number {
-    return this.getReservedOrdersUsdc() + this.getUnsettledBuySpendUsdc();
-  }
-
-  computeFreeUsdc(venueTotalUsdc: number): number {
-    return Math.max(0, venueTotalUsdc - this.getTotalLockedUsdc());
-  }
-
-  beginRefresh(): RefreshTicket {
-    return {
-      session: this.session,
-      epoch: this.nextEpoch++,
-    };
-  }
+  getTotalLockedUsdc(): number { return this.getReservedOrdersUsdc() + this.getUnsettledBuySpendUsdc(); }
+  computeFreeUsdc(venueTotalUsdc: number): number { return Math.max(0, venueTotalUsdc - this.getTotalLockedUsdc()); }
+  beginRefresh(): RefreshTicket { return { session: this.session, epoch: this.nextEpoch++ }; }
 
   applyRefresh(ticket: RefreshTicket, venueTotalUsdc: number): BalanceRefreshResult {
-    if (ticket.session !== this.session || ticket.epoch <= this.appliedEpoch) {
-      return { status: 'STALE' };
-    }
+    if (!Number.isFinite(venueTotalUsdc) || venueTotalUsdc < 0) throw new Error(`Invalid venueTotalUsdc in applyRefresh: ${venueTotalUsdc}`);
+    if (ticket.session !== this.session || ticket.epoch <= this.appliedEpoch) return { status: 'STALE' };
     this.appliedEpoch = ticket.epoch;
     this.lastVenueTotalUsdc = venueTotalUsdc;
     const lockedUsdc = this.getTotalLockedUsdc();
-    const freeUsdc = Math.max(0, venueTotalUsdc - lockedUsdc);
-    return {
-      status: 'FRESH',
-      freeUsdc,
-      totalUsdc: venueTotalUsdc,
-      lockedUsdc,
-    };
+    return { status: 'FRESH', freeUsdc: Math.max(0, venueTotalUsdc - lockedUsdc), totalUsdc: venueTotalUsdc, lockedUsdc };
   }
 
-  resetSession(): number {
-    this.session += 1;
-    this.appliedEpoch = 0;
-    return this.session;
-  }
-
-  getLastVenueTotalUsdc(): number {
-    return this.lastVenueTotalUsdc;
-  }
+  resetSession(): number { this.session += 1; this.appliedEpoch = 0; return this.session; }
+  getLastVenueTotalUsdc(): number { return this.lastVenueTotalUsdc; }
 }

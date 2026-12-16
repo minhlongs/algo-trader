@@ -200,5 +200,134 @@ describe('Polymarket Settlement Evidence, Fill Tracker, and Collateral Locks Inv
     expect(registry.size()).toBe(2);
     expect(registry.getRecord('t-1')).toBeDefined();
     expect(registry.getRecord('t-2')).toBeDefined();
+    expect(registry.canApplyFill('t-3')).toBe(false);
+  });
+
+  it('restores exact realizedTradingPnlMicro and original FIFO open lot cost basis on SELL void', () => {
+    const reconciler = new PolymarketOrderReconciler(1000);
+    reconciler.createOrder({
+      intentId: 'i-buy', orderId: 'o-buy', marketId: 'm1', tokenId: 'tok-a',
+      side: 'BUY', requestedSize: 100, limitPrice: 0.4, timestamp: 100,
+    });
+    reconciler.applyEvent({
+      eventId: 'ev-buy', orderId: 'o-buy', type: 'FILLED',
+      fillSize: 100, fillPrice: 0.4, feeUsdc: 0.2, timestamp: 110,
+    });
+
+    reconciler.createOrder({
+      intentId: 'i-sell', orderId: 'o-sell', marketId: 'm1', tokenId: 'tok-a',
+      side: 'SELL', requestedSize: 60, limitPrice: 0.7, timestamp: 120,
+    });
+    reconciler.applyEvent({
+      eventId: 'ev-sell', orderId: 'o-sell', type: 'FILLED',
+      fillSize: 60, fillPrice: 0.7, feeUsdc: 0.15, timestamp: 130,
+    });
+
+    const ledger = reconciler.getFifoLedger();
+    expect(ledger.realizedTradingPnlMicro).toBeGreaterThan(0);
+    expect(ledger.openSharesMicro('tok-a')).toBe(40_000_000);
+
+    reconciler.voidFill({
+      voidEventId: 'void-sell', orderId: 'o-sell', originalEventId: 'ev-sell',
+      fillSize: 60, fillPrice: 0.7, feeUsdc: 0.15, timestamp: 140,
+    });
+
+    expect(ledger.realizedTradingPnlMicro).toBe(0);
+    expect(ledger.openSharesMicro('tok-a')).toBe(100_000_000);
+    expect(ledger.openCostBasisMicro('tok-a')).toBe(40_200_000);
+    expect(reconciler.reconcile().unexplainedDriftUsdc).toBe(0);
+  });
+
+  it('rejects BUY over-void and negative-position voids, preserves CANCELLED status, and keeps negative maker rebates exact', () => {
+    const reconciler = new PolymarketOrderReconciler(1000);
+    reconciler.createOrder({
+      intentId: 'i-b1', orderId: 'o-b1', marketId: 'm1', tokenId: 'tok-b',
+      side: 'BUY', requestedSize: 100, limitPrice: 0.5, timestamp: 100,
+    });
+    reconciler.applyEvent({
+      eventId: 'ev-b1', orderId: 'o-b1', type: 'PARTIALLY_FILLED',
+      fillSize: 50, fillPrice: 0.5, feeUsdc: -0.05, timestamp: 110,
+    });
+    reconciler.applyEvent({ eventId: 'ev-cancel', orderId: 'o-b1', type: 'CANCELLED', timestamp: 115 });
+
+    // Invalid / over-sized void rejected cleanly without mutating state
+    expect(() => reconciler.voidFill({ voidEventId: 'v-over', orderId: 'o-b1', fillSize: 60, timestamp: 120 })).toThrow();
+    expect(() => reconciler.voidFill({ voidEventId: 'v-zero', orderId: 'o-b1', fillSize: 0, timestamp: 121 })).toThrow();
+
+    // Sell 40 shares so only 10 remain; voiding 50 BUY shares would go negative -> rejected
+    reconciler.createOrder({
+      intentId: 'i-s1', orderId: 'o-s1', marketId: 'm1', tokenId: 'tok-b',
+      side: 'SELL', requestedSize: 40, limitPrice: 0.6, timestamp: 125,
+    });
+    reconciler.applyEvent({
+      eventId: 'ev-s1', orderId: 'o-s1', type: 'FILLED',
+      fillSize: 40, fillPrice: 0.6, timestamp: 126,
+    });
+    expect(() => reconciler.voidFill({ voidEventId: 'v-neg', orderId: 'o-b1', fillSize: 50, timestamp: 130 })).toThrow();
+
+    // Voiding 10 shares succeeds, preserves CANCELLED status, and reverses negative maker rebate without Math.max(0) clamp
+    const after = reconciler.voidFill({
+      voidEventId: 'v-ok', orderId: 'o-b1', fillSize: 10, fillPrice: 0.5, feeUsdc: -0.01, timestamp: 135,
+    });
+    expect(after.status).toBe('CANCELLED');
+    expect(after.feesPaidUsdc).toBeCloseTo(-0.04, 9);
+    expect(reconciler.reconcile().unexplainedDriftUsdc).toBe(0);
+  });
+
+  it('keeps QUARANTINED immune to late stream events, blocks STREAM_CONFIRMED downgrade, and guards markVoidObserved', () => {
+    const registry = new PolymarketSettlementRegistry();
+    registry.recordStreamEvent('t-q', 'QUARANTINED', 'o-q', 100);
+    expect(registry.recordStreamEvent('t-q', 'STREAM_CONFIRMED', 'o-q', 110).venueState).toBe('QUARANTINED');
+    expect(registry.recordStreamEvent('t-q', 'PROVISIONAL', 'o-q', 120).venueState).toBe('QUARANTINED');
+
+    registry.recordStreamEvent('t-s', 'STREAM_CONFIRMED', 'o-s', 100);
+    expect(registry.recordStreamEvent('t-s', 'PROVISIONAL', 'o-s', 110).venueState).toBe('STREAM_CONFIRMED');
+
+    expect(() => registry.markVoidObserved('t-s', 120)).toThrow(/ledgerState/i);
+  });
+
+  it('rejects invalid fillSize, overfills, fills on FILLED orders, and duplicate tradeIds in preRegBuffer', () => {
+    const tracker = new PolymarketFillTracker({ dustThreshold: 1e-4 });
+
+    expect(tracker.onFill({ tradeId: 't-bad', venueOrderId: 'o-1', fillSize: 0, fillPrice: 0.5, timestamp: 1 }).reason)
+      .toBe('INVALID_FILL_SIZE');
+    expect(tracker.onFill({ tradeId: 't-buf', venueOrderId: 'o-1', fillSize: 50, fillPrice: 0.5, timestamp: 2 }).reason)
+      .toBe('BUFFERED');
+    expect(tracker.onFill({ tradeId: 't-buf', venueOrderId: 'o-1', fillSize: 50, fillPrice: 0.5, timestamp: 3 }).reason)
+      .toBe('DUPLICATE_TRADE');
+    expect(tracker.getBufferedCount('o-1')).toBe(1);
+
+    tracker.registerOrder('o-1', 100);
+    expect(tracker.onFill({ tradeId: 't-over', venueOrderId: 'o-1', fillSize: 60, fillPrice: 0.5, timestamp: 4 }).reason)
+      .toBe('OVERFILL');
+    expect(tracker.onFill({ tradeId: 't-exact', venueOrderId: 'o-1', fillSize: 50, fillPrice: 0.5, timestamp: 5 }).applied)
+      .toBe(true);
+    expect(tracker.onFill({ tradeId: 't-after', venueOrderId: 'o-1', fillSize: 1, fillPrice: 0.5, timestamp: 6 }).reason)
+      .toBe('ORDER_ALREADY_FILLED');
+  });
+
+  it('fences pre-settlement RefreshTickets on releaseOnSettlementConfirmed, validates venueTotalUsdc, and applies locks to custom balanceProvider', async () => {
+    const locks = new PolymarketCollateralLocks();
+    locks.noteUnsettledBuySpend('t-1', 100);
+    const preSettlementTicket = locks.beginRefresh();
+
+    // Settlement confirms and releases the lock -> pre-settlement ticket must be fenced out
+    expect(locks.releaseOnSettlementConfirmed('t-1')).toBe(100);
+    expect(locks.applyRefresh(preSettlementTicket, 1000)).toEqual({ status: 'STALE' });
+
+    const postSettlementTicket = locks.beginRefresh();
+    expect(() => locks.applyRefresh(postSettlementTicket, -1)).toThrow(/Invalid venueTotalUsdc/i);
+    expect(locks.applyRefresh(postSettlementTicket, 900)).toEqual({
+      status: 'FRESH', totalUsdc: 900, lockedUsdc: 0, freeUsdc: 900,
+    });
+
+    // Custom balanceProvider still respects collateralLocks
+    locks.noteUnsettledBuySpend('t-2', 75);
+    const bal = await fetchPolymarketBalance(
+      { balanceProvider: async () => ({ USDC: { free: 1000, used: 0, total: 1000 } }) },
+      undefined,
+      locks,
+    );
+    expect(bal.USDC).toEqual({ free: 925, used: 75, total: 1000 });
   });
 });
