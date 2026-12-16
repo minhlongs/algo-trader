@@ -230,6 +230,8 @@ export class StreamerCore {
   protected recordClosedBlotterTrade(trade: PaperTradeRow, pnlUsd: number, closedAtMs: number, marketLabel?: string): void {
     const safePnl = Number.isFinite(pnlUsd) ? Number(pnlUsd.toFixed(4)) : 0;
     const outcome: 'WIN' | 'LOSS' | 'FLAT' = safePnl > 0.0001 ? 'WIN' : safePnl < -0.0001 ? 'LOSS' : 'FLAT';
+    const existingIdx = this.recentClosedTrades.findIndex((t) => t.id === trade.id);
+    if (existingIdx >= 0) this.recentClosedTrades.splice(existingIdx, 1);
     this.recentClosedTrades.unshift({
       id: trade.id,
       market: String(marketLabel || trade.market_id || trade.id).slice(0, 48),
@@ -242,6 +244,60 @@ export class StreamerCore {
       mode: trade.mode === 'shadow' ? 'shadow' : 'active',
     });
     if (this.recentClosedTrades.length > 20) this.recentClosedTrades.length = 20;
+  }
+
+  /**
+   * Hydrate `recentClosedTrades` from SQLite `paper_trades_v3` ordered by `COALESCE(closed_at, created_at) DESC`
+   * and merge with existing in-memory entries (preserving human-readable market titles when a market rotated out)
+   * so `poly-blotter.json` never drops newly settled older positions or renders empty after a restart.
+   */
+  protected hydrateRecentClosedBlotter(limit = 15): void {
+    try {
+      const cappedLimit = Math.min(20, Math.max(1, limit));
+      const closedRows: PaperTradeRow[] =
+        typeof this.store.getDb === 'function'
+          ? (this.store
+              .getDb()
+              .prepare(
+                "SELECT * FROM paper_trades_v3 WHERE status = 'closed' ORDER BY COALESCE(closed_at, created_at) DESC, id DESC LIMIT ?",
+              )
+              .all(cappedLimit) as unknown as PaperTradeRow[])
+          : this.store.list({ status: 'closed', mode: 'all', limit: cappedLimit });
+      if (!Array.isArray(closedRows) || closedRows.length === 0) return;
+
+      const byId = new Map<string, (typeof this.recentClosedTrades)[number]>();
+      for (const existing of this.recentClosedTrades) {
+        byId.set(existing.id, existing);
+      }
+      for (const row of closedRows) {
+        const pnl = Number.isFinite(row.pnl) ? Number((row.pnl as number).toFixed(4)) : 0;
+        const outcome: 'WIN' | 'LOSS' | 'FLAT' = pnl > 0.0001 ? 'WIN' : pnl < -0.0001 ? 'LOSS' : 'FLAT';
+        const tracked = this.marketsByCondition.get(row.market_id);
+        const prev = byId.get(row.id);
+        const market = String(
+          tracked?.question ||
+            (prev && prev.market !== row.market_id && prev.market !== row.id ? prev.market : '') ||
+            row.market_id ||
+            row.id,
+        ).slice(0, 48);
+        byId.set(row.id, {
+          id: row.id,
+          market,
+          side: String(row.side || 'YES'),
+          sizeUsd: Number(row.size_usd ?? 0),
+          entryPrice: Number(row.entry_price ?? 0),
+          pnlUsd: pnl,
+          outcome,
+          closedAtMs: Number(row.closed_at ?? row.created_at ?? 0),
+          mode: row.mode === 'shadow' ? 'shadow' : 'active',
+        });
+      }
+      const merged = Array.from(byId.values()).sort((a, b) => b.closedAtMs - a.closedAtMs).slice(0, 20);
+      this.recentClosedTrades.length = 0;
+      this.recentClosedTrades.push(...merged);
+    } catch {
+      // Non-fatal: minimal test stubs or transient DB read errors must not block startup
+    }
   }
 
   protected writeHeartbeat(now = Date.now()): void {

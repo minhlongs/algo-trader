@@ -87,6 +87,7 @@ export class StreamerMaintenance extends StreamerBrain {
     try {
       const res = await resolveOpenPaperTrades(this.store, { now });
       if (res.resolved > 0) {
+        this.hydrateRecentClosedBlotter();
         logger.info(`[SETTLE] Resolved ${res.resolved} open position(s) via CLOB API`);
       }
     } catch (err) {

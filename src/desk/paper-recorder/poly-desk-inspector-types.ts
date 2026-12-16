@@ -66,6 +66,11 @@ export interface UmaTrapFlag {
 }
 
 /** UMA resolution scan result: risk level, flags, and inferred theme. */
+/** Hard subjective UMA phrases that must NEVER be exempted, even for shadow sports boilerplate. */
+export const HARD_SUBJECTIVE_WORDING_RE = /\b(discretion|industry downturn|significant)\b/i;
+
+const SUBJECTIVE_WORDING_BOILERPLATE_RE = /\bconsensus of credible\b/i;
+
 export interface UmaResolutionScan {
   riskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
   flags: UmaTrapFlag[];
@@ -172,7 +177,7 @@ export function scanUmaResolutionTraps(
       detail: 'Composite basket or arithmetic index average — compute exact remaining-day math.',
     });
   }
-  if (/\b(discretion|consensus of credible|industry downturn|significant)\b/i.test(text)) {
+  if (HARD_SUBJECTIVE_WORDING_RE.test(text) || SUBJECTIVE_WORDING_BOILERPLATE_RE.test(text)) {
     flags.push({
       code: 'SUBJECTIVE_WORDING',
       detail: 'Contains discretionary/consensus phrasing — require wider margin of safety.',

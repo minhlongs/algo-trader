@@ -84,6 +84,7 @@ export class StreamerUniverse extends StreamerCore {
       this.fairValues.set(fv.condition_id.trim().toLowerCase(), fv);
     }
     this.syncOpenTradesCache();
+    this.hydrateRecentClosedBlotter();
   }
 
   protected syncOpenTradesCache(): void {
