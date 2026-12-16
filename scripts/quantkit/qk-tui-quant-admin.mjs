@@ -164,8 +164,14 @@ export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, com
     `${pal.muted}MKTS/OPEN${pal.reset} ${pal.text}${d.trackedMarkets ?? 0} mkts │ ${d.openTrades ?? 0} open │ Skip ${d.skipActive ?? 0}/${d.skipTotal ?? 0}${pal.reset}`,
     `${pal.muted}QWEN4 AI ${pal.reset} ${pal.text}${d.qwenCalibrations ?? 0} calibs │ Sniper ${d.sniperEntries ?? 0}${pal.reset}`,
   ];
+  const recentClosed = Array.isArray(d.blotter?.recentClosed) ? d.blotter.recentClosed.filter((t) => t && typeof t === 'object') : [];
+  const shadowWins = recentClosed.filter((t) => Number(t.pnlUsd ?? 0) > 0).length;
+  const shadowLosses = recentClosed.filter((t) => Number(t.pnlUsd ?? 0) < 0).length;
+  const shadowWlStr = recentClosed.length > 0
+    ? ` · Sh ${pal.green}${shadowWins}W${pal.reset}/${pal.red}${shadowLosses}L${pal.reset}`
+    : '';
   const rightBody = [
-    `${pal.muted}REALIZED ${pal.reset} ${pal.text}${pal.bold}$${fmtN(poly.realizedPnlUsd ?? 0)}${pal.reset} ${pal.muted}(N=${poly.resolvedN ?? 0}/30 · P0=${poly.p0Count ?? 0})${pal.reset}`,
+    `${pal.muted}REALIZED ${pal.reset} ${pal.text}${pal.bold}$${fmtN(poly.realizedPnlUsd ?? 0)}${pal.reset} ${pal.muted}(N=${poly.resolvedN ?? 0}/30${shadowWlStr}${pal.muted} · P0=${poly.p0Count ?? 0})${pal.reset}`,
     `${pal.muted}BRIER/CLV${pal.reset} ${pal.text}${poly.brier !== null && poly.brier !== undefined ? fmtN(poly.brier, 4) : 'n/a'}${pal.reset} ${pal.muted}(<0.20) │ CLV ${poly.avgClvBps !== null && poly.avgClvBps !== undefined ? `${fmtN(poly.avgClvBps, 1)}bp` : 'n/a'}${pal.reset}`,
     `${pal.muted}LIVE GATE${pal.reset} ${renderBar(poly.resolvedN ?? 0, 30, Math.max(8, (mCols[1] || width) - 26), pal)} ${poly.resolvedN ?? 0}/30`,
     `${pal.muted}ENGINE   ${pal.reset} ${pal.text}${engineStr}${pal.reset}`,

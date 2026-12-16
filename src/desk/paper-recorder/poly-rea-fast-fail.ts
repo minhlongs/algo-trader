@@ -47,6 +47,9 @@ const SPORTS_FLB_INCLUDE_RE =
 const SPORTS_PROP_CORE_RE = /\b(o\/u|over\/under|total goals|total points|handicap)\b/i;
 const SPORTS_SPREAD_RE = /(?:^|\s)spread\s*:|\bspread\b\s*(?:\([+-]?\d+(?:\.\d+)?\)|[+-]\d+(?:\.\d+)?)/i;
 const CRYPTO_CANDLE_RE = /(bitcoin|btc|ethereum|eth|solana|sol|xrp|doge).*(up or down)/i;
+const GENERIC_UP_DOWN_RE = /\bup or down\b/i;
+const COMMODITY_INTRADAY_NOISE_RE =
+  /\b(natural gas|wti crude|crude oil|brent crude|gold|silver|copper|platinum|palladium)\b.*(?:\b\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*[-–]\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|(?<!\$)\b(?:5|15)\s*m(?:in)?\b)/i;
 
 /** Classifier for sports O/U, spread, and handicap prop markets (excluded from both Bot 5 FLB and Qwen GPU calibration). */
 export function isSportsPropMarketQuestion(question: string): boolean {
@@ -93,9 +96,19 @@ export function parseCryptoCandleDurationSec(question: string): 300 | 900 | 3600
   return 3600;
 }
 
-/** True for any market excluded from Qwen 4 GPU calibration (0ms REA arms + sports O/U/Spread props). */
+/** True for any short-horizon Up/Down candle or intraday commodity noise market unsuitable for Qwen 4 calibration. */
+export function isShortHorizonNoiseMarketQuestion(question: string): boolean {
+  return GENERIC_UP_DOWN_RE.test(question) || COMMODITY_INTRADAY_NOISE_RE.test(question);
+}
+
+/** True for any market excluded from Qwen 4 GPU calibration (0ms REA arms, sports props, and short-horizon Up/Down candles). */
 export function isQwenGpuExcludedMarketQuestion(question: string): boolean {
-  return isSportsFlbMarketQuestion(question) || isCryptoCandleMarketQuestion(question) || isSportsPropMarketQuestion(question);
+  return (
+    isSportsFlbMarketQuestion(question) ||
+    isCryptoCandleMarketQuestion(question) ||
+    isSportsPropMarketQuestion(question) ||
+    isShortHorizonNoiseMarketQuestion(question)
+  );
 }
 
 /**

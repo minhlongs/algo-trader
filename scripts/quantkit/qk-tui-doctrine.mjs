@@ -20,6 +20,7 @@ export function deriveUnitPosture(u, nowMs = Date.now(), lang = 'bi') {
   const unit = u && typeof u === 'object' ? u : {};
   const isEn = lang === 'en';
   if (unit.killAllActive || unit.killFlag || unit.paused || unit.frozen || (Number(unit.anBinhUntilMs) > nowMs)) return { code: 'AN_BINH', label: isEn ? 'HOLD ($0)' : 'ÁN BINH ($0)', colorKey: 'muted' };
+  if (unit.policyDisabled && unit.trustLabel !== 'LIVE' && unit.trustLabel !== 'SYNC') return { code: 'STANDBY', label: isEn ? 'STANDBY (OFF)' : 'NGHỈ (TẮT)', colorKey: 'muted' };
   if (unit.trustLabel === 'STALE' || unit.trustLabel === 'DEAD') return { code: 'BLIND', label: isEn ? 'BLIND' : 'MẤT LIÊN LẠC', colorKey: 'red' };
   if ((Number(unit.openCount) || 0) > 0 && (Number(unit.p0Count) || 0) === 0) return { code: 'ACTIVE', label: isEn ? `ACTIVE (${unit.openCount})` : `XUẤT KÍCH (${unit.openCount})`, colorKey: 'green' };
   if ((Number(unit.probeCount) || 0) > 0) return { code: 'PROBE', label: isEn ? 'SHADOW PROBE' : 'THỬ HƯ THỰC', colorKey: 'accent' };
@@ -57,8 +58,8 @@ function buildUnitSnapshot(manifest, state, liveCtx, gates, trust, nowMs, lang) 
     const hf = liveCtx.hfDetail || {};
     const rec = hf.records || {};
     const posture = deriveUnitPosture({
-      killAllActive: state?.killAllActive, killFlag: hf.killFlag, openCount: hf.openPairsCount,
-      probeCount: hf.cycles, p0Count: gates.hf.p0, trustLabel: trust.hf.label,
+      killAllActive: state?.killAllActive, killFlag: hf.killFlag, policyDisabled: Boolean(hf.policyDisabled),
+      openCount: hf.openPairsCount, probeCount: hf.cycles, p0Count: gates.hf.p0, trustLabel: trust.hf.label,
     }, nowMs, lang);
     return {
       id, unitLabel: `${unitLabel} ${tabKey}`.trim(), roleCode, roleLabel, theater, posture,
@@ -74,7 +75,8 @@ function buildUnitSnapshot(manifest, state, liveCtx, gates, trust, nowMs, lang) 
     const cc = liveCtx.ccDetail || {};
     const posture = deriveUnitPosture({
       killAllActive: state?.killAllActive, frozen: state?.cashclaw?.frozenPaperLab !== false,
-      paused: cc.pauseFlag || cc.killSwitchTriggered, anBinhUntilMs: cc.anBinhUntilMs, trustLabel: trust.cc.label,
+      paused: cc.pauseFlag || cc.killSwitchTriggered, policyDisabled: Boolean(cc.policyDisabled),
+      anBinhUntilMs: cc.anBinhUntilMs, trustLabel: trust.cc.label,
     }, nowMs, lang);
     return {
       id, unitLabel: `${unitLabel} ${tabKey}`.trim(), roleCode, roleLabel, theater, posture,

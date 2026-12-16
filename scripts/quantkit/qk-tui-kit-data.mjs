@@ -224,6 +224,7 @@ export function loadHyperForestDetail(baseState, { repoRoot, env = process.env, 
   });
 
   const age = formatSyncAge(hf.heartbeat_ts_ms ?? null, nowMs, lang);
+  const policyDisabled = isLaunchAgentDisabled('com.hyperforest.metal', env);
   return {
     cycles: Number(hf.cycles ?? 0),
     seq: Number(hf.seq ?? 0),
@@ -231,12 +232,21 @@ export function loadHyperForestDetail(baseState, { repoRoot, env = process.env, 
     openPairs,
     openPairsCount: Object.keys(openPairs).length,
     killFlag,
+    policyDisabled,
     heartbeatTsMs: hf.heartbeat_ts_ms ?? null,
     heartbeatAgeText: age.text,
     heartbeatLevel: age.level,
     coins,
     records: recSummary,
   };
+}
+
+function isLaunchAgentDisabled(label, env = process.env) {
+  const home = env.HOME || os.homedir();
+  const agentsDir = env.QUANTKIT_LAUNCH_AGENTS_DIR || path.join(home, 'Library', 'LaunchAgents');
+  const activePlist = path.join(agentsDir, `${label}.plist`);
+  const disabledPlist = path.join(agentsDir, `${label}.plist.DISABLED`);
+  return !fs.existsSync(activePlist) && fs.existsSync(disabledPlist);
 }
 
 export function loadCashClawDetail(baseState, { repoRoot, env = process.env, nowMs = Date.now(), lang = 'bi' } = {}) {
@@ -282,11 +292,13 @@ export function loadCashClawDetail(baseState, { repoRoot, env = process.env, now
     fs.existsSync(path.join(ccStateDir, 'pause.flag')) ||
     Boolean(tbRepo && fs.existsSync(path.join(tbRepo, 'data', 'state', 'pause.flag')));
   const age = formatSyncAge(tel.updatedAtMs ?? null, nowMs, lang);
+  const policyDisabled = isLaunchAgentDisabled('com.cashclaw.metal', env);
 
   return {
     posture: String(tel.posture || 'PAPER_LAB'),
     killSwitchTriggered: Boolean(tel.killSwitchTriggered),
     pauseFlag,
+    policyDisabled,
     equityUsd: Number(tel.equityUsd ?? 0),
     peakEquityUsd: Number(posRoot.peakEquityUsd ?? tel.equityUsd ?? 0),
     equityAtUtcMidnight: Number(posRoot.equityAtUtcMidnight ?? 0),

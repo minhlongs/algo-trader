@@ -13,12 +13,13 @@ import {
 } from '../qk-tui-blotter.mjs';
 import { getPalette, readRuntimeWatermark } from '../qk-tui-bento.mjs';
 import { computeTuiBuildFingerprint, parseRestoredTuiState, resolveReloadCommand } from '../qk-tui.mjs';
-import { buildSeverityTape } from '../qk-tui-command.mjs';
+import { buildDataTrustBadges, buildSeverityTape } from '../qk-tui-command.mjs';
+import { deriveUnitPosture } from '../qk-tui-doctrine.mjs';
 import { createLiveTracker } from '../qk-tui-live.mjs';
 import { renderPolyHighQuantCanvas } from '../qk-tui-quant-admin.mjs';
 import { renderCashClawHighQuantCanvas, renderHyperForestHighQuantCanvas } from '../qk-tui-quant-kits.mjs';
 import { renderWarRoomCanvas } from '../qk-tui-war-room.mjs';
-import { loadPolyKitDetail } from '../qk-tui-kit-data.mjs';
+import { loadHyperForestDetail, loadPolyKitDetail } from '../qk-tui-kit-data.mjs';
 
 const QUANTKIT_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 
@@ -357,6 +358,77 @@ test('TUI auto-reload fingerprint tracks current symlink + sibling mjs, restores
     fs.writeFileSync(path.join(stateDir, 'fleet-agent.json'), JSON.stringify({ nodeId: 'mytho-01' }));
     const wm = readRuntimeWatermark(env);
     assert.equal(wm, 'mytho-01 · v1.4.2-bbb');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('War Room recognizes *.plist.DISABLED for HyperForestKit (STANDBY/DISABLED, not false DEAD/BLIND) and PolyKit REALIZED shows Shadow W/L', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-p0-disabled-'));
+  try {
+    const nowMs = Date.parse('2026-12-16T08:30:00Z');
+    const agentsDir = path.join(dir, 'Library', 'LaunchAgents');
+    const hfRepo = path.join(dir, 'hf-repo');
+    const hfDataDir = path.join(hfRepo, 'data', 'cross_venue_shadow');
+    fs.mkdirSync(agentsDir, { recursive: true });
+    fs.mkdirSync(hfDataDir, { recursive: true });
+    fs.writeFileSync(path.join(agentsDir, 'com.hyperforest.metal.plist.DISABLED'), '<plist/>');
+    fs.writeFileSync(path.join(hfDataDir, 'shadow_state.json'), JSON.stringify({
+      heartbeat_ts_ms: nowMs - 2 * 3600_000,
+      cycles: 42,
+      equity_usd: 500,
+      open_pairs: {},
+    }));
+
+    const env = { HOME: dir, HYPERFOREST_REPO_ROOT: hfRepo, QUANTKIT_LAUNCH_AGENTS_DIR: agentsDir, NO_COLOR: '1' };
+    const hfDetail = loadHyperForestDetail({}, { env, nowMs });
+    assert.equal(hfDetail.policyDisabled, true);
+
+    const trust = buildDataTrustBadges({}, { hfDetail }, nowMs);
+    assert.equal(trust.hf.label, 'DISABLED');
+    assert.equal(trust.hf.colorKey, 'muted');
+
+    const postureVi = deriveUnitPosture({ policyDisabled: true, trustLabel: trust.hf.label }, nowMs, 'vi');
+    assert.equal(postureVi.code, 'STANDBY');
+    assert.equal(postureVi.label, 'NGHỈ (TẮT)');
+    assert.equal(postureVi.colorKey, 'muted');
+
+    const postureEn = deriveUnitPosture({ policyDisabled: true, trustLabel: trust.hf.label }, nowMs, 'en');
+    assert.equal(postureEn.code, 'STANDBY');
+    assert.equal(postureEn.label, 'STANDBY (OFF)');
+
+    // Active plist present -> NOT policyDisabled -> stale heartbeat still reports DEAD / BLIND
+    fs.writeFileSync(path.join(agentsDir, 'com.hyperforest.metal.plist'), '<plist/>');
+    const hfActive = loadHyperForestDetail({}, { env, nowMs });
+    assert.equal(hfActive.policyDisabled, false);
+    const trustActive = buildDataTrustBadges({}, { hfDetail: hfActive }, nowMs);
+    assert.equal(trustActive.hf.label, 'DEAD');
+    const postureDead = deriveUnitPosture({ policyDisabled: false, trustLabel: trustActive.hf.label }, nowMs, 'en');
+    assert.equal(postureDead.code, 'BLIND');
+
+    // PolyKit REALIZED displays Shadow W/L when recentClosed is non-empty
+    const polyFrame = renderPolyHighQuantCanvas(
+      { nowMs, poly: { resolvedN: 0, realizedPnlUsd: 0, brier: null, avgClvBps: null, p0Count: 0 } },
+      {
+        mode: 'maker-only-daemon',
+        daemonVersion: '1.4.10',
+        daemonUpdatedAtMs: nowMs - 2000,
+        equityUsd: 1000,
+        equitySource: 'daemon',
+        blotter: {
+          openCount: 1,
+          openTotalMtmUsd: 0.2,
+          openTrades: [],
+          recentClosed: [
+            { id: 'c1', market: 'M1', side: 'YES', sizeUsd: 1, entryPrice: 0.65, pnlUsd: 0.54, closedAtMs: nowMs - 60_000 },
+            { id: 'c2', market: 'M2', side: 'YES', sizeUsd: 1, entryPrice: 0.70, pnlUsd: 0.43, closedAtMs: nowMs - 30_000 },
+            { id: 'c3', market: 'M3', side: 'NO', sizeUsd: 1, entryPrice: 0.62, pnlUsd: -1.0, closedAtMs: nowMs - 10_000 },
+          ],
+        },
+      },
+      { cols: 120, rows: 32, liveCtx: { live: { pulseOn: true, pulse: '● LIVE 1s', series: {} } }, env },
+    );
+    assert.ok(polyFrame.includes('Sh 2W/1L'), 'PolyKit REALIZED must display Shadow W/L counter when recentClosed is non-empty');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

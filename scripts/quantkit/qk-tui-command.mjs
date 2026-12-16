@@ -42,6 +42,16 @@ export function buildDataTrustBadges(state, liveCtx = {}, nowMs = Date.now()) {
   const ccD = liveCtx.ccDetail || {};
   const d = state?.dossier || {};
   const polyTrust = classifyAgeTrust(polyD.daemonUpdatedAtMs, nowMs);
+  const hfAgeTrust = classifyAgeTrust(hfD.heartbeatTsMs, nowMs);
+  const hfTrust = hfD.policyDisabled && (hfAgeTrust.label === 'STALE' || hfAgeTrust.label === 'DEAD' || hfAgeTrust.label === 'NONE')
+    ? { label: 'DISABLED', age: hfAgeTrust.age, colorKey: 'muted' }
+    : hfAgeTrust;
+  const ccAgeTrust = classifyAgeTrust(ccD.updatedAtMs, nowMs);
+  const ccTrust = state?.cashclaw?.frozenPaperLab !== false
+    ? { label: 'FROZEN', age: formatCompactAge(ccD.updatedAtMs, nowMs), colorKey: 'muted' }
+    : (ccD.policyDisabled && (ccAgeTrust.label === 'STALE' || ccAgeTrust.label === 'DEAD' || ccAgeTrust.label === 'NONE')
+      ? { label: 'DISABLED', age: ccAgeTrust.age, colorKey: 'muted' }
+      : ccAgeTrust);
   return {
     poly: polyTrust,
     hud: polyD.hudLegacyReplaced
@@ -49,11 +59,9 @@ export function buildDataTrustBadges(state, liveCtx = {}, nowMs = Date.now()) {
         ? { label: 'DAEMON', age: polyTrust.age, colorKey: 'accent' }
         : polyTrust)
       : classifyAgeTrust(polyD.hudUpdatedAtMs, nowMs),
-    hf: classifyAgeTrust(hfD.heartbeatTsMs, nowMs),
+    hf: hfTrust,
     dossier: classifyAgeTrust(d.generatedAtMs, nowMs),
-    cc: state?.cashclaw?.frozenPaperLab !== false
-      ? { label: 'FROZEN', age: formatCompactAge(ccD.updatedAtMs, nowMs), colorKey: 'muted' }
-      : classifyAgeTrust(ccD.updatedAtMs, nowMs),
+    cc: ccTrust,
   };
 }
 
