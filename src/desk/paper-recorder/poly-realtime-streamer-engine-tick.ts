@@ -46,7 +46,14 @@ export class StreamerTick extends StreamerExecution {
 
       trade.mtm_price = liqPrice;
       trade.mtm_pnl = mtmPnl;
-      trade.clv_bps = clvBps;
+      // Freeze persisted clv_bps inside the pre-expiry convergence window (30s for short candles,
+      // 5m for standard markets) so terminal 0.01/0.99 prints do not corrupt closing-line CLV.
+      const endMs = tm.endDateIso ? Date.parse(tm.endDateIso) : NaN;
+      const clvFreezeWindowMs = isCryptoCandleMarketQuestion(tm.question) ? 30_000 : 5 * 60_000;
+      const insidePreExpiryFreeze = Number.isFinite(endMs) && endMs - now <= clvFreezeWindowMs;
+      if (!insidePreExpiryFreeze || trade.clv_bps === null || trade.clv_bps === undefined) {
+        trade.clv_bps = clvBps;
+      }
       trade.mtm_updated_at = now;
 
       const maxProfit = shares - trade.size_usd;
@@ -170,8 +177,13 @@ export class StreamerTick extends StreamerExecution {
       this.trackAsync(this.evaluateBarrierBot(tm, now));
     }
 
-    // 3b. Bot 4: mo-money REA Crypto Candle Favorite Maker (0ms, $1 uncapped shadow)
-    if (tm.endDateIso && isCryptoCandleMarketQuestion(tm.question)) {
+    // 3b. Bot 4: mo-money REA Crypto Candle Favorite Maker — disabled by default until backed by
+    // real Binance kline.open vs live spot oracle (enable explicitly via POLYKIT_ENABLE_CRYPTO_CANDLE_BOT=true).
+    if (
+      process.env.POLYKIT_ENABLE_CRYPTO_CANDLE_BOT === 'true' &&
+      tm.endDateIso &&
+      isCryptoCandleMarketQuestion(tm.question)
+    ) {
       if (this.makerOnly) {
         try {
           if (tm.yesBestAsk !== null) {
@@ -331,6 +343,7 @@ export class StreamerTick extends StreamerExecution {
   }
 
   protected async evaluateCryptoCandleBot(tm: TrackedMarket, now: number): Promise<void> {
+    if (process.env.POLYKIT_ENABLE_CRYPTO_CANDLE_BOT !== 'true') return;
     if (!tm.endDateIso) return;
     const endMs = Date.parse(tm.endDateIso);
     if (!Number.isFinite(endMs)) return;
@@ -375,20 +388,21 @@ export class StreamerTick extends StreamerExecution {
         strategyArm: 'crypto-candle-favorite-maker',
         thesis: `[mo-money] ${candleDurationSec}s candle (${Math.round(remainingSec)}s left) ${side} fav passive limit=${sig.limitPrice.toFixed(2)} edge=${sig.edgeBps}bps`,
         triggerSource: 'ws-crypto-candle-maker',
-        hasPrimarySourceOracle: true,
+        hasPrimarySourceOracle: false,
       },
       now,
     );
   }
 
   protected override onUniverseSynced(now: number): void {
-    // Run an immediate 0ms sweep on tracked Sports FLB & Crypto Candle markets with a live Gamma book
+    // Run an immediate 0ms sweep on tracked Sports FLB (and opt-in Crypto Candle) markets with a live Gamma book
     // so Stage-2 shadow ambushes are placed without waiting passively for a WS price tick.
+    const candleEnabled = process.env.POLYKIT_ENABLE_CRYPTO_CANDLE_BOT === 'true';
     for (const tm of this.marketsByCondition.values()) {
       if (!tm.endDateIso) continue;
       if (isSportsFlbMarketQuestion(tm.question)) {
         this.trackAsync(this.evaluateSportsFlbBot(tm, now));
-      } else if (isCryptoCandleMarketQuestion(tm.question)) {
+      } else if (candleEnabled && isCryptoCandleMarketQuestion(tm.question)) {
         this.trackAsync(this.evaluateCryptoCandleBot(tm, now));
       }
     }
@@ -438,7 +452,7 @@ export class StreamerTick extends StreamerExecution {
         strategyArm: 'sports-flb-passive-maker',
         thesis: `[RN1-FLB] pre-match (${hoursToExpiry.toFixed(1)}h left) ${side} fav passive limit=${sig.limitPrice.toFixed(2)} edge=${sig.edgeBps}bps`,
         triggerSource: 'ws-sports-flb-maker',
-        hasPrimarySourceOracle: true,
+        hasPrimarySourceOracle: false,
       },
       now,
     );

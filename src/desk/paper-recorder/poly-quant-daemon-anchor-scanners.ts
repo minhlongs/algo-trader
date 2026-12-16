@@ -260,9 +260,12 @@ export async function runDaemonAnchorScanners(
         description = inspected.description || description;
         endDateIso = inspected.endDateIso;
       }
+      // Normalize marketMidPrice into YES probability space: when recommendedSide === 'NO',
+      // NegRisk/Monotonicity scanners emit marketMidPrice = noMid, so yesMid = 1 - noMid.
+      const yesMid = sig.recommendedSide === 'YES' ? sig.marketMidPrice : 1 - sig.marketMidPrice;
       const pYes = sig.recommendedSide === 'YES'
-        ? Math.min(0.98, Math.max(0.02, sig.marketMidPrice + sig.estimatedEdge))
-        : Math.min(0.98, Math.max(0.02, sig.marketMidPrice - sig.estimatedEdge));
+        ? Math.min(0.98, Math.max(0.02, yesMid + sig.estimatedEdge))
+        : Math.min(0.98, Math.max(0.02, yesMid - sig.estimatedEdge));
       if (!isValidProb(pYes)) continue;
       externalFairByCondition.set(sig.conditionId, { fairYes: pYes, updatedAt: now, source: 'negrisk-structural-arb' });
       const ok = await safeFireEntry(
@@ -279,7 +282,7 @@ export async function runDaemonAnchorScanners(
           strategyArm: 'negrisk-structural-arb',
           thesis: sig.alphaSummary.slice(0, 220),
           triggerSource: 'anchor-negrisk',
-          hasPrimarySourceOracle: true,
+          hasPrimarySourceOracle: false,
         },
         now,
         'NEGRISK',
