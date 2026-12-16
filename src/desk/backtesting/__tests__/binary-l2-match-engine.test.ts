@@ -201,4 +201,72 @@ describe('BinaryL2MatchEngine', () => {
 
     expect(runSimulation()).toEqual(runSimulation());
   });
+
+  it('surfaces activatedFills when a subsequent submitOrder advances past prior pending latency', () => {
+    const engine = new BinaryL2MatchEngine({ submitLatencyMs: 50 });
+    engine.updateBook({
+      timestampMs: 1000,
+      bids: [{ price: 0.40, size: 100 }],
+      asks: [{ price: 0.42, size: 100 }],
+    });
+
+    const first = engine.submitOrder({
+      id: 'ord-a',
+      side: 'BUY',
+      type: 'LIMIT',
+      price: 0.42,
+      size: 15,
+      timestampMs: 1000,
+    });
+    expect(first.status).toBe('PENDING');
+    expect(first.activatedFills).toEqual([]);
+
+    const second = engine.submitOrder({
+      id: 'ord-b',
+      side: 'BUY',
+      type: 'LIMIT',
+      price: 0.42,
+      size: 10,
+      timestampMs: 1060,
+    });
+    expect(second.status).toBe('PENDING');
+    expect(second.activatedFills).toHaveLength(1);
+    expect(second.activatedFills?.[0]?.orderId).toBe('ord-a');
+    expect(second.activatedFills?.[0]?.filledSize).toBe(15);
+    expect(second.activatedFills?.[0]?.timestampMs).toBe(1050);
+  });
+
+  it('accumulates BINARY_VARIANCE fee per swept level and emits crossed resting fills in FIFO order', () => {
+    const engine = new BinaryL2MatchEngine({ feeMode: 'BINARY_VARIANCE', binaryFeeRate: 0.04 });
+    engine.updateBook({
+      timestampMs: 100,
+      bids: [{ price: 0.20, size: 100 }],
+      asks: [
+        { price: 0.25, size: 50 },
+        { price: 0.75, size: 50 },
+      ],
+    });
+
+    const sweep = engine.submitOrder({
+      id: 'multi-var',
+      side: 'BUY',
+      type: 'LIMIT',
+      price: 0.75,
+      size: 100,
+      timestampMs: 100,
+    });
+    const exactPerLevelFee = 50 * 0.25 * 0.75 * 0.04 + 50 * 0.75 * 0.25 * 0.04;
+    const avgPriceFee = 100 * 0.5 * 0.5 * 0.04;
+    expect(sweep.fills[0]?.feeUsdc).toBeCloseTo(exactPerLevelFee, 10);
+    expect(sweep.fills[0]?.feeUsdc).toBeLessThan(avgPriceFee);
+
+    engine.submitOrder({ id: 'fifo-1', side: 'BUY', type: 'LIMIT', price: 0.20, size: 5, timestampMs: 101 });
+    engine.submitOrder({ id: 'fifo-2', side: 'BUY', type: 'LIMIT', price: 0.20, size: 5, timestampMs: 102 });
+    const crossed = engine.updateBook({
+      timestampMs: 103,
+      bids: [{ price: 0.19, size: 10 }],
+      asks: [{ price: 0.20, size: 50 }],
+    });
+    expect(crossed.map((f) => f.orderId)).toEqual(['fifo-1', 'fifo-2']);
+  });
 });

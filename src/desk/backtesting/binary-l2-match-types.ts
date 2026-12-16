@@ -50,6 +50,7 @@ export interface OrderSubmissionResult {
   readonly status: 'PENDING' | 'RESTING' | 'FILLED' | 'PARTIAL' | 'REJECTED' | 'CANCELLED';
   readonly reason?: string;
   readonly fills: readonly FillResult[];
+  readonly activatedFills?: readonly FillResult[];
 }
 
 export interface RestingOrder {

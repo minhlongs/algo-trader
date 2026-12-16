@@ -48,13 +48,8 @@ export class BinaryL2MatchEngine {
     this.binaryFeeRate = config.binaryFeeRate ?? 0;
   }
 
-  get nowMs(): number {
-    return this.currentNowMs;
-  }
-
-  getRestingOrders(): readonly RestingOrder[] {
-    return this.resting.map((o) => ({ ...o }));
-  }
+  get nowMs(): number { return this.currentNowMs; }
+  getRestingOrders(): readonly RestingOrder[] { return this.resting.map((o) => ({ ...o })); }
 
   private assertMonotonic(ts: number): void {
     if (!Number.isFinite(ts) || ts < this.currentNowMs) {
@@ -84,16 +79,19 @@ export class BinaryL2MatchEngine {
 
     const bestBid = this.bids[0]?.price;
     const bestAsk = this.asks[0]?.price;
-    for (let i = this.resting.length - 1; i >= 0; i--) {
-      const order = this.resting[i]!;
+    const remainingResting: RestingOrder[] = [];
+    for (const order of this.resting) {
       const crossed =
         (order.side === 'BUY' && bestAsk !== undefined && bestAsk <= order.price + EPS) ||
         (order.side === 'SELL' && bestBid !== undefined && bestBid >= order.price - EPS);
       if (crossed) {
         fills.push(this.makeFill(order.id, order.side, order.price, order.remainingSize, 'MAKER', this.currentNowMs));
-        this.resting.splice(i, 1);
+      } else {
+        remainingResting.push(order);
       }
     }
+    this.resting.length = 0;
+    this.resting.push(...remainingResting);
     return fills;
   }
 
@@ -101,14 +99,15 @@ export class BinaryL2MatchEngine {
     this.assertMonotonic(req.timestampMs);
     if (!isValidBinaryPrice(req.price)) return { orderId: req.id, status: 'REJECTED', reason: 'INVALID_PRICE', fills: [] };
     if (!isPositiveFinite(req.size)) return { orderId: req.id, status: 'REJECTED', reason: 'INVALID_SIZE', fills: [] };
-    this.advanceTo(req.timestampMs);
+    const pendingFills = this.advanceTo(req.timestampMs);
     const seq = ++this.seqCounter;
     if (this.submitLatencyMs > 0) {
       this.pending.push({ req, activateAtMs: req.timestampMs + this.submitLatencyMs, seq });
       this.pending.sort((a, b) => a.activateAtMs - b.activateAtMs || a.seq - b.seq);
-      return { orderId: req.id, status: 'PENDING', fills: [] };
+      return { orderId: req.id, status: 'PENDING', fills: [], activatedFills: pendingFills };
     }
-    return this.activateOrder(req, seq, req.timestampMs);
+    const result = this.activateOrder(req, seq, req.timestampMs);
+    return pendingFills.length > 0 ? { ...result, activatedFills: pendingFills } : result;
   }
 
   advanceTo(nowMs: number): FillResult[] {
@@ -170,6 +169,7 @@ export class BinaryL2MatchEngine {
     let remaining = req.size;
     let totalNotional = 0;
     let totalFilled = 0;
+    let totalFee = 0;
     for (const lvl of levels) {
       if (remaining <= EPS || !crosses(lvl.price)) break;
       const take = Math.min(lvl.size, remaining);
@@ -177,11 +177,12 @@ export class BinaryL2MatchEngine {
       remaining -= take;
       totalFilled += take;
       totalNotional += take * lvl.price;
+      totalFee += this.computeFee(lvl.price, take, 'TAKER');
     }
     while (levels.length > 0 && levels[0]!.size <= EPS) levels.shift();
 
     const fills: FillResult[] = totalFilled > EPS
-      ? [this.makeFill(req.id, req.side, totalNotional / totalFilled, totalFilled, 'TAKER', nowMs)]
+      ? [this.makeFill(req.id, req.side, totalNotional / totalFilled, totalFilled, 'TAKER', nowMs, totalFee)]
       : [];
     if (remaining <= EPS) return { orderId: req.id, status: 'FILLED', fills };
 
@@ -191,7 +192,7 @@ export class BinaryL2MatchEngine {
     return { orderId: req.id, status: totalFilled > EPS ? 'PARTIAL' : 'RESTING', fills };
   }
 
-  private makeFill(orderId: string, side: OrderSide, avgPrice: number, filledSize: number, liquiditySide: LiquiditySide, timestampMs: number): FillResult {
-    return { orderId, side, avgPrice, filledSize, feeUsdc: this.computeFee(avgPrice, filledSize, liquiditySide), liquiditySide, timestampMs };
+  private makeFill(orderId: string, side: OrderSide, avgPrice: number, filledSize: number, liquiditySide: LiquiditySide, timestampMs: number, feeUsdc = this.computeFee(avgPrice, filledSize, liquiditySide)): FillResult {
+    return { orderId, side, avgPrice, filledSize, feeUsdc, liquiditySide, timestampMs };
   }
 }

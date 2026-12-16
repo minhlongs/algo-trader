@@ -3,6 +3,7 @@ import { PreTradeRiskThrottler } from '../pre-trade-risk-throttler';
 import {
   CompositeRiskManagementPipeline,
   PreTradeThrottleRiskModel,
+  createPercentTarget,
   createQuantityTarget,
 } from '../../../shared/portfolio-targets';
 
@@ -121,5 +122,32 @@ describe('PreTradeRiskThrottler', () => {
     expect(result.auditTrail).toEqual([
       { model: 'PreTradeThrottleRiskModel', mutatedSymbols: ['YES_B'] },
     ]);
+  });
+
+  it('rejects position flips (+10 -> -5) in REDUCING state and fails closed on PERCENT targets', () => {
+    const throttler = new PreTradeRiskThrottler({
+      maxOrdersPerWindow: 10,
+      windowMs: 1000,
+      maxOrderNotionalUsdc: 1000,
+      maxTotalExposureUsdc: 5000,
+    });
+    throttler.setState('REDUCING');
+    const pipeline = new CompositeRiskManagementPipeline([
+      new PreTradeThrottleRiskModel(throttler, { priceBySymbol: { YES_A: 0.5, YES_B: 0.5 } }),
+    ]);
+
+    const flipResult = pipeline.run([createQuantityTarget('YES_A', -5)], {
+      nowMs: 1000,
+      positions: { YES_A: { quantity: 10, unrealizedPnlPct: 0 } },
+    });
+    expect(flipResult.targets[0]?.quantity).toBe(10);
+    expect(flipResult.targets[0]?.tag).toContain('risk:pre-trade-throttled:REDUCING_ONLY');
+
+    const percentResult = pipeline.run([createPercentTarget('YES_B', 0.25)], {
+      nowMs: 1001,
+      positions: { YES_B: { quantity: 10, unrealizedPnlPct: 0 } },
+    });
+    expect(percentResult.targets[0]?.quantity).toBe(0);
+    expect(percentResult.targets[0]?.tag).toContain('risk:pre-trade-throttled:UNSUPPORTED_TARGET_TYPE');
   });
 });

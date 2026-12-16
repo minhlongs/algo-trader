@@ -38,12 +38,21 @@ export class PreTradeThrottleRiskModel implements RiskManagementModel {
     }
 
     return targets.map((target) => {
+      if (target.targetType !== 'QUANTITY') {
+        const tagSuffix = 'risk:pre-trade-throttled:UNSUPPORTED_TARGET_TYPE';
+        return {
+          ...target,
+          quantity: 0,
+          tag: target.tag ? `${target.tag}|${tagSuffix}` : tagSuffix,
+        };
+      }
+
       const currentQty = context.positions[target.symbol]?.quantity ?? 0;
       const deltaQty = target.quantity - currentQty;
       if (deltaQty === 0) return target;
 
       const price = this.priceBySymbol[target.symbol] ?? this.defaultPrice;
-      const isReducing = Math.abs(target.quantity) < Math.abs(currentQty);
+      const isReducing = currentQty !== 0 && target.quantity * currentQty >= 0 && Math.abs(target.quantity) < Math.abs(currentQty);
       const check = this.throttler.checkOrder({
         price,
         size: Math.abs(deltaQty),
