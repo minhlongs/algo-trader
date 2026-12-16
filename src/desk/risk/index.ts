@@ -26,4 +26,5 @@ export * from './portfolio-rebalance-guard';
 export * from './poly-risk-types';
 export * from './poly-fail-closed-risk-engine';
 export * from './poly-kill-switch';
+export * from './pre-trade-risk-throttler';
 export * from '../../shared/persistence/file-store';
