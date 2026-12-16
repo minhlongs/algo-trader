@@ -16,6 +16,7 @@ import type {
 } from './optimizer-types';
 
 const FLOAT_PRECISION = 10;
+const MAX_AXIS_STEPS = 100_000;
 
 /** Round floating-point values to eliminate IEEE-754 drift (e.g. 0.1 + 0.2). */
 export function roundFloat(value: number, precision = FLOAT_PRECISION): number {
@@ -52,6 +53,11 @@ export function enumerateAxisValues(param: OptimizationStepParameter): number[] 
   const span = param.max - param.min;
   const tol = param.step * 1e-9;
   const steps = Math.floor((span + tol) / param.step);
+  if (steps > MAX_AXIS_STEPS) {
+    throw new RangeError(
+      `Parameter "${param.name}" axis length (${steps + 1}) exceeds safety cap (${MAX_AXIS_STEPS})`,
+    );
+  }
 
   for (let i = 0; i <= steps; i++) {
     const raw = param.min + i * param.step;
