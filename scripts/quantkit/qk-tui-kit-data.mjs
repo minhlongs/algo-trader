@@ -225,6 +225,9 @@ export function loadHyperForestDetail(baseState, { repoRoot, env = process.env, 
 
   const age = formatSyncAge(hf.heartbeat_ts_ms ?? null, nowMs, lang);
   const policyDisabled = isLaunchAgentDisabled('com.hyperforest.metal', env);
+  const riskState = hf.risk_state && typeof hf.risk_state === 'object' ? hf.risk_state : null;
+  const regimeHasDna = typeof hf.regime?.has_dna === 'boolean' ? hf.regime.has_dna : null;
+  const reconciliation = hf.reconciliation && typeof hf.reconciliation === 'object' ? hf.reconciliation : null;
   return {
     cycles: Number(hf.cycles ?? 0),
     seq: Number(hf.seq ?? 0),
@@ -238,6 +241,9 @@ export function loadHyperForestDetail(baseState, { repoRoot, env = process.env, 
     heartbeatLevel: age.level,
     coins,
     records: recSummary,
+    riskState,
+    regimeHasDna,
+    reconciliation,
   };
 }
 
@@ -293,6 +299,21 @@ export function loadCashClawDetail(baseState, { repoRoot, env = process.env, now
     Boolean(tbRepo && fs.existsSync(path.join(tbRepo, 'data', 'state', 'pause.flag')));
   const age = formatSyncAge(tel.updatedAtMs ?? null, nowMs, lang);
   const policyDisabled = isLaunchAgentDisabled('com.cashclaw.metal', env);
+  const runEventsPath = firstExistingPath([
+    path.join(ccStateDir, 'nautilus-run-events.jsonl'),
+    path.join(nodeDir, 'cc-nautilus-run-events.jsonl'),
+    path.join(nodeDir, 'nautilus-run-events.jsonl'),
+    tbRepo ? path.join(tbRepo, 'data', 'nautilus-run-events.jsonl') : null,
+  ].filter(Boolean));
+  const runEventRows = runEventsPath ? readJsonlTailCached(runEventsPath, 100) : [];
+  const lastRunEv = runEventRows.length > 0 ? runEventRows[runEventRows.length - 1] : null;
+  const runEvents = {
+    count: runEventRows.length,
+    latestType: lastRunEv ? String(lastRunEv.event || lastRunEv.type || lastRunEv.eventType || 'UNKNOWN') : null,
+    latestTs: lastRunEv
+      ? (lastRunEv.ts || lastRunEv.timestamp || (Number.isFinite(Number(lastRunEv.tsMs)) ? new Date(Number(lastRunEv.tsMs)).toISOString() : null))
+      : null,
+  };
 
   return {
     posture: String(tel.posture || 'PAPER_LAB'),
@@ -313,6 +334,7 @@ export function loadCashClawDetail(baseState, { repoRoot, env = process.env, now
     bots,
     regimeAdvisor,
     tickerHeartbeat,
+    runEvents,
   };
 }
 
