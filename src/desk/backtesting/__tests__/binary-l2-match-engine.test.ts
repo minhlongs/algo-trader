@@ -269,4 +269,101 @@ describe('BinaryL2MatchEngine', () => {
     });
     expect(crossed.map((f) => f.orderId)).toEqual(['fifo-1', 'fifo-2']);
   });
+
+  it('cancels pending and resting orders cleanly via cancelOrder', () => {
+    const engine = new BinaryL2MatchEngine({ submitLatencyMs: 50 });
+    engine.updateBook({
+      timestampMs: 100,
+      bids: [{ price: 0.40, size: 10 }],
+      asks: [{ price: 0.60, size: 10 }],
+    });
+
+    engine.submitOrder({ id: 'p-1', side: 'BUY', type: 'LIMIT', price: 0.40, size: 10, timestampMs: 100 });
+    expect(engine.cancelOrder('p-1')).toBe(true);
+    expect(engine.advanceTo(200)).toEqual([]);
+    expect(engine.getRestingOrders()).toEqual([]);
+
+    engine.submitOrder({ id: 'r-1', side: 'BUY', type: 'LIMIT', price: 0.40, size: 10, timestampMs: 200 });
+    engine.advanceTo(250);
+    expect(engine.getRestingOrders()).toHaveLength(1);
+    expect(engine.cancelOrder('r-1')).toBe(true);
+    expect(engine.getRestingOrders()).toHaveLength(0);
+    expect(engine.cancelOrder('non-existent')).toBe(false);
+  });
+
+  it('shares queue consumption across multiple resting orders at the same price level', () => {
+    const engine = new BinaryL2MatchEngine();
+    engine.updateBook({
+      timestampMs: 100,
+      bids: [{ price: 0.50, size: 50 }],
+      asks: [{ price: 0.55, size: 50 }],
+    });
+    engine.submitOrder({ id: 'o-1', side: 'BUY', type: 'LIMIT', price: 0.50, size: 10, timestampMs: 100 });
+    engine.submitOrder({ id: 'o-2', side: 'BUY', type: 'LIMIT', price: 0.50, size: 10, timestampMs: 101 });
+
+    // Trade of 65 consumes 50 shared queue, fills o-1 (10), and fills 5 of o-2
+    const fills = engine.onMarketTrade('SELL', 0.50, 65, 110);
+    expect(fills.map((f) => ({ id: f.orderId, size: f.filledSize }))).toEqual([
+      { id: 'o-1', size: 10 },
+      { id: 'o-2', size: 5 },
+    ]);
+    expect(engine.getRestingOrders()[0]?.remainingSize).toBe(5);
+  });
+
+  it('caps touch fills by available crossing liquidity while full-filling on strict cross', () => {
+    const engine = new BinaryL2MatchEngine();
+    engine.updateBook({
+      timestampMs: 100,
+      bids: [{ price: 0.50, size: 10 }],
+      asks: [{ price: 0.55, size: 10 }],
+    });
+    engine.submitOrder({ id: 'b-1', side: 'BUY', type: 'LIMIT', price: 0.50, size: 20, timestampMs: 100 });
+
+    // Touch at 0.50 with only 6 available -> partial fill of 6, 14 stays resting
+    const touchFills = engine.updateBook({
+      timestampMs: 110,
+      bids: [{ price: 0.49, size: 10 }],
+      asks: [{ price: 0.50, size: 6 }],
+    });
+    expect(touchFills).toHaveLength(1);
+    expect(touchFills[0]?.filledSize).toBe(6);
+    expect(engine.getRestingOrders()[0]?.remainingSize).toBe(14);
+
+    // Strict cross at 0.49 -> full fill of remaining 14
+    const strictFills = engine.updateBook({
+      timestampMs: 120,
+      bids: [{ price: 0.48, size: 10 }],
+      asks: [{ price: 0.49, size: 2 }],
+    });
+    expect(strictFills).toHaveLength(1);
+    expect(strictFills[0]?.filledSize).toBe(14);
+    expect(engine.getRestingOrders()).toHaveLength(0);
+  });
+
+  it('keeps shared queue synchronized across multi-trade sequences and prunes depleted touch levels', () => {
+    const engine = new BinaryL2MatchEngine();
+    engine.updateBook({
+      timestampMs: 100,
+      bids: [{ price: 0.50, size: 100 }],
+      asks: [{ price: 0.55, size: 50 }],
+    });
+    engine.submitOrder({ id: 'q-1', side: 'BUY', type: 'LIMIT', price: 0.50, size: 20, timestampMs: 100 });
+    engine.submitOrder({ id: 'q-2', side: 'BUY', type: 'LIMIT', price: 0.50, size: 30, timestampMs: 101 });
+
+    expect(engine.onMarketTrade('SELL', 0.50, 60, 110)).toEqual([]);
+    const fills2 = engine.onMarketTrade('SELL', 0.50, 70, 120);
+    expect(fills2.map((f) => ({ id: f.orderId, size: f.filledSize }))).toEqual([
+      { id: 'q-1', size: 20 },
+      { id: 'q-2', size: 10 },
+    ]);
+
+    // Exhaust top ask on touch fill, then POST_ONLY at 0.50 should rest cleanly (no zombie 0-size ask)
+    engine.updateBook({
+      timestampMs: 130,
+      bids: [{ price: 0.49, size: 10 }],
+      asks: [{ price: 0.50, size: 20 }, { price: 0.52, size: 10 }],
+    });
+    const postOnly = engine.submitOrder({ id: 'po-1', side: 'BUY', type: 'POST_ONLY', price: 0.50, size: 5, timestampMs: 131 });
+    expect(postOnly.status).toBe('RESTING');
+  });
 });

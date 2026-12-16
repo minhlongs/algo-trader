@@ -109,7 +109,8 @@ export class PolymarketSettlementListener extends EventEmitter {
       return { polled: 0, resolved: [], failed: [], pending: [] };
     }
     return this.resolveWatchlist.pollDue(nowMs, fetcher, (payload) => {
-      const outcomeIdx = payload.winningOutcome.trim().toUpperCase() === 'NO' ? 1 : 0;
+      const outcomeIdx =
+        payload.winningOutcomeIndex ?? (payload.winningOutcome.trim().toUpperCase() === 'NO' ? 1 : 0);
       this.handleMarketResolved({
         conditionId: payload.conditionId,
         winningOutcomeIndex: outcomeIdx,

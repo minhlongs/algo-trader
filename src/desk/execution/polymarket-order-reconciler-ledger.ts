@@ -15,6 +15,14 @@ import {
 } from './integer-micro-unit-fifo-ledger';
 import type { OrderLifecycleEvent, ReconciledOrderRecord } from './polymarket-order-reconciler';
 
+export interface SellDisposalRecord {
+  eventId: string;
+  orderId: string;
+  sharesMicro: number;
+  disposedLots: OpenLot[];
+  disposedCostMicro: number;
+}
+
 export interface FifoLedgerSnapshot {
   realizableCashMicro: number;
   realizedTradingPnlMicro: number;
@@ -23,6 +31,7 @@ export interface FifoLedgerSnapshot {
   settledRedemptionPnlMicro: number;
   totalTakerFeesPaidMicro: number;
   openLotsByToken: Record<string, OpenLot[]>;
+  sellDisposals?: SellDisposalRecord[];
 }
 
 export interface ReconcilerFifoSummary {
@@ -36,10 +45,7 @@ export interface ReconcilerFifoSummary {
   openCostBasisMicroByToken: Record<string, number>;
 }
 
-interface SellDisposalRecord {
-  eventId: string; orderId: string; sharesMicro: number; disposedLots: OpenLot[]; disposedCostMicro: number;
-}
-
+const MAX_SELL_DISPOSALS = 500;
 const sellDisposalsByLedger = new WeakMap<IntegerMicroUnitFifoLedger, SellDisposalRecord[]>();
 
 function previewFifoDisposal(ledger: IntegerMicroUnitFifoLedger, tokenId: string, sharesMicro: number) {
@@ -90,6 +96,9 @@ export function recordFillInFifoLedger(
   ledger.apply({ kind: 'sell', tokenId: order.tokenId, sharesMicro, priceMicro, feeMicro, rebateMicro, liquidityRewardMicro });
   const records = sellDisposalsByLedger.get(ledger) ?? [];
   records.push({ eventId: event.eventId, orderId: order.orderId, sharesMicro, disposedLots, disposedCostMicro });
+  if (records.length > MAX_SELL_DISPOSALS) {
+    records.splice(0, records.length - MAX_SELL_DISPOSALS);
+  }
   sellDisposalsByLedger.set(ledger, records);
 }
 
@@ -189,18 +198,45 @@ function consumeSellDisposal(
   if (!records || records.length === 0) return undefined;
   let idx = -1;
   if (originalEventId) {
-    idx = records.findIndex((r) => r.eventId === originalEventId && r.sharesMicro === sharesMicro);
+    idx = records.findIndex((r) => r.eventId === originalEventId && r.sharesMicro >= sharesMicro);
   }
   if (idx === -1) {
     for (let i = records.length - 1; i >= 0; i--) {
-      if (records[i]!.orderId === orderId && records[i]!.sharesMicro === sharesMicro) {
+      if (records[i]!.orderId === orderId && records[i]!.sharesMicro >= sharesMicro) {
         idx = i;
         break;
       }
     }
   }
   if (idx === -1) return undefined;
-  return records.splice(idx, 1)[0];
+  const record = records[idx]!;
+  if (record.sharesMicro === sharesMicro) {
+    return records.splice(idx, 1)[0];
+  }
+
+  let remaining = sharesMicro;
+  const takenLots: OpenLot[] = [];
+  let takenCostMicro = 0;
+  while (remaining > 0 && record.disposedLots.length > 0) {
+    const lot = record.disposedLots[0]!;
+    const take = Math.min(lot.sharesMicro, remaining);
+    const allocatedEntryFeeMicro = Math.floor((lot.entryFeeMicro * take) / lot.sharesMicro);
+    takenLots.push({ sharesMicro: take, priceMicro: lot.priceMicro, entryFeeMicro: allocatedEntryFeeMicro });
+    takenCostMicro += mulDivMicro(take, lot.priceMicro) + allocatedEntryFeeMicro;
+    lot.sharesMicro -= take;
+    lot.entryFeeMicro -= allocatedEntryFeeMicro;
+    if (lot.sharesMicro === 0) record.disposedLots.shift();
+    remaining -= take;
+  }
+  record.sharesMicro -= sharesMicro;
+  record.disposedCostMicro -= takenCostMicro;
+  return {
+    eventId: record.eventId,
+    orderId: record.orderId,
+    sharesMicro,
+    disposedLots: takenLots,
+    disposedCostMicro: takenCostMicro,
+  };
 }
 
 function ensureSufficientLots(
@@ -272,6 +308,14 @@ export function serializeFifoLedger(ledger: IntegerMicroUnitFifoLedger): FifoLed
   for (const [tokenId, lots] of ledger.openLots.entries()) {
     openLotsByToken[tokenId] = lots.map((lot) => ({ ...lot }));
   }
+  const disposals = sellDisposalsByLedger.get(ledger) ?? [];
+  const sellDisposals = disposals.slice(-MAX_SELL_DISPOSALS).map((r) => ({
+    eventId: r.eventId,
+    orderId: r.orderId,
+    sharesMicro: r.sharesMicro,
+    disposedLots: r.disposedLots.map((l) => ({ ...l })),
+    disposedCostMicro: r.disposedCostMicro,
+  }));
   return {
     realizableCashMicro: ledger.realizableCashMicro,
     realizedTradingPnlMicro: ledger.realizedTradingPnlMicro,
@@ -280,6 +324,7 @@ export function serializeFifoLedger(ledger: IntegerMicroUnitFifoLedger): FifoLed
     settledRedemptionPnlMicro: ledger.settledRedemptionPnlMicro,
     totalTakerFeesPaidMicro: ledger.totalTakerFeesPaidMicro,
     openLotsByToken,
+    sellDisposals,
   };
 }
 
@@ -300,6 +345,18 @@ export function hydrateFifoLedger(
     ledger.totalTakerFeesPaidMicro = fifoSnapshot.totalTakerFeesPaidMicro;
     for (const [tokenId, lots] of Object.entries(fifoSnapshot.openLotsByToken ?? {})) {
       if (lots.length > 0) ledger.openLots.set(tokenId, lots.map((l) => ({ ...l })));
+    }
+    if (Array.isArray(fifoSnapshot.sellDisposals) && fifoSnapshot.sellDisposals.length > 0) {
+      sellDisposalsByLedger.set(
+        ledger,
+        fifoSnapshot.sellDisposals.slice(-MAX_SELL_DISPOSALS).map((r) => ({
+          eventId: r.eventId,
+          orderId: r.orderId,
+          sharesMicro: r.sharesMicro,
+          disposedLots: r.disposedLots.map((l) => ({ ...l })),
+          disposedCostMicro: r.disposedCostMicro,
+        })),
+      );
     }
     return;
   }
