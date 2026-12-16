@@ -3,17 +3,19 @@
  *
  * Orchestrates the full pipeline:
  *   1. Accept live market prices + dependency graph from Phase 02
- *   2. Compute per-market edge (YES + NO price gap after fees)
- *   3. Build and solve ILP model
+ *   2. Compute per-market edge (YES + NO price gap after 2026 CLOB V2 parabolic fees)
+ *   3. Build and solve matched-leg ILP model
  *   4. Validate and return a MultiLegBasket ready for execution
- *
- * Optionally publishes candidates to NATS `signal.crossmarket.candidate`.
  */
 
 import { logger } from '../../shared/utils/logger';
 import type { DependencyGraph, MarketRelationship } from '../../shared/types/semantic-relationships';
 import { RelationType } from '../../shared/types/semantic-relationships';
 import type { MarketOpportunity, ILPSolverConfig, MultiLegBasket } from '../../shared/types/ilp-types';
+import {
+  calcTakerFeePerShare,
+  type PolymarketFeeSchedule,
+} from '../polymarket/polymarket-fee-calculator';
 import { solveILP } from './integer-programming-solver';
 import { buildValidatedBasket, formatBasketSummary } from './multi-leg-basket';
 import { buildSolverConfig } from './ilp-constraint-builder';
@@ -28,19 +30,46 @@ export interface MarketPrice {
   noPrice: number;
   /** Available liquidity in USDC */
   liquidity: number;
+  /** Optional market-specific CLOB V2 fee schedule (defaults to standard 2026 parabolic curve) */
+  feeSchedule?: PolymarketFeeSchedule;
 }
 
-// ── Edge computation ──────────────────────────────────────────────────────
-
-const POLYMARKET_FEE_RATE = 0.02;
+// ── Edge computation (2026 CLOB V2 Parabolic Fee Model) ───────────────────
 
 /**
- * Compute expected edge for a market.
- * Edge = (1 - yesPrice - noPrice) — the gap vs fair value of 1.0.
- * Positive edge = YES+NO < 1.0 → arbitrage profit after fees.
+ * Default 2026 CLOB V2 parabolic fee schedule (rate=0.04, exponent=1).
+ * At p=0.50: 0.04 * 0.25 = $0.01/share per leg; near extremes (p=0.05): $0.0019/share.
  */
-function computeEdge(price: MarketPrice): number {
-  return 1.0 - price.yesPrice - price.noPrice - POLYMARKET_FEE_RATE;
+export const DEFAULT_CLOB_V2_FEE_SCHEDULE: PolymarketFeeSchedule = Object.freeze({
+  exponent: 1,
+  rate: 0.04,
+  takerOnly: true,
+  rebateRate: 0.20,
+}) as PolymarketFeeSchedule;
+
+/**
+ * Compute combined CLOB V2 taker fee per matched YES+NO share pair.
+ */
+export function computeClobV2BinaryFee(
+  yesPrice: number,
+  noPrice: number,
+  schedule: PolymarketFeeSchedule = DEFAULT_CLOB_V2_FEE_SCHEDULE,
+): number {
+  return (
+    calcTakerFeePerShare(schedule, yesPrice) +
+    calcTakerFeePerShare(schedule, noPrice)
+  );
+}
+
+/**
+ * Compute expected net edge for a binary market using the 2026 CLOB V2 parabolic fee model.
+ * Edge = (1 - yesPrice - noPrice) - (takerFee(yesPrice) + takerFee(noPrice)).
+ * Positive edge = YES+NO < 1.0 after parabolic taker fees.
+ */
+export function computeEdge(price: MarketPrice): number {
+  const schedule = price.feeSchedule ?? DEFAULT_CLOB_V2_FEE_SCHEDULE;
+  const totalFee = computeClobV2BinaryFee(price.yesPrice, price.noPrice, schedule);
+  return 1.0 - price.yesPrice - price.noPrice - totalFee;
 }
 
 /** Convert raw prices to MarketOpportunity objects with computed edge */
@@ -64,11 +93,11 @@ function pricesToOpportunities(prices: MarketPrice[]): MarketOpportunity[] {
  */
 function applyCorrelationPenalties(
   opportunities: MarketOpportunity[],
-  graph: DependencyGraph
+  graph: DependencyGraph,
 ): MarketOpportunity[] {
   const mutualExclusionPairs = new Set<string>();
   const exclusions = graph.relationships.filter(
-    (r: MarketRelationship) => r.type === RelationType.MUTUAL_EXCLUSION && r.confidence > 0.7
+    (r: MarketRelationship) => r.type === RelationType.MUTUAL_EXCLUSION && r.confidence > 0.7,
   );
 
   for (const rel of exclusions) {
@@ -78,7 +107,6 @@ function applyCorrelationPenalties(
 
   return opportunities.map(op => {
     if (mutualExclusionPairs.has(op.marketId)) {
-      // Halve liquidity for mutually exclusive markets to reduce correlated exposure
       return { ...op, liquidity: op.liquidity * 0.5 };
     }
     return op;
@@ -103,9 +131,14 @@ export interface DetectorResult {
 export function detectCrossMarketArbitrage(
   prices: MarketPrice[],
   graph: DependencyGraph,
-  configOverrides: Partial<ILPSolverConfig> = {}
+  configOverrides: Partial<ILPSolverConfig> = {},
 ): DetectorResult {
-  const config = buildSolverConfig(configOverrides);
+  // Fees are already deducted via 2026 CLOB V2 parabolic fee model in computeEdge(),
+  // so default solver feeRate to 0 unless explicitly overridden by caller.
+  const config = buildSolverConfig({
+    feeRate: 0,
+    ...configOverrides,
+  });
 
   logger.info('[CrossMarketDetector] Starting detection', {
     markets: prices.length,
@@ -113,13 +146,13 @@ export function detectCrossMarketArbitrage(
     budget: config.budgetUsdc,
   });
 
-  // Step 1: Compute edge for all markets
+  // Step 1: Compute edge for all markets using CLOB V2 parabolic fees
   const opportunities = pricesToOpportunities(prices);
 
   // Step 2: Apply correlation penalties from dependency graph
   const adjusted = applyCorrelationPenalties(opportunities, graph);
 
-  // Step 3: Solve ILP
+  // Step 3: Solve matched-leg ILP
   const result = solveILP(adjusted, config);
 
   // Step 4: Validate and build basket
