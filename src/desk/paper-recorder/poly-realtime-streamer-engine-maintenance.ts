@@ -102,7 +102,7 @@ export class StreamerMaintenance extends StreamerBrain {
             this.marketsByCondition,
             this.externalFairByCondition,
             (c, ts) => this.fireEntryFromBot(c, ts),
-            { nowMs: now },
+            { nowMs: now, shardIndex: this.shardIndex, shardTotal: this.shardTotal },
           );
           const total = summary.weatherSubmitted + summary.negriskSubmitted + summary.crossVenueSubmitted;
           if (total > 0) {
@@ -135,6 +135,10 @@ export class StreamerMaintenance extends StreamerBrain {
       await this.refreshMarketUniverse(now);
     } catch (err) {
       logger.warn('[MAINT:ERR] market universe refresh failed (cycle continues)', errCtx(err));
+    }
+    if (now - this.lastWalCheckpointAt >= 30 * 60_000) {
+      this.lastWalCheckpointAt = now;
+      this.store.checkpointWal('TRUNCATE');
     }
     this.writeHeartbeat(now);
   }

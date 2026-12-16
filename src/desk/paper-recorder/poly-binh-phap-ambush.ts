@@ -7,7 +7,7 @@
  * ambush engine owns its own maintenance evaluation end-to-end.
  */
 
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import type { PaperTradeRow, SqlitePaperStore } from './sqlite-paper-store';
 import { computeWarPosture, resolveEffectiveBankrollUsd } from './poly-binh-phap-engine';
 import { validateThesisSideConsistency } from './poly-realtime-streamer-risk-guards';
@@ -215,46 +215,41 @@ export function placeMakerAmbush(
     }
   }
 
-  const db = new DatabaseSync(store.dbPath);
-  try {
-    db.exec('PRAGMA busy_timeout = 3000;');
-    ensureAmbushTable(db);
-    db.prepare("UPDATE poly_maker_ambushes SET status = 'expired' WHERE status = 'resting' AND expires_at <= ?").run(now);
+  const db = store.getDb();
+  ensureAmbushTable(db);
+  db.prepare("UPDATE poly_maker_ambushes SET status = 'expired' WHERE status = 'resting' AND expires_at <= ?").run(now);
 
-    // Avoid self-cancellation churn: keep existing non-stale resting order on same market+side+mode within 1 tick
-    const existing = db
-      .prepare(
-        "SELECT * FROM poly_maker_ambushes WHERE condition_id = ? AND side = ? AND mode = ? AND status = 'resting' AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
-      )
-      .get(input.conditionId, input.side, mode, now) as unknown as MakerAmbushRow | undefined;
-    if (existing && Math.abs(existing.limit_price - effectiveLimitPrice) <= AMBUSH_TICK_SIZE + 1e-9) {
-      return existing;
-    }
-
-    db.prepare(
-      "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE condition_id = ? AND mode = ? AND status = 'resting'",
-    ).run(input.conditionId, mode);
-
-    const id = `ambush-${now}-${Math.random().toString(36).slice(2, 6)}`;
-    const ttlMs =
-      input.ttlMinutes !== undefined
-        ? Math.max(5, input.ttlMinutes) * MS_PER_MIN
-        : computeAmbushTtlMs(input.hoursToExpiry);
-    const expiresAt = now + ttlMs;
-    db.prepare(
-      `INSERT INTO poly_maker_ambushes
-       (id, condition_id, question, token_id, side, limit_price, size_usd, est_prob_yes, confidence,
-        strategy_arm, theme, thesis, status, created_at, expires_at, filled_trade_id, mode)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'resting', ?, ?, NULL, ?)`,
-    ).run(
-      id, input.conditionId, input.question, input.tokenId, input.side, effectiveLimitPrice,
-      input.sizeUsd, input.estProbYes, input.confidence, input.strategyArm.toLowerCase(),
-      input.theme.toLowerCase(), input.thesis.trim(), now, expiresAt, mode,
-    );
-    return db.prepare('SELECT * FROM poly_maker_ambushes WHERE id = ?').get(id) as unknown as MakerAmbushRow;
-  } finally {
-    db.close();
+  // Avoid self-cancellation churn: keep existing non-stale resting order on same market+side+mode within 1 tick
+  const existing = db
+    .prepare(
+      "SELECT * FROM poly_maker_ambushes WHERE condition_id = ? AND side = ? AND mode = ? AND status = 'resting' AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
+    )
+    .get(input.conditionId, input.side, mode, now) as unknown as MakerAmbushRow | undefined;
+  if (existing && Math.abs(existing.limit_price - effectiveLimitPrice) <= AMBUSH_TICK_SIZE + 1e-9) {
+    return existing;
   }
+
+  db.prepare(
+    "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE condition_id = ? AND mode = ? AND status = 'resting'",
+  ).run(input.conditionId, mode);
+
+  const id = `ambush-${now}-${Math.random().toString(36).slice(2, 6)}`;
+  const ttlMs =
+    input.ttlMinutes !== undefined
+      ? Math.max(5, input.ttlMinutes) * MS_PER_MIN
+      : computeAmbushTtlMs(input.hoursToExpiry);
+  const expiresAt = now + ttlMs;
+  db.prepare(
+    `INSERT INTO poly_maker_ambushes
+     (id, condition_id, question, token_id, side, limit_price, size_usd, est_prob_yes, confidence,
+      strategy_arm, theme, thesis, status, created_at, expires_at, filled_trade_id, mode)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'resting', ?, ?, NULL, ?)`,
+  ).run(
+    id, input.conditionId, input.question, input.tokenId, input.side, effectiveLimitPrice,
+    input.sizeUsd, input.estProbYes, input.confidence, input.strategyArm.toLowerCase(),
+    input.theme.toLowerCase(), input.thesis.trim(), now, expiresAt, mode,
+  );
+  return db.prepare('SELECT * FROM poly_maker_ambushes WHERE id = ?').get(id) as unknown as MakerAmbushRow;
 }
 
 export function listMakerAmbushes(
@@ -263,43 +258,47 @@ export function listMakerAmbushes(
 ): MakerAmbushRow[] {
   const now = opts.nowMs ?? Date.now();
   const modeFilter = opts.mode ?? 'active';
-  const db = new DatabaseSync(store.dbPath);
-  try {
-    db.exec('PRAGMA busy_timeout = 3000;');
+  const db = store.getDb();
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+  if (!store.readOnly) {
     ensureAmbushTable(db);
     db.prepare("UPDATE poly_maker_ambushes SET status = 'expired' WHERE status = 'resting' AND expires_at <= ?").run(now);
-    const where: string[] = [];
-    const params: Array<string> = [];
-    if (opts.restingOnly) where.push("status = 'resting'");
-    if (modeFilter !== 'all') {
-      where.push('mode = ?');
-      params.push(modeFilter);
+  }
+  if (opts.restingOnly) {
+    where.push("status = 'resting'");
+    if (store.readOnly) {
+      where.push('expires_at > ?');
+      params.push(now);
     }
-    const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const limitClause = opts.restingOnly ? '' : ' LIMIT 30';
-    const sql = `SELECT * FROM poly_maker_ambushes ${whereClause} ORDER BY created_at DESC${limitClause}`;
+  }
+  if (modeFilter !== 'all') {
+    where.push('mode = ?');
+    params.push(modeFilter);
+  }
+  const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  const limitClause = opts.restingOnly ? '' : ' LIMIT 30';
+  const sql = `SELECT * FROM poly_maker_ambushes ${whereClause} ORDER BY created_at DESC${limitClause}`;
+  try {
     return db.prepare(sql).all(...params) as unknown as MakerAmbushRow[];
-  } finally {
-    db.close();
+  } catch (err) {
+    if (store.readOnly && err instanceof Error && /no such table/i.test(err.message)) {
+      return [];
+    }
+    throw err;
   }
 }
 
 function cancelRestingAmbush(store: SqlitePaperStore, id: string): boolean {
-  const db = new DatabaseSync(store.dbPath);
-  try {
-    db.exec('PRAGMA busy_timeout = 3000;');
-    const res = db.prepare("UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE id = ? AND status = 'resting'").run(id);
-    return Number(res.changes ?? 0) === 1;
-  } finally { db.close(); }
+  const db = store.getDb();
+  const res = db.prepare("UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE id = ? AND status = 'resting'").run(id);
+  return Number(res.changes ?? 0) === 1;
 }
 
 function repriceRestingAmbush(store: SqlitePaperStore, id: string, newLimitPrice: number): boolean {
-  const db = new DatabaseSync(store.dbPath);
-  try {
-    db.exec('PRAGMA busy_timeout = 3000;');
-    const res = db.prepare("UPDATE poly_maker_ambushes SET limit_price = ? WHERE id = ? AND status = 'resting'").run(newLimitPrice, id);
-    return Number(res.changes ?? 0) === 1;
-  } finally { db.close(); }
+  const db = store.getDb();
+  const res = db.prepare("UPDATE poly_maker_ambushes SET limit_price = ? WHERE id = ? AND status = 'resting'").run(newLimitPrice, id);
+  return Number(res.changes ?? 0) === 1;
 }
 
 // ─── ALPHA-04: Engine C maker-quote maintenance probe (best-effort) ───────────
@@ -370,27 +369,22 @@ export function makeAmbushMaintenanceProbe(
 }
 
 export function cancelPrunedArmAmbushes(store: SqlitePaperStore, strategyArm?: string): number {
-  const db = new DatabaseSync(store.dbPath);
-  try {
-    db.exec('PRAGMA busy_timeout = 3000;');
-    ensureAmbushTable(db);
-    if (strategyArm) {
-      const res = db
-        .prepare(
-          "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE status = 'resting' AND mode = 'active' AND strategy_arm = ?",
-        )
-        .run(strategyArm);
-      return Number(res.changes ?? 0);
-    }
+  const db = store.getDb();
+  ensureAmbushTable(db);
+  if (strategyArm) {
     const res = db
       .prepare(
-        "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE status = 'resting' AND mode = 'active' AND strategy_arm IN (SELECT name FROM poly_strategies WHERE status = 'pruned')",
+        "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE status = 'resting' AND mode = 'active' AND strategy_arm = ?",
       )
-      .run();
+      .run(strategyArm);
     return Number(res.changes ?? 0);
-  } finally {
-    db.close();
   }
+  const res = db
+    .prepare(
+      "UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE status = 'resting' AND mode = 'active' AND strategy_arm IN (SELECT name FROM poly_strategies WHERE status = 'pruned')",
+    )
+    .run();
+  return Number(res.changes ?? 0);
 }
 
 export async function sweepAndFillMakerAmbushes(
@@ -489,11 +483,9 @@ export async function sweepAndFillMakerAmbushes(
     const open = store.list({ status: 'open', mode: ambMode, limit: ambMode === 'shadow' ? 200 : 100 });
     const strat = store.getStrategy(amb.strategy_arm);
     if ((ambMode === 'active' && strat?.status === 'pruned') || open.some((t) => t.market_id === amb.condition_id)) {
-      const db = new DatabaseSync(store.dbPath);
-      try {
-        db.exec('PRAGMA busy_timeout = 3000;');
-        db.prepare("UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE id = ? AND status = 'resting'").run(amb.id);
-      } finally { db.close(); }
+      store.getDb()
+        .prepare("UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE id = ? AND status = 'resting'")
+        .run(amb.id);
       continue;
     }
     if (ambMode === 'active') {
@@ -506,13 +498,10 @@ export async function sweepAndFillMakerAmbushes(
     }
 
     const tradeId = `paper-${now}-${Math.random().toString(36).slice(2, 7)}`;
-    const db = new DatabaseSync(store.dbPath);
-    let claimed = false;
-    try {
-      db.exec('PRAGMA busy_timeout = 3000;');
-      const res = db.prepare("UPDATE poly_maker_ambushes SET status = 'filled', filled_trade_id = ? WHERE id = ? AND status = 'resting'").run(tradeId, amb.id);
-      claimed = Number(res.changes ?? 0) === 1;
-    } finally { db.close(); }
+    const claimRes = store.getDb()
+      .prepare("UPDATE poly_maker_ambushes SET status = 'filled', filled_trade_id = ? WHERE id = ? AND status = 'resting'")
+      .run(tradeId, amb.id);
+    const claimed = Number(claimRes.changes ?? 0) === 1;
     if (!claimed) continue;
 
     try {
@@ -533,8 +522,9 @@ export async function sweepAndFillMakerAmbushes(
         theme: amb.theme, takerFee: 0, slippageBps: 0, mode: ambMode, createdAt: now,
       });
     } catch (err) {
-      const rb = new DatabaseSync(store.dbPath);
-      try { rb.prepare("UPDATE poly_maker_ambushes SET status = 'resting', filled_trade_id = NULL WHERE id = ?").run(amb.id); } finally { rb.close(); }
+      store.getDb()
+        .prepare("UPDATE poly_maker_ambushes SET status = 'resting', filled_trade_id = NULL WHERE id = ?")
+        .run(amb.id);
       throw err;
     }
     const row = store.get(tradeId);

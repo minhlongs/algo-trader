@@ -90,6 +90,7 @@ export class StreamerCore {
   protected readonly barrierBrainCooldown = new Map<string, number>();
   protected readonly externalFairByCondition = new Map<string, { fairYes: number; updatedAt: number; source: string }>();
   protected lastAnchorScanAt = 0;
+  protected lastWalCheckpointAt = 0;
   protected readonly seenHeadlines = new Map<string, Set<string>>();
 
   protected readonly brainQueue: BrainTask[] = [];
@@ -112,6 +113,7 @@ export class StreamerCore {
   protected earlyExitsCount = 0;
 
   protected timers: ReturnType<typeof setInterval>[] = [];
+  protected polyPingTimer: ReturnType<typeof setInterval> | null = null;
   protected reconnectPolyTimer: ReturnType<typeof setTimeout> | null = null;
   protected reconnectBinanceTimer: ReturnType<typeof setTimeout> | null = null;
   private cachedStoreStats: { totalPnl: number; resolvedCount: number; fetchedAtMs: number } = {
@@ -370,6 +372,10 @@ export class StreamerCore {
     this.stopped = true;
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
+    if (this.polyPingTimer) {
+      clearInterval(this.polyPingTimer);
+      this.polyPingTimer = null;
+    }
     if (this.reconnectPolyTimer) clearTimeout(this.reconnectPolyTimer);
     if (this.reconnectBinanceTimer) clearTimeout(this.reconnectBinanceTimer);
     // D2 follow-up (review MEDIUM): the flush must never abort shutdown — a
@@ -401,7 +407,7 @@ export class StreamerCore {
     if (this.polyWs?.readyState === WebSocket.OPEN) {
       for (let i = 0; i < clean.length; i += 50) {
         const chunk = clean.slice(i, i + 50);
-        this.polyWs.send(JSON.stringify({ assets_ids: chunk, type: 'market' }));
+        this.polyWs.send(JSON.stringify({ assets_ids: chunk, type: 'market', operation: 'subscribe' }));
       }
     }
   }

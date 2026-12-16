@@ -84,7 +84,12 @@ export class SqlitePaperStore {
     migrateColumns(this.db);
   }
 
-  /** Expose underlying SQLite handle for read-only guard/postmortem queries. */
+  /** True when the store was opened in read-only mode (callers must skip DDL/writes). */
+  get readOnly(): boolean {
+    return this.isReadOnly;
+  }
+
+  /** Expose the shared SQLite handle for co-located recorder tables and read-only guard/postmortem queries. */
   getDb(): DatabaseSync {
     return this.db;
   }
@@ -243,14 +248,18 @@ export class SqlitePaperStore {
     return computeStats(rows);
   }
 
-  close(): void {
-    if (!this.isReadOnly) {
-      try {
-        this.db.exec('PRAGMA wal_checkpoint(PASSIVE);');
-      } catch {
-        // Non-fatal: another reader may hold a snapshot
-      }
+  /** Run a safe WAL checkpoint (default TRUNCATE) so long-running 24/7 daemons keep the -wal file bounded. */
+  checkpointWal(mode: 'PASSIVE' | 'TRUNCATE' = 'TRUNCATE'): void {
+    if (this.isReadOnly) return;
+    try {
+      this.db.exec(`PRAGMA wal_checkpoint(${mode});`);
+    } catch {
+      // Non-fatal: another reader may hold a snapshot
     }
+  }
+
+  close(): void {
+    this.checkpointWal('PASSIVE');
     this.db.close();
   }
 }

@@ -7,6 +7,7 @@
  * poly-realtime-streamer-engine.ts.
  */
 import { fetchBinance1mSigma, fetchClobMarketMeta } from './poly-realtime-streamer-ws';
+import { listMakerAmbushes } from './poly-binh-phap-ambush';
 import { fetchLiquidBinaryMarkets, type GammaBinaryMarket } from './qwen-batch-runner';
 import { inferMarketTheme } from './poly-desk-inspector';
 import {
@@ -211,6 +212,7 @@ export class StreamerUniverse extends StreamerCore {
     const extraCandles = ordered
       .filter((m) => !selectedIds.has(m.conditionId) && isCryptoCandleMarketQuestion(m.question))
       .slice(0, RESERVED_CRYPTO_CANDLE_SLOTS);
+    for (const m of extraCandles) selectedIds.add(m.conditionId);
 
     for (const m of [...coreSelection, ...extraSports, ...extraCandles]) {
       if (m.yesTokenId && m.noTokenId) {
@@ -243,20 +245,33 @@ export class StreamerUniverse extends StreamerCore {
       );
     }
 
-    // Prune expired markets (no open trade) so 24/7 operation never leaks memory or stale tokens
-    const openTradeMarkets = new Set<string>();
-    for (const t of this.openTrades.values()) openTradeMarkets.add(t.market_id);
+    // Prune expired markets AND markets dropped from the active Gamma selection
+    // (preserving any market with an open trade or resting maker ambush) so 24/7 operation stays bounded.
+    const protectedMarkets = new Set<string>();
+    for (const t of this.openTrades.values()) protectedMarkets.add(t.market_id);
+    try {
+      for (const a of listMakerAmbushes(this.store, { restingOnly: true, nowMs: now, mode: 'all' })) {
+        protectedMarkets.add(a.condition_id);
+      }
+    } catch {
+      // Non-fatal: fall back to openTrades protection only
+    }
+    const hasFreshSelection = selectedIds.size > 0;
     for (const [cid, tm] of this.marketsByCondition.entries()) {
-      if (openTradeMarkets.has(cid)) continue;
-      if (tm.endDateIso) {
+      if (protectedMarkets.has(cid)) continue;
+      let shouldEvict = hasFreshSelection && !selectedIds.has(cid);
+      if (!shouldEvict && tm.endDateIso) {
         const endMs = Date.parse(tm.endDateIso);
         if (Number.isFinite(endMs) && endMs < now - 60_000) {
-          this.marketsByCondition.delete(cid);
-          this.tokenToMarket.delete(tm.yesTokenId);
-          this.tokenToMarket.delete(tm.noTokenId);
-          this.subscribedTokens.delete(tm.yesTokenId);
-          this.subscribedTokens.delete(tm.noTokenId);
+          shouldEvict = true;
         }
+      }
+      if (shouldEvict) {
+        this.marketsByCondition.delete(cid);
+        this.tokenToMarket.delete(tm.yesTokenId);
+        this.tokenToMarket.delete(tm.noTokenId);
+        this.subscribedTokens.delete(tm.yesTokenId);
+        this.subscribedTokens.delete(tm.noTokenId);
       }
     }
 

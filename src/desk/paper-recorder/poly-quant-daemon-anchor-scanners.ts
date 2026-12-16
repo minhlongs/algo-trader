@@ -16,6 +16,7 @@ import type { MakerAmbushRow } from './poly-binh-phap-types';
 import { evaluateScoutCrossVenueTransfer } from './poly-cross-venue-scout';
 import { inspectMarketLive } from './poly-desk-inspector';
 import { loadKalshiOpenMarkets, matchKalshiMarket, type KalshiMarketLite } from './poly-intel-kalshi';
+import { matchesMarketShard } from './poly-realtime-streamer-engine-universe';
 import type { BatchBooksFetcher, EntryCandidate, EntryOutcome, TrackedMarket } from './poly-realtime-streamer-types';
 import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
 import { runWeatherMetarAlphaScan } from './poly-weather-oracle-scan';
@@ -191,10 +192,12 @@ export async function runDaemonAnchorScanners(
   marketsByCondition: ReadonlyMap<string, TrackedMarket>,
   externalFairByCondition: Map<string, ExternalFairEntry>,
   fireEntry: (c: EntryCandidate, now: number) => Promise<EntryOutcome>,
-  opts: { nowMs?: number; deps?: AnchorScannerDeps } = {},
+  opts: { nowMs?: number; deps?: AnchorScannerDeps; shardIndex?: number; shardTotal?: number } = {},
 ): Promise<AnchorScanSummary> {
   const now = opts.nowMs ?? Date.now();
   const deps = opts.deps ?? {};
+  const shardIndex = opts.shardIndex ?? 0;
+  const shardTotal = opts.shardTotal ?? 1;
   let weatherSubmitted = 0;
   let negriskSubmitted = 0;
   let crossVenueSubmitted = 0;
@@ -206,6 +209,7 @@ export async function runDaemonAnchorScanners(
       : runWeatherMetarAlphaScan({ nowMs: now, minEdgeBps: 500, maxSignals: 6 }));
     for (const sig of report.signals) {
       if (!sig.yesTokenId || !sig.noTokenId || !isValidProb(sig.modelProbYes)) continue;
+      if (shardTotal > 1 && !matchesMarketShard(sig.conditionId, shardIndex, shardTotal)) continue;
       externalFairByCondition.set(sig.conditionId, { fairYes: sig.modelProbYes, updatedAt: now, source: 'weather-metar' });
       const ok = await safeFireEntry(
         fireEntry,
@@ -240,6 +244,7 @@ export async function runDaemonAnchorScanners(
     const inspect = deps.marketInspector ?? inspectMarketLive;
     for (const sig of report.signals) {
       if (sig.strategyArm !== 'negrisk-structural-arb') continue;
+      if (shardTotal > 1 && !matchesMarketShard(sig.conditionId, shardIndex, shardTotal)) continue;
       if (sig.alreadyOpen || sig.onCooldown || sig.themeCapped) continue;
       if (!Number.isFinite(sig.marketMidPrice) || !Number.isFinite(sig.estimatedEdge) || sig.estimatedEdge <= 0) continue;
       const tm = marketsByCondition.get(sig.conditionId);

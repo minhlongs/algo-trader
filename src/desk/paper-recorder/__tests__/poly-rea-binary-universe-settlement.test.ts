@@ -12,10 +12,11 @@ import {
   resolveBinaryTokenIds,
 } from '../poly-rea-fast-fail';
 import { matchesMarketShard } from '../poly-realtime-streamer-engine-universe';
-import { buildDaemonAmbushProbes } from '../poly-quant-daemon-anchor-scanners';
-import { listMakerAmbushes } from '../poly-binh-phap-ambush';
+import { buildDaemonAmbushProbes, runDaemonAnchorScanners } from '../poly-quant-daemon-anchor-scanners';
+import { attemptMakerOnlyDaemonEntry } from '../poly-quant-daemon-maker-router';
+import { listMakerAmbushes, placeMakerAmbush } from '../poly-binh-phap-ambush';
 import type { MakerAmbushRow } from '../poly-binh-phap-types';
-import type { TrackedMarket } from '../poly-realtime-streamer-types';
+import type { EntryCandidate, TrackedMarket } from '../poly-realtime-streamer-types';
 import { parseGammaMarkets } from '../qwen-batch-runner-gamma';
 import { PolyRealtimeStreamer } from '../poly-realtime-streamer-engine';
 import { SqlitePaperStore } from '../sqlite-paper-store';
@@ -423,6 +424,250 @@ describe('REA Binary Universe & Positional Settlement', () => {
       expect(tokens.has('exp-n')).toBe(false);
       expect(subscribed.has('exp-y')).toBe(false);
       expect(subscribed.has('exp-n')).toBe(false);
+    } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('runDaemonAnchorScanners shards weather-metar & negrisk across 2 nodes with zero overlap', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-anchor-shard-'));
+    const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
+    const now = Date.parse('2026-12-16T03:00:00Z');
+    try {
+      const ids = Array.from({ length: 12 }, (_, i) => `0xweather-${i.toString(16).padStart(4, '0')}`);
+      const negIds = Array.from({ length: 10 }, (_, i) => `0xnegrisk-${i.toString(16).padStart(4, '0')}`);
+      const weatherSignals = ids.map((cid) => ({
+        conditionId: cid,
+        question: `High temp in NYC ${cid}?`,
+        city: 'NYC',
+        icao: 'KLGA',
+        targetDateIso: '2026-12-17',
+        bucketLabel: '50-51F',
+        yesTokenId: `${cid}-y`,
+        noTokenId: `${cid}-n`,
+        modelProbYes: 0.75,
+        marketYesPrice: 0.55,
+        edgeBps: 2000,
+        edgeKind: 'ENSEMBLE_EDGE' as const,
+        ensembleMean: 50.5,
+        unit: 'F' as const,
+      }));
+      const negriskSignals = negIds.map((cid) => ({
+        conditionId: cid,
+        question: `NegRisk bucket ${cid}?`,
+        eventTitle: 'NegRisk Test Event',
+        strategyArm: 'negrisk-structural-arb',
+        recommendedSide: 'YES' as const,
+        marketMidPrice: 0.55,
+        estimatedEdge: 0.12,
+        alphaSummary: 'NegRisk structural overround',
+        alreadyOpen: false,
+        onCooldown: false,
+        themeCapped: false,
+      }));
+      const marketMap = new Map<string, TrackedMarket>();
+      for (const cid of negIds) {
+        marketMap.set(cid, {
+          conditionId: cid,
+          question: `NegRisk bucket ${cid}?`,
+          description: 'NegRisk bucket',
+          endDateIso: '2026-12-20T00:00:00Z',
+          yesTokenId: `${cid}-y`,
+          noTokenId: `${cid}-n`,
+          theme: 'politics',
+          volume24hr: 50_000,
+          liquidity: 20_000,
+          yesBestBid: 0.54,
+          yesBestAsk: 0.56,
+          noBestBid: 0.44,
+          noBestAsk: 0.46,
+          lastMid: 0.55,
+          lastUpdateAt: now,
+          midHistory: [],
+          barrierSpec: null,
+          headlines: [],
+        });
+      }
+      const seen0: string[] = [];
+      const seen1: string[] = [];
+      const deps = {
+        weatherScanner: async () => ({
+          generatedAtIso: new Date(now).toISOString(),
+          scannedMarkets: weatherSignals.length,
+          signals: weatherSignals,
+        }),
+        westernScanner: async () => ({
+          generatedAtIso: new Date(now).toISOString(),
+          scannedEvents: 1,
+          signals: negriskSignals,
+        }),
+        kalshiLoader: async () => [],
+      };
+      await runDaemonAnchorScanners(
+        store,
+        marketMap,
+        new Map(),
+        async (c: EntryCandidate) => {
+          seen0.push(c.conditionId);
+          return { entered: true, tradeId: c.conditionId, mode: 'active', side: 'YES', sizeUsd: 20, effPrice: 0.55, netEdge: 0.2, slippageBps: 0, takerFeeRate: 0 };
+        },
+        { nowMs: now, deps: deps as unknown as Parameters<typeof runDaemonAnchorScanners>[4]['deps'], shardIndex: 0, shardTotal: 2 },
+      );
+      await runDaemonAnchorScanners(
+        store,
+        marketMap,
+        new Map(),
+        async (c: EntryCandidate) => {
+          seen1.push(c.conditionId);
+          return { entered: true, tradeId: c.conditionId, mode: 'active', side: 'YES', sizeUsd: 20, effPrice: 0.55, netEdge: 0.2, slippageBps: 0, takerFeeRate: 0 };
+        },
+        { nowMs: now, deps: deps as unknown as Parameters<typeof runDaemonAnchorScanners>[4]['deps'], shardIndex: 1, shardTotal: 2 },
+      );
+      const overlap = seen0.filter((id) => seen1.includes(id));
+      expect(overlap).toEqual([]);
+      expect(seen0.length + seen1.length).toBe(ids.length + negIds.length);
+      expect(seen0.some((id) => id.startsWith('0xweather-'))).toBe(true);
+      expect(seen1.some((id) => id.startsWith('0xweather-'))).toBe(true);
+      expect(seen0.some((id) => id.startsWith('0xnegrisk-'))).toBe(true);
+      expect(seen1.some((id) => id.startsWith('0xnegrisk-'))).toBe(true);
+    } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips ws-price-shock P1 Qwen enqueue for barrierSpec markets, evicts dropped markets unless resting ambush exists, and deduplicates existing ambush entries', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-p0-hardening-'));
+    const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
+    const now = Date.parse('2026-12-16T04:00:00Z');
+    try {
+      // 1. Barrier market must NOT enqueue ws-price-shock P1 Qwen task
+      const engine = new PolyRealtimeStreamer(store, {
+        maxMarkets: 2,
+        makerOnly: true,
+        marketFetcher: async () => [
+          {
+            conditionId: '0xkeep-1',
+            question: 'Will Fed cut rates in January?',
+            description: 'Macro event',
+            yesPrice: 0.6,
+            noPrice: 0.4,
+            volume24hr: 100_000,
+            liquidity: 50_000,
+            endDateIso: '2026-12-20T00:00:00Z',
+            bestBid: 0.59,
+            bestAsk: 0.61,
+            spread: 0.02,
+            yesTokenId: 'k1-y',
+            noTokenId: 'k1-n',
+          },
+        ],
+      });
+      const brainQueue = (engine as unknown as { brainQueue: Array<{ conditionId: string; reason: string }> }).brainQueue;
+      const onTick = (engine as unknown as { onMarketTick: (tm: TrackedMarket, t: number) => void }).onMarketTick.bind(engine);
+      onTick(
+        {
+          conditionId: '0xbtc-barrier',
+          question: 'Will Bitcoin dip to $43,000 on December 16?',
+          description: 'Binance BTCUSDT',
+          endDateIso: '2026-12-17T00:00:00Z',
+          yesTokenId: 'btc-y',
+          noTokenId: 'btc-n',
+          theme: 'crypto',
+          volume24hr: 500_000,
+          liquidity: 100_000,
+          yesBestBid: 0.6,
+          yesBestAsk: 0.62,
+          noBestBid: 0.38,
+          noBestAsk: 0.4,
+          lastMid: 0.66,
+          lastUpdateAt: now,
+          midHistory: [
+            { ts: now - 60_000, mid: 0.6 },
+            { ts: now, mid: 0.66 },
+          ],
+          barrierSpec: { asset: 'BTC', strike: 43_000, direction: 'BELOW', hoursLeft: 20, isTouchBarrier: true },
+          headlines: [],
+        },
+        now,
+      );
+      expect(brainQueue.some((t) => t.conditionId === '0xbtc-barrier' && t.reason.includes('ws-price-shock'))).toBe(false);
+
+      // 2. Dropped market without ambush is evicted; dropped market WITH resting ambush is preserved
+      const tracked = (engine as unknown as { marketsByCondition: Map<string, TrackedMarket> }).marketsByCondition;
+      const baseTm = (cid: string): TrackedMarket => ({
+        conditionId: cid,
+        question: `Market ${cid}`,
+        description: '',
+        endDateIso: '2026-12-25T00:00:00Z',
+        yesTokenId: `${cid}-y`,
+        noTokenId: `${cid}-n`,
+        theme: 'macro',
+        volume24hr: 10_000,
+        liquidity: 10_000,
+        yesBestBid: 0.6,
+        yesBestAsk: 0.62,
+        noBestBid: 0.38,
+        noBestAsk: 0.4,
+        lastMid: 0.61,
+        lastUpdateAt: now,
+        midHistory: [],
+        barrierSpec: null,
+        headlines: [],
+      });
+      tracked.set('0xdropped-idle', baseTm('0xdropped-idle'));
+      tracked.set('0xdropped-with-ambush', baseTm('0xdropped-with-ambush'));
+      placeMakerAmbush(store, {
+        conditionId: '0xdropped-with-ambush',
+        question: 'Market 0xdropped-with-ambush',
+        tokenId: '0xdropped-with-ambush-y',
+        side: 'YES',
+        limitPrice: 0.6,
+        sizeUsd: 1,
+        estProbYes: 0.72,
+        confidence: 0.8,
+        strategyArm: 'sports-flb-passive-maker',
+        theme: 'sports',
+        thesis: 'Test protection',
+        currentBestAsk: 0.62,
+        nowMs: now,
+        mode: 'shadow',
+      });
+      const refresh = (engine as unknown as { refreshMarketUniverse: (t: number) => Promise<void> }).refreshMarketUniverse.bind(engine);
+      await refresh(now);
+      expect(tracked.has('0xdropped-idle')).toBe(false);
+      expect(tracked.has('0xdropped-with-ambush')).toBe(true);
+      expect(tracked.has('0xkeep-1')).toBe(true);
+
+      // 3. Re-submitting identical resting ambush at a later timestamp returns entered: false (no [BOT:ENTRY] spam)
+      const booksFetcher = async () =>
+        new Map([
+          ['tok-dup-y', { bids: [{ price: '0.67', size: '500' }], asks: [{ price: '0.68', size: '500' }] }],
+          ['tok-dup-n', { bids: [{ price: '0.32', size: '500' }], asks: [{ price: '0.33', size: '500' }] }],
+        ]);
+      const cand: EntryCandidate = {
+        conditionId: '0xdup-ambush',
+        question: 'Spurs vs. Cavaliers',
+        description: 'Resolves based on the official NBA regular season match result published by the league.',
+        endDateIso: '2026-12-16T08:00:00Z',
+        yesTokenId: 'tok-dup-y',
+        noTokenId: 'tok-dup-n',
+        pYes: 0.76,
+        confidence: 0.75,
+        strategyArm: 'sports-flb-passive-maker',
+        thesis: 'FLB favorite',
+        triggerSource: 'ws-sports-flb',
+      };
+      const first = await attemptMakerOnlyDaemonEntry(store, cand, { now, batchBooksFetcher: booksFetcher });
+      expect(first).toMatchObject({ entered: true });
+      const second = await attemptMakerOnlyDaemonEntry(store, cand, { now: now + 20 * 60_000, batchBooksFetcher: booksFetcher });
+      expect(second.entered).toBe(false);
+      if (!second.entered) expect(second.reason).toBe('existing_ambush_unchanged');
+
+      // 4. Shared DB handle + TRUNCATE WAL checkpoint runs cleanly
+      store.checkpointWal('TRUNCATE');
+      expect(listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' }).length).toBeGreaterThanOrEqual(2);
     } finally {
       store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
