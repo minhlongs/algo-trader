@@ -155,7 +155,8 @@ export function renderPolyHighQuantCanvas(state, detail, { cols = 120, rows, com
   const eqVal = d.equityUsd ?? d.hudEquityUsd;
   const eqTrust = d.equitySource === 'daemon' ? trust.poly : trust.hud;
   const eqStr = eqVal !== null && eqVal !== undefined ? `$${fmtN(eqVal)} ${pal[eqTrust.colorKey]}[${eqTrust.label} ${eqTrust.age}]${pal.reset}` : `${pal.muted}awaiting daemon${pal.reset}`;
-  const engineStr = d.sessionSeq !== null && d.sessionSeq !== undefined ? `#${d.sessionSeq} ${d.lastMode || 'idle'}→${d.recommendedNextMode || 'hold'} │ zero=${d.consecutiveZeroTradeTurns ?? 0}` : `${d.mode || 'maker-only'} │ ${d.daemonVersion ? `v${d.daemonVersion}` : (d.epochLabel || 'default')} │ MTM ${fmtSignedUsd(d.blotter?.openTotalMtmUsd ?? d.openMtmUsd ?? 0, 2)}`;
+  const useDaemonEngine = Boolean(d.hudLegacyReplaced || d.daemonVersion || /maker-only/i.test(String(d.mode || '')));
+  const engineStr = !useDaemonEngine && d.sessionSeq !== null && d.sessionSeq !== undefined ? `#${d.sessionSeq} ${d.lastMode || 'idle'}→${d.recommendedNextMode || 'hold'} │ zero=${d.consecutiveZeroTradeTurns ?? 0}` : `${d.mode || 'maker-only'} │ ${d.daemonVersion ? `v${d.daemonVersion}` : (d.epochLabel || 'default')} │ MTM ${fmtSignedUsd(d.blotter?.openTotalMtmUsd ?? d.openMtmUsd ?? 0, 2)}`;
   const leftBody = [
     `${pal.muted}PID/EPOCH${pal.reset} ${pal.text}${d.pid ?? 'off'} │ ${d.epochLabel || 'default'} │ ${pal[trust.poly.colorKey]}[${trust.poly.label} ${trust.poly.age}]${pal.reset}`,
     `${pal.muted}WS STREAM${pal.reset} ${pal.text}${fmtK(d.wsMessages).padStart(7)}${pal.reset} ${renderBrailleSparkline(series.wsRate, spW, pal, 'accent')}`,
