@@ -58,7 +58,8 @@ export async function runSupervisedReloadLoop({
   spawnImpl = spawn,
   resolveCmdImpl = resolveReloadCommand,
 } = {}) {
-  const restoreFile = path.join(os.tmpdir(), `qk-tui-restore-${process.pid}-${Date.now()}.json`);
+  const restoreDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-tui-restore-'));
+  const restoreFile = path.join(restoreDir, 'restore.json');
   let payload = initialRestorePayload;
   try {
     while (true) {
@@ -85,7 +86,7 @@ export async function runSupervisedReloadLoop({
       } catch { /* keep previous payload */ }
     }
   } finally {
-    try { if (fs.existsSync(restoreFile)) fs.unlinkSync(restoreFile); } catch { /* ignore */ }
+    try { fs.rmSync(restoreDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
 const VIEW_MODES = ['non-quant', 'quant', 'war-room'];
@@ -427,7 +428,7 @@ export async function runQuantKitCanvas({
       });
       if (env.QK_TUI_SUPERVISED === '1') {
         if (env.QK_TUI_RESTORE_FILE) {
-          try { fs.writeFileSync(env.QK_TUI_RESTORE_FILE, restorePayload, { mode: 0o600 }); } catch { /* ignore */ }
+          try { fs.writeFileSync(env.QK_TUI_RESTORE_FILE, restorePayload, { mode: 0o600, flag: 'wx' }); } catch { /* ignore */ }
         }
         resolve(QK_TUI_RELOAD_EXIT_CODE);
         return;
