@@ -14,7 +14,8 @@ import {
 import { matchesMarketShard } from '../poly-realtime-streamer-engine-universe';
 import { buildDaemonAmbushProbes, runDaemonAnchorScanners } from '../poly-quant-daemon-anchor-scanners';
 import { attemptMakerOnlyDaemonEntry } from '../poly-quant-daemon-maker-router';
-import { listMakerAmbushes, placeMakerAmbush } from '../poly-binh-phap-ambush';
+import { listMakerAmbushes, placeMakerAmbush, tryFastFillCandleAmbush } from '../poly-binh-phap-ambush';
+import { loadKalshiOpenMarkets } from '../poly-intel-kalshi';
 import type { MakerAmbushRow } from '../poly-binh-phap-types';
 import type { EntryCandidate, TrackedMarket } from '../poly-realtime-streamer-types';
 import { parseGammaMarkets } from '../qwen-batch-runner-gamma';
@@ -668,6 +669,139 @@ describe('REA Binary Universe & Positional Settlement', () => {
       // 4. Shared DB handle + TRUNCATE WAL checkpoint runs cleanly
       store.checkpointWal('TRUNCATE');
       expect(listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' }).length).toBeGreaterThanOrEqual(2);
+    } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('unlocks Bot 4 short-TTL + 0ms fast strict-cross fill, Bot 5 Dual Shadow Book A + 2h pre-match TTL, and Kalshi >60d filter + title dedupe', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-step3-rea-'));
+    const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
+    const now = Date.parse('2026-12-16T05:00:00Z');
+    try {
+      // 1. Bot 4 Crypto Candle: short ttlSeconds (~90s) + 0ms strict-cross fast fill
+      const candleBooks = async () =>
+        new Map([
+          ['c-y', { bids: [{ price: '0.84', size: '500' }], asks: [{ price: '0.85', size: '500' }] }],
+          ['c-n', { bids: [{ price: '0.15', size: '500' }], asks: [{ price: '0.16', size: '500' }] }],
+        ]);
+      const candleOut = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xcandle-fast',
+          question: 'Bitcoin Up or Down - December 16, 12:00AM-12:05AM ET',
+          description: 'Resolves based on official Binance BTCUSDT 5m candle close.',
+          endDateIso: new Date(now + 95_000).toISOString(),
+          yesTokenId: 'c-y',
+          noTokenId: 'c-n',
+          pYes: 0.88,
+          confidence: 0.72,
+          strategyArm: 'crypto-candle-favorite-maker',
+          thesis: '[mo-money] 300s candle (95s left) YES fav passive limit=0.84 edge=400bps',
+          triggerSource: 'ws-crypto-candle-maker',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: candleBooks },
+      );
+      expect(candleOut.entered).toBe(true);
+      const restingCandles = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' }).filter(
+        (a) => a.condition_id === '0xcandle-fast',
+      );
+      expect(restingCandles).toHaveLength(1);
+      // TTL must track remaining candle seconds (~90s), not 30m floor
+      expect(restingCandles[0]!.expires_at - now).toBeLessThanOrEqual(100_000);
+      expect(restingCandles[0]!.expires_at - now).toBeGreaterThanOrEqual(30_000);
+
+      // Same-ms/pre-placement ticks must NEVER fill (created_at < nowMs invariant)
+      expect(tryFastFillCandleAmbush(store, '0xcandle-fast', 'YES', 0.83, now)).toBeNull();
+      // Touching limit (0.84) does NOT fill (strict-cross requires <= 0.83); dipping to 0.83 fills immediately
+      expect(tryFastFillCandleAmbush(store, '0xcandle-fast', 'YES', 0.84, now + 5_000)).toBeNull();
+      const fastFilled = tryFastFillCandleAmbush(store, '0xcandle-fast', 'YES', 0.83, now + 10_000);
+      expect(fastFilled).not.toBeNull();
+      expect(fastFilled?.strategy).toBe('crypto-candle-favorite-maker');
+      expect(fastFilled?.size_usd).toBe(1);
+
+      // 2. Bot 5 Sports FLB: Dual Shadow Book A (taker benchmark) + pre-match TTL ~96m (80% of 2h)
+      const sportsBooks = async () =>
+        new Map([
+          ['s-y', { bids: [{ price: '0.67', size: '500' }], asks: [{ price: '0.68', size: '500' }] }],
+          ['s-n', { bids: [{ price: '0.32', size: '500' }], asks: [{ price: '0.33', size: '500' }] }],
+        ]);
+      const sportsOut = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xsports-dual',
+          question: 'Arsenal vs. Chelsea',
+          description: 'Resolves based on the official Premier League full-time match result.',
+          endDateIso: new Date(now + 2 * 3_600_000).toISOString(),
+          yesTokenId: 's-y',
+          noTokenId: 's-n',
+          pYes: 0.72,
+          confidence: 0.74,
+          strategyArm: 'sports-flb-passive-maker',
+          thesis: '[RN1-FLB] pre-match (2.0h left) YES fav passive limit=0.67 edge=500bps',
+          triggerSource: 'ws-sports-flb-maker',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: sportsBooks },
+      );
+      expect(sportsOut.entered).toBe(true);
+      const sportsAmb = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' }).find(
+        (a) => a.condition_id === '0xsports-dual',
+      );
+      expect(sportsAmb).toBeDefined();
+      expect(sportsAmb!.expires_at - now).toBeGreaterThanOrEqual(90 * 60_000);
+      const bookATrades = store
+        .list({ mode: 'shadow', limit: 50 })
+        .filter((t) => t.market_id === '0xsports-dual' && t.strategy === 'sports-flb-taker-benchmark');
+      expect(bookATrades).toHaveLength(1);
+      expect(bookATrades[0]!.size_usd).toBe(1);
+
+      // 3. Kalshi loader filters out >60d far-future contracts (e.g. year 2099) & deduplicates repeated title phrases
+      const kalshiMarkets = await loadKalshiOpenMarkets({
+        nowMs: now,
+        maxPages: 1,
+        cachePath: path.join(tmpDir, 'kalshi-test.json'),
+        fetchImpl: (async () => ({
+          ok: true,
+          json: async () => ({
+            events: [
+              {
+                event_ticker: 'KXELONMARS',
+                title: 'Will Elon Musk visit Mars?',
+                category: 'Science',
+                markets: [
+                  {
+                    ticker: 'KXELONMARS-99',
+                    title: 'Will Elon Musk visit Mars?',
+                    yes_bid_dollars: '0.10',
+                    yes_ask_dollars: '0.12',
+                    close_time: '2099-01-01T00:00:00Z',
+                  },
+                ],
+              },
+              {
+                event_ticker: 'KXFED-DEC',
+                title: 'Will Fed cut rates in January?',
+                category: 'Economics',
+                markets: [
+                  {
+                    ticker: 'KXFED-JAN27',
+                    title: 'Will Fed cut rates in January?',
+                    yes_sub_title: '25 bps cut',
+                    yes_bid_dollars: '0.60',
+                    yes_ask_dollars: '0.62',
+                    close_time: '2027-01-27T19:00:00Z',
+                  },
+                ],
+              },
+            ],
+          }),
+        })) as unknown as typeof fetch,
+      });
+      expect(kalshiMarkets.map((m) => m.ticker)).toEqual(['KXFED-JAN27']);
+      expect(kalshiMarkets[0]!.title).toBe('Will Fed cut rates in January? 25 bps cut');
     } finally {
       store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

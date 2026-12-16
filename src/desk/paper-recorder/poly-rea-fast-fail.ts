@@ -35,6 +35,7 @@ export const QUANT_MATH_DEVIL_EXEMPT_ARMS: ReadonlySet<string> = new Set([
 export const UNCAPPED_REA_SHADOW_ARMS: ReadonlySet<string> = new Set([
   'crypto-candle-favorite-maker',
   'sports-flb-passive-maker',
+  'sports-flb-taker-benchmark',
 ]);
 
 export const SPORTS_FLB_MIN_PRICE = 0.60;

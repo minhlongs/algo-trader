@@ -18,6 +18,7 @@ import { resolveEffectiveBankrollUsd } from './poly-binh-phap-engine';
 import {
   computeCompetitiveAmbushLimitPrice,
   currentPostureForStore,
+  hasOpenNonBenchmarkShadowTrade,
   listMakerAmbushes,
   placeMakerAmbush,
 } from './poly-binh-phap-ambush';
@@ -42,6 +43,7 @@ import type {
 } from './poly-realtime-streamer-types';
 import { fetchBatchClobBooks } from './poly-realtime-streamer-ws';
 import {
+  evaluateDualShadowFill,
   FAVORITE_ONLY_MIN_ENTRY_PRICE,
   FAVORITE_ONLY_QUANT_ARMS,
   QUANT_MATH_DEVIL_EXEMPT_ARMS,
@@ -49,6 +51,7 @@ import {
   SPORTS_FLB_MIN_PRICE,
   UNCAPPED_REA_SHADOW_ARMS,
 } from './poly-rea-fast-fail';
+import { calcTakerFee, classifyMarketCategory } from '../polymarket/polymarket-fee-calculator';
 import { lookupUmaSemanticCache } from './poly-uma-semantic-cache';
 import type { SqlitePaperStore } from './sqlite-paper-store';
 
@@ -282,13 +285,14 @@ export async function attemptMakerOnlyDaemonEntry(
   if (mode === 'shadow') {
     // Eliminate instant-fill & single-market stacking: enforce DB-backed per-conditionId dedup,
     // cluster exposure cap, and resting shadow ambush verification via sweepAndFillMakerAmbushes().
-    const openShadow = store.list({ status: 'open', mode: 'shadow', limit: 200 });
-    if (openShadow.some((t) => t.market_id === candidate.conditionId)) {
+    // Exclude Book A benchmark rows (`sports-flb-taker-benchmark`) so Book B maker ambushes coexist on the same market.
+    if (hasOpenNonBenchmarkShadowTrade(store, candidate.conditionId)) {
       return { entered: false, reason: `shadow position already open for ${candidate.conditionId}` };
     }
     const isUncappedReaShadow = UNCAPPED_REA_SHADOW_ARMS.has(armName);
     const shadowSizeUsd = isUncappedReaShadow ? 1 : Math.max(10, Math.min(sizeUsd, 25));
     if (!isUncappedReaShadow) {
+      const openShadow = store.list({ status: 'open', mode: 'shadow', limit: 200 });
       const restingShadow = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' });
       const cappedOpenShadow = openShadow.filter((t) => !UNCAPPED_REA_SHADOW_ARMS.has((t.strategy ?? '').trim().toLowerCase()));
       const cappedRestingShadow = restingShadow.filter((a) => !UNCAPPED_REA_SHADOW_ARMS.has((a.strategy_arm ?? '').trim().toLowerCase()));
@@ -309,6 +313,19 @@ export async function attemptMakerOnlyDaemonEntry(
     try {
       const prevExistingId = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' })
         .find((a) => a.condition_id === candidate.conditionId && a.side === side)?.id;
+      const rawRemainingSec = candidate.endDateIso ? (Date.parse(candidate.endDateIso) - now) / 1_000 : NaN;
+      const validHoursToExpiry =
+        typeof hoursToExpiry === 'number' && Number.isFinite(hoursToExpiry) && hoursToExpiry > 0
+          ? hoursToExpiry
+          : null;
+      const ttlSeconds =
+        armName === 'crypto-candle-favorite-maker' && Number.isFinite(rawRemainingSec) && rawRemainingSec > 0
+          ? Math.max(30, Math.round(rawRemainingSec - 5))
+          : undefined;
+      const ttlMinutes =
+        armName === 'sports-flb-passive-maker' && validHoursToExpiry !== null
+          ? Math.min(120, Math.max(30, Math.round(validHoursToExpiry * 60 * 0.8)))
+          : undefined;
       const ambush = placeMakerAmbush(store, {
         conditionId: candidate.conditionId,
         question: candidate.question,
@@ -323,6 +340,8 @@ export async function attemptMakerOnlyDaemonEntry(
         strategyArm: armName,
         theme,
         thesis: `[SHADOW][MAKER_DAEMON][${candidate.triggerSource}] ${candidate.thesis}`,
+        ttlMinutes,
+        ttlSeconds,
         hoursToExpiry,
         nowMs: now,
         bankrollUsd,
@@ -331,6 +350,51 @@ export async function attemptMakerOnlyDaemonEntry(
       opts.cooldownMap?.set(cooldownKey, { at: now, pYes: candidate.pYes });
       if (prevExistingId && ambush.id === prevExistingId) {
         return { entered: false, reason: 'existing_ambush_unchanged' };
+      }
+
+      // Dual Shadow Book A (Taker Benchmark) alongside Book B (Strict-Cross Maker) for Bot 5 Sports FLB:
+      // records 1 uncapped $1 shadow trade at bestAsk + taker fee per market so we measure pure alpha vs maker adverse selection.
+      if (armName === 'sports-flb-passive-maker') {
+        try {
+          const existingBookA = Boolean(
+            store
+              .getDb()
+              .prepare(
+                "SELECT 1 FROM paper_trades_v3 WHERE market_id = ? AND COALESCE(mode, 'active') = 'shadow' AND LOWER(TRIM(COALESCE(strategy, ''))) = 'sports-flb-taker-benchmark' LIMIT 1",
+              )
+              .get(candidate.conditionId),
+          );
+          if (!existingBookA) {
+            const cat = classifyMarketCategory(`${candidate.question} ${theme}`);
+            const feeRate = calcTakerFee(cat, bestAsk);
+            const dual = evaluateDualShadowFill({
+              limitPrice: ambush.limit_price,
+              bestAsk,
+              takerFeeRate: feeRate,
+              minSubsequentTradePrice: null,
+              outcomeWon: false,
+            });
+            store.record({
+              id: `paper-booka-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              marketId: candidate.conditionId,
+              side,
+              sizeUsd: 1,
+              entryPrice: dual.takerFillPrice,
+              strategy: 'sports-flb-taker-benchmark',
+              source: 'rea-dual-shadow-book-a',
+              confidence: candidate.confidence,
+              estProb: effectivePYes,
+              thesis: `[SHADOW][DUAL_BOOK_A_TAKER] ${candidate.thesis}`,
+              theme,
+              takerFee: feeRate,
+              slippageBps: 0,
+              mode: 'shadow',
+              createdAt: now,
+            });
+          }
+        } catch {
+          // Non-fatal: Book A benchmark failure must never block Book B maker ambush
+        }
       }
       return {
         entered: true,

@@ -132,7 +132,7 @@ export function placeMakerAmbush(
     conditionId: string; question: string; tokenId: string; side: 'YES' | 'NO';
     limitPrice: number; currentBestBid?: number | null; currentBestAsk?: number | null;
     sizeUsd: number; estProbYes: number; confidence: number; strategyArm: string;
-    theme: string; thesis: string; ttlMinutes?: number; hoursToExpiry?: number;
+    theme: string; thesis: string; ttlMinutes?: number; ttlSeconds?: number; hoursToExpiry?: number;
     nowMs?: number; bankrollUsd?: number; mode?: 'active' | 'shadow';
   },
 ): MakerAmbushRow {
@@ -192,7 +192,11 @@ export function placeMakerAmbush(
   }
 
   const open = store.list({ status: 'open', mode, limit: mode === 'shadow' ? 200 : 100 });
-  if (open.some((t) => t.market_id === input.conditionId)) {
+  const hasOpenDuplicate =
+    mode === 'shadow'
+      ? hasOpenNonBenchmarkShadowTrade(store, input.conditionId)
+      : open.some((t) => t.market_id === input.conditionId);
+  if (hasOpenDuplicate) {
     throw new Error(`Market ${input.conditionId} already has an open ${mode} position`);
   }
   const otherResting = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode }).filter((r) => r.condition_id !== input.conditionId);
@@ -235,9 +239,11 @@ export function placeMakerAmbush(
 
   const id = `ambush-${now}-${Math.random().toString(36).slice(2, 6)}`;
   const ttlMs =
-    input.ttlMinutes !== undefined
-      ? Math.max(5, input.ttlMinutes) * MS_PER_MIN
-      : computeAmbushTtlMs(input.hoursToExpiry);
+    input.ttlSeconds !== undefined && Number.isFinite(input.ttlSeconds)
+      ? Math.max(15, Math.round(input.ttlSeconds)) * 1_000
+      : input.ttlMinutes !== undefined
+        ? Math.max(5, input.ttlMinutes) * MS_PER_MIN
+        : computeAmbushTtlMs(input.hoursToExpiry);
   const expiresAt = now + ttlMs;
   db.prepare(
     `INSERT INTO poly_maker_ambushes
@@ -482,7 +488,11 @@ export async function sweepAndFillMakerAmbushes(
     const sc = store.scorecard(now);
     const open = store.list({ status: 'open', mode: ambMode, limit: ambMode === 'shadow' ? 200 : 100 });
     const strat = store.getStrategy(amb.strategy_arm);
-    if ((ambMode === 'active' && strat?.status === 'pruned') || open.some((t) => t.market_id === amb.condition_id)) {
+    const hasOpenDuplicate =
+      ambMode === 'shadow'
+        ? hasOpenNonBenchmarkShadowTrade(store, amb.condition_id)
+        : open.some((t) => t.market_id === amb.condition_id);
+    if ((ambMode === 'active' && strat?.status === 'pruned') || hasOpenDuplicate) {
       store.getDb()
         .prepare("UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE id = ? AND status = 'resting'")
         .run(amb.id);
@@ -531,4 +541,80 @@ export async function sweepAndFillMakerAmbushes(
     if (row) filled.push(row);
   }
   return filled;
+}
+
+/**
+ * O(1) SQLite check for any open non-benchmark shadow trade on `conditionId`.
+ * Avoids `store.list({ limit: 200 })` truncation under uncapped REA shadow volume
+ * and excludes Book A (`sports-flb-taker-benchmark`) so Book B maker ambushes coexist.
+ */
+export function hasOpenNonBenchmarkShadowTrade(store: SqlitePaperStore, conditionId: string): boolean {
+  const row = store
+    .getDb()
+    .prepare(
+      "SELECT 1 FROM paper_trades_v3 WHERE market_id = ? AND status = 'open' AND COALESCE(mode, 'active') = 'shadow' AND LOWER(TRIM(COALESCE(strategy, ''))) != 'sports-flb-taker-benchmark' LIMIT 1",
+    )
+    .get(conditionId);
+  return Boolean(row);
+}
+
+/**
+ * 0ms synchronous strict-cross fill check for short-horizon `crypto-candle-favorite-maker`
+ * shadow ambushes on live WS ticks so 5m/15m candles never miss fills between 60s maintenance sweeps.
+ */
+export function tryFastFillCandleAmbush(
+  store: SqlitePaperStore,
+  conditionId: string,
+  side: 'YES' | 'NO',
+  liveAsk: number,
+  nowMs = Date.now(),
+): PaperTradeRow | null {
+  if (store.readOnly || !Number.isFinite(liveAsk) || liveAsk <= 0 || liveAsk >= 1 || !Number.isFinite(nowMs)) {
+    return null;
+  }
+  const db = store.getDb();
+  ensureAmbushTable(db);
+  const amb = db
+    .prepare(
+      "SELECT * FROM poly_maker_ambushes WHERE condition_id = ? AND side = ? AND mode = 'shadow' AND strategy_arm = 'crypto-candle-favorite-maker' AND status = 'resting' AND created_at < ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
+    )
+    .get(conditionId, side, nowMs, nowMs) as unknown as MakerAmbushRow | undefined;
+  if (!amb) return null;
+  const fillThreshold = amb.limit_price - AMBUSH_TICK_SIZE + 1e-6;
+  if (liveAsk > fillThreshold) return null;
+
+  if (hasOpenNonBenchmarkShadowTrade(store, amb.condition_id)) {
+    db.prepare("UPDATE poly_maker_ambushes SET status = 'cancelled' WHERE id = ? AND status = 'resting'").run(amb.id);
+    return null;
+  }
+
+  const tradeId = `paper-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
+  const claimRes = db
+    .prepare("UPDATE poly_maker_ambushes SET status = 'filled', filled_trade_id = ? WHERE id = ? AND status = 'resting'")
+    .run(tradeId, amb.id);
+  if (Number(claimRes.changes ?? 0) !== 1) return null;
+
+  try {
+    store.record({
+      id: tradeId,
+      marketId: amb.condition_id,
+      side: amb.side,
+      sizeUsd: Math.min(amb.size_usd, 25),
+      entryPrice: amb.limit_price,
+      strategy: amb.strategy_arm,
+      source: 'quant-daemon-maker',
+      confidence: amb.confidence,
+      estProb: amb.est_prob_yes,
+      thesis: amb.thesis.startsWith('[SHADOW]') ? amb.thesis : `[SHADOW][MAKER_DAEMON] ${amb.thesis}`,
+      theme: amb.theme,
+      takerFee: 0,
+      slippageBps: 0,
+      mode: 'shadow',
+      createdAt: nowMs,
+    });
+  } catch (err) {
+    db.prepare("UPDATE poly_maker_ambushes SET status = 'resting', filled_trade_id = NULL WHERE id = ?").run(amb.id);
+    throw err;
+  }
+  return store.get(tradeId);
 }
