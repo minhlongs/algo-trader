@@ -35,7 +35,18 @@ export function parseWsMessage(raw: string): ParsedEvent[] {
       const bestAsk = asks.length ? parseFloat(asks[0].price) : 0;
 
       if (bestBid > 0 || bestAsk > 0) {
-        results.push({ tokenId, bestBid, bestAsk });
+        const rawTs = data?.timestamp ?? event.timestamp;
+        const parsedTs = rawTs !== undefined && rawTs !== '' ? Number(rawTs) : undefined;
+        const rawSeq = event.seq ?? event.sequence;
+        results.push({
+          tokenId,
+          bestBid,
+          bestAsk,
+          eventType: type,
+          publisherEpoch: event.publisher_epoch ?? event.epoch,
+          seq: typeof rawSeq === 'number' && Number.isFinite(rawSeq) ? rawSeq : undefined,
+          timestampMs: parsedTs !== undefined && Number.isFinite(parsedTs) ? parsedTs : undefined,
+        });
       }
     } else if (type === 'trade') {
       const data = event.data as RawTradeEvent | undefined;

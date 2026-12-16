@@ -14,6 +14,13 @@ import {
   setupWebSocketHandlers, onOpen, onMessage, onError, onClose,
   processPriceEvent, sendSubscribe, startHeartbeat, stopHeartbeat,
 } from './orderbook-stream-ws';
+import { PolyBookIntegrityGate, type BookIntegrityHealthSnapshot } from './poly-book-integrity';
+import type { PolyMarketWsPool } from './poly-ws-connection-pool';
+
+export interface OrderBookStreamOptions {
+  bookIntegrityGate?: PolyBookIntegrityGate;
+  wsPool?: PolyMarketWsPool;
+}
 
 export class OrderBookStream extends EventEmitter {
   public subscribedTokenIds = new Set<string>();
@@ -26,10 +33,22 @@ export class OrderBookStream extends EventEmitter {
   public wsTickSizeMicroByToken = new Map<string, number>();
   public tickSizeMicroByToken = new Map<string, number>();
   public ws: WebSocket | null = null;
+  public readonly bookIntegrityGate: PolyBookIntegrityGate;
+  public readonly wsPool: PolyMarketWsPool | null;
 
-  constructor(eventBus?: TradingEventBus) {
+  constructor(eventBus?: TradingEventBus, options?: OrderBookStreamOptions) {
     super();
     this.eventBus = eventBus ?? tradingEventBus;
+    this.bookIntegrityGate = options?.bookIntegrityGate ?? new PolyBookIntegrityGate({
+      onRecoveryNeeded: (assetId) => {
+        if (this.wsPool) {
+          this.wsPool.resubscribe(assetId);
+          return;
+        }
+        if (this.ws?.readyState === WebSocket.OPEN) this.sendSubscribe(assetId);
+      },
+    });
+    this.wsPool = options?.wsPool ?? null;
     this.setMaxListeners(100);
   }
 
@@ -37,15 +56,25 @@ export class OrderBookStream extends EventEmitter {
   subscribe(tokenId: string): void {
     if (!tokenId || this.subscribedTokenIds.has(tokenId)) return;
     this.subscribedTokenIds.add(tokenId);
+    this.bookIntegrityGate.subscribe(tokenId);
+    if (this.wsPool) {
+      this.wsPool.subscribe([tokenId]);
+      return;
+    }
     if (this.ws?.readyState === WebSocket.OPEN) this.sendSubscribe(tokenId);
   }
 
   /** Unsubscribe from a token ID. */
   unsubscribe(tokenId: string): void {
     this.subscribedTokenIds.delete(tokenId);
+    this.bookIntegrityGate.unsubscribe(tokenId);
     this.lastPrices.delete(tokenId);
     this.wsTickSizeMicroByToken.delete(tokenId);
     this.tickSizeMicroByToken.delete(tokenId);
+    if (this.wsPool) {
+      this.wsPool.unsubscribe([tokenId]);
+      return;
+    }
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'unsubscribe', assets_ids: [tokenId] }));
       logger.debug('[OrderBookStream] Unsubscribed', { tokenId });
@@ -67,7 +96,12 @@ export class OrderBookStream extends EventEmitter {
 
   /** Initiate WebSocket connection to Polymarket CLOB. */
   connect(): void {
-    if (this.closed || this.ws?.readyState === WebSocket.OPEN) return;
+    if (this.closed) return;
+    if (this.wsPool) {
+      this.wsPool.ensurePrimaryShard();
+      return;
+    }
+    if (this.ws?.readyState === WebSocket.OPEN) return;
     logger.info('[OrderBookStream] Connecting', { url: 'wss://ws-subscriptions-clob.polymarket.com/ws/market' });
     try {
       this.ws = new WebSocket('wss://ws-subscriptions-clob.polymarket.com/ws/market');
@@ -83,6 +117,8 @@ export class OrderBookStream extends EventEmitter {
     this.closed = true;
     stopHeartbeat(this);
     this.clearReconnectTimer();
+    this.bookIntegrityGate.dispose();
+    this.wsPool?.closeAll();
 
     if (this.ws) {
       this.removeAllListeners();
@@ -99,8 +135,15 @@ export class OrderBookStream extends EventEmitter {
     logger.info('[OrderBookStream] Disconnected');
   }
 
+  /** Return read-only health metrics from the book integrity gate. */
+  getIntegrityHealth(): BookIntegrityHealthSnapshot {
+    return this.bookIntegrityGate.getHealthSnapshot();
+  }
+
   /** Check if WebSocket is currently connected. */
-  isConnected(): boolean { return this.ws?.readyState === WebSocket.OPEN; }
+  isConnected(): boolean {
+    return this.wsPool ? this.wsPool.isPrimaryConnected() : this.ws?.readyState === WebSocket.OPEN;
+  }
 
   /** Get all currently subscribed token IDs. */
   getSubscribedTokens(): string[] { return Array.from(this.subscribedTokenIds); }
