@@ -220,4 +220,92 @@ describe('runObservedQuantAlphaReplay integration with arbViability2026', () => 
     expect(output.arbViability2026.binary.actionableCount).toBeGreaterThanOrEqual(1);
     expect(output.arbViability2026.binary.totalNetProfitUsd).toBeGreaterThan(0.05);
   });
+
+  it('captures profitable top-of-book prefix without sweeping unprofitable 0.95+ tail asks', () => {
+    const report = evaluateArbViabilityReplay([
+      {
+        timestampMs: 1_700_000_000_000,
+        binaryMarkets: [],
+        negRiskEvents: [
+          {
+            eventId: 'ev-tail-asks',
+            legs: [0, 1, 2, 3].map((i) => ({
+              conditionId: `c-${i}`,
+              yesTokenId: `y-${i}`,
+              noTokenId: `n-${i}`,
+              yesAsks: [
+                { price: 0.20, size: 500 },
+                { price: 0.95, size: 5000 },
+              ],
+              noAsks: [{ price: 0.85, size: 500 }],
+            })),
+          },
+        ],
+      },
+    ]);
+
+    expect(report.negRiskBuyAllYes.detectedCount).toBe(1);
+    expect(report.negRiskBuyAllYes.actionableCount).toBe(1);
+    expect(report.negRiskBuyAllYes.totalMakerHybridNetProfitUsd).toBeCloseTo(100, 1);
+  });
+
+  it('ignores non-NegRisk and closed multi-market events in buildArbViabilitySnapshot', async () => {
+    const t0 = 1_700_000_000_000;
+    const nonNegRiskEvent: GammaEvent = {
+      id: 'ev-thresholds',
+      title: 'BTC thresholds (non-NegRisk)',
+      slug: 'btc-thresholds',
+      markets: [
+        {
+          id: 'm1',
+          conditionId: 'cond-t1',
+          question: 'BTC > $90k?',
+          slug: 'btc-90k',
+          yesTokenId: 'ty-1',
+          noTokenId: 'tn-1',
+          outcomes: ['Yes', 'No'],
+          outcomePrices: [0.30, 0.70],
+          volume: 1000,
+          liquidity: 500,
+          active: true,
+          closed: false,
+          negRisk: false,
+          endDate: '2026-12-31T00:00:00Z',
+        },
+        {
+          id: 'm2',
+          conditionId: 'cond-t2',
+          question: 'BTC > $95k?',
+          slug: 'btc-95k',
+          yesTokenId: 'ty-2',
+          noTokenId: 'tn-2',
+          outcomes: ['Yes', 'No'],
+          outcomePrices: [0.20, 0.80],
+          volume: 1000,
+          liquidity: 500,
+          active: true,
+          closed: false,
+          negRisk: false,
+          endDate: '2026-12-31T00:00:00Z',
+        },
+      ],
+    };
+
+    const output = await runObservedQuantAlphaReplay({
+      snapshots: [],
+      l2Steps: [
+        { t: t0, assetId: 'ty-1', bids: [{ price: '0.28', size: '50' }], asks: [{ price: '0.30', size: '50' }] },
+        { t: t0, assetId: 'tn-1', bids: [{ price: '0.68', size: '50' }], asks: [{ price: '0.70', size: '50' }] },
+        { t: t0, assetId: 'ty-2', bids: [{ price: '0.18', size: '50' }], asks: [{ price: '0.20', size: '50' }] },
+        { t: t0, assetId: 'tn-2', bids: [{ price: '0.78', size: '50' }], asks: [{ price: '0.80', size: '50' }] },
+      ],
+      liveEvents: [nonNegRiskEvent],
+      feeResolver: { resolve: async () => DEFAULT_CLOB_V2_FEE_SCHEDULE },
+      capitalUsdc: 1_000,
+      tokenToCluster: new Map(),
+    });
+
+    expect(output.arbViability2026.negRiskBuyAllYes.detectedCount).toBe(0);
+    expect(output.arbViability2026.negRiskBuyAllNo.detectedCount).toBe(0);
+  });
 });

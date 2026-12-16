@@ -176,7 +176,7 @@ function parseValidCombinations(rawText: string): Array<Record<string, boolean>>
     if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
     const combo: Record<string, boolean> = {};
     for (const [key, val] of Object.entries(item as Record<string, unknown>)) {
-      combo[key] = Boolean(val);
+      combo[key] = val === true || val === 'true' || val === 1;
     }
     result.push(combo);
   }
@@ -220,10 +220,22 @@ export function runThreeDeterministicChecks(
       return trueA === 1 && trueB === 1;
     });
 
+  // Deduplicate canonical (trueAId, trueBId) combinations so duplicate LLM rows
+  // cannot inflate |V| and falsely fail Check 2.
+  const uniqueCombos: Array<Record<string, boolean>> = [];
+  const seenKeys = new Set<string>();
+  for (const combo of validCombinations) {
+    const key = `${idsA.filter(id => combo[id] === true).join(',')}|${idsB.filter(id => combo[id] === true).join(',')}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      uniqueCombos.push(combo);
+    }
+  }
+
   // Check 2: Dependency exists (0 < |V| < n * m)
   const maxPossible = idsA.length * idsB.length;
   const dependencyExists =
-    validCombinations.length > 0 && validCombinations.length < maxPossible;
+    uniqueCombos.length > 0 && uniqueCombos.length < maxPossible;
 
   const inferredConstraints: InferredConstraint[] = [];
   const arbitrageViolations: ArbitrageViolation[] = [];
@@ -232,9 +244,9 @@ export function runThreeDeterministicChecks(
     // Infer implications and mutual exclusions across (A_i, B_j)
     for (const aId of idsA) {
       for (const bId of idsB) {
-        const aTrueCombos = validCombinations.filter(c => c[aId] === true);
-        const bTrueCombos = validCombinations.filter(c => c[bId] === true);
-        const bothTrueCount = validCombinations.filter(
+        const aTrueCombos = uniqueCombos.filter(c => c[aId] === true);
+        const bTrueCombos = uniqueCombos.filter(c => c[bId] === true);
+        const bothTrueCount = uniqueCombos.filter(
           c => c[aId] === true && c[bId] === true,
         ).length;
 

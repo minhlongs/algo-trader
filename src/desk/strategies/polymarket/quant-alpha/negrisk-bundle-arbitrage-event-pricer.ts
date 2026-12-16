@@ -15,8 +15,12 @@ import type { FeeScheduleResolver } from '../../../polymarket/fee-schedule-resol
 import {
   calcMakerFeeRate,
   calcTakerFeePerShare,
+  type PolymarketFeeSchedule,
 } from '../../../polymarket/polymarket-fee-calculator';
-import { walkBookVwap } from '../../../paper-recorder/poly-vwap-book-walker';
+import {
+  findProfitableBundlePrefixShares,
+  walkBookVwap,
+} from '../../../paper-recorder/poly-vwap-book-walker';
 import { resolveStrategyFeeSchedule } from './quant-alpha-fee-schedule';
 import type {
   BundleDirection,
@@ -157,11 +161,38 @@ async function priceDirection(
   }
 
   if (!Number.isFinite(minAvailableShares) || !(minAvailableShares > 0)) return null;
-  const requestedShares =
+  const maxRequestedShares =
     typeof config.targetBundleShares === 'number' && config.targetBundleShares > 0
       ? Math.min(config.targetBundleShares, minAvailableShares)
       : minAvailableShares;
-  const bundleShares = Math.min(requestedShares, minAvailableShares);
+
+  const schedules: PolymarketFeeSchedule[] = [];
+  for (const raw of rawLegs) {
+    const schedule = await resolveStrategyFeeSchedule(
+      options.feeResolver,
+      raw.tokenId,
+      options.strategyName,
+    );
+    // Unknown cost is not a cost of zero: refuse the whole event.
+    if (!schedule) return null;
+    schedules.push(schedule);
+  }
+
+  const guaranteedPayoutPusd = direction === 'BUY_ALL_YES' ? 1 : markets.length - 1;
+  const bundleShares = findProfitableBundlePrefixShares(
+    rawLegs.map((r) => r.book.asks),
+    guaranteedPayoutPusd - config.conversionVaultFeePusd,
+    maxRequestedShares,
+    (legIndex, price) => {
+      const sched = schedules[legIndex];
+      if (rawLegs[legIndex].totalAvailableShares >= config.thinLegMaxDisplayedShares) {
+        return calcTakerFeePerShare(sched, price);
+      }
+      return sched.takerOnly
+        ? calcMakerFeeRate(sched, price) * price
+        : calcTakerFeePerShare(sched, price);
+    },
+  );
   if (!(bundleShares > 0)) return null;
 
   const legs: BundleLeg[] = [];
@@ -170,7 +201,9 @@ async function priceDirection(
   let feeRateMax = 0;
   let maxSlippageBps = 0;
 
-  for (const raw of rawLegs) {
+  for (let i = 0; i < rawLegs.length; i += 1) {
+    const raw = rawLegs[i];
+    const schedule = schedules[i];
     const walk = walkBookVwap(raw.book.asks, bundleShares);
     if (!walk.sufficientDepth || !(walk.vwap > 0)) return null;
 
@@ -193,14 +226,6 @@ async function priceDirection(
     legs.push(leg);
     totalCostPusd += walk.vwap;
     maxSlippageBps = Math.max(maxSlippageBps, walk.slippageBps);
-
-    const schedule = await resolveStrategyFeeSchedule(
-      options.feeResolver,
-      leg.tokenId,
-      options.strategyName,
-    );
-    // Unknown cost is not a cost of zero: refuse the whole event.
-    if (!schedule) return null;
     feeRateMax = Math.max(feeRateMax, schedule.rate);
 
     if (leg.displayedShares >= config.thinLegMaxDisplayedShares) {
@@ -212,7 +237,6 @@ async function priceDirection(
     }
   }
 
-  const guaranteedPayoutPusd = direction === 'BUY_ALL_YES' ? 1 : markets.length - 1;
   const maxAllowedCost =
     direction === 'BUY_ALL_YES'
       ? config.maxBundleCostPusd

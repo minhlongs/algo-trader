@@ -423,5 +423,45 @@ describe('Pillar A: Barrier KL/Bregman Frank-Wolfe, Buy-All-NO + VWAP + $0.05 Fl
       );
       expect(summary.negriskBundleSubmitted).toBe(1);
     });
+
+    it('prices profitable top-of-book prefix without sweeping deep 0.95+ tail asks', async () => {
+      const event = makeEvent('ev-tail', [0.20, 0.20, 0.20, 0.20]);
+      const books: Record<string, OrderBook> = {};
+      for (const m of event.markets) {
+        books[m.yesTokenId] = {
+          market: m.conditionId,
+          asset_id: m.yesTokenId,
+          bids: [{ price: '0.18', size: '500' }],
+          asks: [
+            { price: '0.20', size: '500' },
+            { price: '0.95', size: '5000' },
+          ],
+          timestamp: '2026-12-16T00:00:00Z',
+          hash: 'h-tail',
+        };
+        books[m.noTokenId] = {
+          market: m.conditionId,
+          asset_id: m.noTokenId,
+          bids: [{ price: '0.80', size: '500' }],
+          asks: [{ price: '0.85', size: '500' }],
+          timestamp: '2026-12-16T00:00:00Z',
+          hash: 'h-tail-no',
+        };
+      }
+
+      const priced = await priceEvent(event, {
+        clob: makeMockClob(books),
+        feeResolver: makeZeroFeeResolver(),
+        strategyName: 'negrisk-bundle-arbitrage',
+        config: DEFAULT_CONFIG,
+        implications: noImplications,
+      });
+
+      expect(priced).not.toBeNull();
+      expect(priced!.quote.direction).toBe('BUY_ALL_YES');
+      expect(priced!.quote.bundleShares).toBeCloseTo(500, 4);
+      expect(priced!.quote.totalCostPusd).toBeCloseTo(0.80, 4);
+      expect(priced!.quote.guaranteedNetProfitUsd).toBeGreaterThan(90);
+    });
   });
 });

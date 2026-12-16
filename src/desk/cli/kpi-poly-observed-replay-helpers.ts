@@ -192,12 +192,16 @@ export function buildArbViabilitySnapshot(
   const negRiskEvents: ArbViabilityNegRiskEvent[] = [];
   for (const ev of liveEvents) {
     if (!ev.markets || ev.markets.length < 2) continue;
+    const activeNegRiskMarkets = ev.markets.filter(
+      (m) => m.negRisk === true && !m.closed && m.resolved !== true,
+    );
+    if (activeNegRiskMarkets.length < 2) continue;
     const legs: ArbViabilityBinaryMarket[] = [];
-    for (const m of ev.markets) {
+    for (const m of activeNegRiskMarkets) {
       const bm = toBinaryMarket(m);
       if (bm) legs.push(bm);
     }
-    if (legs.length === ev.markets.length) {
+    if (legs.length === activeNegRiskMarkets.length) {
       negRiskEvents.push({ eventId: ev.id, legs });
     }
   }

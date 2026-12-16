@@ -11,8 +11,10 @@
 
 import {
   calcRoundedTakerFeePusd,
+  calcTakerFeePerShare,
   type PolymarketFeeSchedule,
 } from '../polymarket/polymarket-fee-calculator';
+import { findProfitableBundlePrefixShares } from '../paper-recorder/poly-vwap-book-walker';
 
 export interface ArbViabilityBookLevel {
   price: number | string;
@@ -186,39 +188,64 @@ function evaluateBundle(
   }
   if (!Number.isFinite(minDepth) || minDepth <= 0) return;
 
-  let sumVwap = 0;
-  let takerFeeUsd = 0;
+  // Walk only the profitable gross prefix so deep resting tail asks (0.95+)
+  // never mask or dilute genuine top-of-book arbs.
+  const grossPrefixShares = findProfitableBundlePrefixShares(
+    legs.map((l) => l.asks),
+    payoutPerShare,
+    minDepth,
+  );
+  if (!(grossPrefixShares > 0)) return;
+
+  // Taker prefix additionally stops when marginal ask + CLOB V2 taker fee >= payout.
+  const takerPrefixShares = findProfitableBundlePrefixShares(
+    legs.map((l) => l.asks),
+    payoutPerShare,
+    grossPrefixShares,
+    (legIndex, price) => calcTakerFeePerShare(legs[legIndex].feeSchedule, price),
+  );
+
+  let grossSumVwap = 0;
   for (const leg of legs) {
-    const vwap = walkAskLevelsVwap(leg.asks, minDepth);
+    const vwap = walkAskLevelsVwap(leg.asks, grossPrefixShares);
     if (vwap === null) return;
-    sumVwap += vwap;
-    takerFeeUsd += calcRoundedTakerFeePusd(leg.feeSchedule, vwap, minDepth, false);
+    grossSumVwap += vwap;
   }
 
-  const grossDeviation = payoutPerShare - sumVwap;
+  const grossDeviation = payoutPerShare - grossSumVwap;
   if (!(grossDeviation > 0)) return;
 
   acc.detectedCount += 1;
   acc.grossDeviations.push(grossDeviation);
 
-  const grossProfitUsd = grossDeviation * minDepth;
-  const netProfitUsd = grossProfitUsd - takerFeeUsd;
-  const costBasisUsd = sumVwap * minDepth;
-
+  const grossProfitUsd = grossDeviation * grossPrefixShares;
   if (grossProfitUsd >= minNetProfitUsd) {
     acc.makerHybridActionableCount += 1;
     acc.totalMakerHybridNetProfitUsd += grossProfitUsd;
   }
 
-  if (netProfitUsd >= minNetProfitUsd) {
-    acc.actionableCount += 1;
-    acc.totalNetProfitUsd += netProfitUsd;
-    if (costBasisUsd > 0) {
-      acc.edgeBpsSum += (netProfitUsd / costBasisUsd) * 10_000;
+  if (takerPrefixShares > 0) {
+    let takerSumVwap = 0;
+    let takerFeeUsd = 0;
+    for (const leg of legs) {
+      const vwap = walkAskLevelsVwap(leg.asks, takerPrefixShares);
+      if (vwap === null) return;
+      takerSumVwap += vwap;
+      takerFeeUsd += calcRoundedTakerFeePusd(leg.feeSchedule, vwap, takerPrefixShares, false);
     }
-  } else {
-    acc.rejectedByFeeOrFloorCount += 1;
+    const netProfitUsd = (payoutPerShare - takerSumVwap) * takerPrefixShares - takerFeeUsd;
+    const costBasisUsd = takerSumVwap * takerPrefixShares;
+    if (netProfitUsd >= minNetProfitUsd) {
+      acc.actionableCount += 1;
+      acc.totalNetProfitUsd += netProfitUsd;
+      if (costBasisUsd > 0) {
+        acc.edgeBpsSum += (netProfitUsd / costBasisUsd) * 10_000;
+      }
+      return;
+    }
   }
+
+  acc.rejectedByFeeOrFloorCount += 1;
 }
 
 /**

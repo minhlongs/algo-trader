@@ -340,13 +340,18 @@ export async function attemptMakerOnlyDaemonEntry(
   const sideDisplayedDepthUsd = computeDisplayedDepthUsd(sideBook?.asks ?? []);
   const bookSpread = bestBid !== null && bestAsk > bestBid ? bestAsk - bestBid : null;
   const pExec = estimateExecutionFillProb(bookSpread, sideDisplayedDepthUsd, Math.max(10, kellyRaw));
-  let sizeUsd = applyExecutionRiskKellySizing({
+  const execKelly = applyExecutionRiskKellySizing({
     kellyRawUsd: kellyRaw,
     maxStakeUsd: posture.maxStakeUsd,
     minStakeUsd: 10,
     pExec,
     displayedDepthUsd: sideDisplayedDepthUsd,
-  }).sizeUsd;
+  });
+  let sizeUsd = execKelly.sizeUsd;
+  const depthCapUsd = execKelly.depthCapUsd;
+  if (!(sizeUsd > 0)) {
+    return { entered: false, reason: 'insufficient displayed book depth' };
+  }
   const hoursToExpiry = candidate.endDateIso
     ? Math.max(0.5, (Date.parse(candidate.endDateIso) - now) / 3_600_000)
     : undefined;
@@ -359,7 +364,12 @@ export async function attemptMakerOnlyDaemonEntry(
       return { entered: false, reason: `shadow position already open for ${candidate.conditionId}` };
     }
     const isUncappedReaShadow = UNCAPPED_REA_SHADOW_ARMS.has(armName);
-    const shadowSizeUsd = isUncappedReaShadow ? 1 : Math.max(10, Math.min(sizeUsd, 25));
+    const uncappedShadowUsd = Math.max(10, Math.min(sizeUsd, 25));
+    const shadowSizeUsd = isUncappedReaShadow
+      ? 1
+      : depthCapUsd !== null
+        ? Math.min(uncappedShadowUsd, depthCapUsd)
+        : uncappedShadowUsd;
     if (!isUncappedReaShadow) {
       const openShadow = store.list({ status: 'open', mode: 'shadow', limit: 200 });
       const restingShadow = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' });
@@ -539,7 +549,9 @@ export async function attemptMakerOnlyDaemonEntry(
             return { entered: false, reason: `Devil CAUTION reduced netEdge to ${(netEdge * 100).toFixed(2)}%` };
           }
         }
-        sizeUsd = Math.max(10, Math.round(sizeUsd * 0.5 * 100) / 100);
+        const halved = Math.round(sizeUsd * 0.5 * 100) / 100;
+        const cautionFloor = depthCapUsd !== null ? Math.min(10, depthCapUsd) : 10;
+        sizeUsd = Math.max(cautionFloor, halved);
       }
     } catch (err) {
       return {

@@ -108,3 +108,60 @@ export function computeDisplayedDepthUsd(levels: ReadonlyArray<BookLevelInput>):
   }
   return depthUsd;
 }
+
+/**
+ * Walk multiple leg ask ladders simultaneously in ascending price slices,
+ * stopping before any marginal slice whose total cost (+ optional marginal fees)
+ * reaches or exceeds `guaranteedPayoutPusd`. Prevents deep resting tail asks
+ * (e.g. 0.95-0.99) from masking or diluting genuine top-of-book arbs.
+ */
+export function findProfitableBundlePrefixShares(
+  legAsks: ReadonlyArray<ReadonlyArray<BookLevelInput>>,
+  guaranteedPayoutPusd: number,
+  maxShares: number = Number.POSITIVE_INFINITY,
+  marginalFeePerShare?: (legIndex: number, price: number) => number,
+): number {
+  if (legAsks.length === 0 || !Number.isFinite(guaranteedPayoutPusd) || guaranteedPayoutPusd <= 0) {
+    return 0;
+  }
+  if (maxShares <= 0) return 0;
+
+  const sortedLegs = legAsks.map((levels) => parseSortedAskLevels(levels));
+  if (sortedLegs.some((lv) => lv.length === 0)) return 0;
+
+  const indices = sortedLegs.map(() => 0);
+  const remaining = sortedLegs.map((lv) => lv[0].size);
+  let taken = 0;
+
+  while (taken < maxShares - 1e-9) {
+    let marginalCost = 0;
+    let slice = maxShares - taken;
+
+    for (let i = 0; i < sortedLegs.length; i += 1) {
+      const idx = indices[i];
+      if (idx >= sortedLegs[i].length) return taken;
+      const price = sortedLegs[i][idx].price;
+      const fee = marginalFeePerShare ? marginalFeePerShare(i, price) : 0;
+      marginalCost += price + fee;
+      if (remaining[i] < slice) slice = remaining[i];
+    }
+
+    if (marginalCost >= guaranteedPayoutPusd - 1e-12) break;
+    if (!(slice > 1e-9)) break;
+
+    taken += slice;
+    for (let i = 0; i < sortedLegs.length; i += 1) {
+      remaining[i] -= slice;
+      if (remaining[i] <= 1e-9) {
+        indices[i] += 1;
+        if (indices[i] < sortedLegs[i].length) {
+          remaining[i] = sortedLegs[i][indices[i]].size;
+        } else {
+          remaining[i] = 0;
+        }
+      }
+    }
+  }
+
+  return taken;
+}
