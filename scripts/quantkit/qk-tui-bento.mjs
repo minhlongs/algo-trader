@@ -6,7 +6,47 @@
  * tables, Unicode Braille sparklines (0x2800..0x28FF), and semantic gradient bars.
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { C, displayWidth, fitLine, truncateAnsi } from './qk-tui-primitives.mjs';
+
+const __bentoDir = path.dirname(fileURLToPath(import.meta.url));
+let _runtimeBadgeCache = { key: '', atMs: 0, text: '' };
+
+export function readRuntimeWatermark(env = process.env) {
+  const home = env.HOME || os.homedir();
+  const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
+  const cfgPath = env.QUANTKIT_FLEET_AGENT_CONFIG || path.join(stateDir, 'fleet-agent.json');
+  const key = `${stateDir}|${cfgPath}`;
+  const now = Date.now();
+  if (_runtimeBadgeCache.key === key && _runtimeBadgeCache.atMs && now - _runtimeBadgeCache.atMs < 10_000) {
+    return _runtimeBadgeCache.text;
+  }
+  let nodeId = '';
+  let version = '';
+  try {
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (typeof cfg?.nodeId === 'string' && cfg.nodeId.trim()) nodeId = cfg.nodeId.trim();
+    }
+  } catch { /* ignore */ }
+  for (const vf of [path.join(stateDir, 'current', 'VERSION'), path.resolve(__bentoDir, '..', '..', 'VERSION')]) {
+    try {
+      if (fs.existsSync(vf)) {
+        const v = fs.readFileSync(vf, 'utf8').trim();
+        if (v) { version = v; break; }
+      }
+    } catch { /* ignore */ }
+  }
+  const parts = [];
+  if (nodeId) parts.push(nodeId);
+  if (version) parts.push(`v${version}`);
+  const text = parts.join(' · ');
+  _runtimeBadgeCache = { key, atMs: now, text };
+  return text;
+}
 
 export function getPalette(env = process.env) {
   if (env.NO_COLOR) {
@@ -184,7 +224,9 @@ export function buildBentoHeader(activeTab, tagText, timeStr, pulse, busyText, w
   ];
   const tabs = allTabs.map(([id, lbl]) => (id === activeTab ? `${pal.accent}${pal.bold}* ${lbl} *${pal.reset}` : `${pal.muted}${lbl}${pal.reset}`)).join(` ${pal.border}│${pal.reset} `);
   const right = `${tagText}${viewTag ? ` ${pal.amber}${pal.bold}${viewTag}${pal.reset}` : ''} ${pulse} ${pal.muted}(${timeStr} · ${norm.toUpperCase()})${pal.reset}${busyText ? ` ${pal.amber}${busyText}${pal.reset}` : ''}`;
-  return renderBox('QUANTKIT SOLO TERMINAL', [`${tabs}   ${right}`], width, 3, pal);
+  const wm = readRuntimeWatermark(process.env);
+  const title = wm ? `QUANTKIT SOLO TERMINAL · ${wm}` : 'QUANTKIT SOLO TERMINAL';
+  return renderBox(title, [`${tabs}   ${right}`], width, 3, pal);
 }
 
 export function finalizeBentoRows(lines, width, rows) {

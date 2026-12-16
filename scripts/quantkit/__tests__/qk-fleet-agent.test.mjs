@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,8 +15,10 @@ import {
   buildLocalHeartbeatPayload,
   installFleetAgentLaunchd,
   pollFleetOta,
+  pruneOldReleases,
   pullFleetNodesCache,
   pushFleetHeartbeat,
+  readInstalledVersion,
 } from '../qk-fleet-agent.mjs';
 import { buildRelease } from '../release/build-release.mjs';
 
@@ -186,7 +189,51 @@ test('Phase 2 qk-fleet-agent: pushes heartbeat, triggers KILL_ALL on remote kill
     assert.equal(plistRes.ok, true);
     assert.equal(fs.existsSync(plistRes.plistPath), true);
     const plistXml = fs.readFileSync(plistRes.plistPath, 'utf8');
-    assert.ok(plistXml.includes('com.quantkit.fleet-agent') && plistXml.includes('<integer>300</integer>'));
+    assert.ok(plistXml.includes('com.quantkit.fleet-agent') && plistXml.includes('<integer>120</integer>'));
+
+    // Auto-rollback + daemon re-kickstart when post-swap healthcheck fails, plus release pruning
+    const prevTarget = fs.realpathSync(path.join(qkDir, 'current'));
+    const failVer = '1.4.999-badsha1';
+    const failStage = path.join(tmp, 'fail-stage');
+    fs.mkdirSync(path.join(failStage, `quantkit-v${failVer}`, 'scripts', 'quantkit'), { recursive: true });
+    fs.writeFileSync(path.join(failStage, `quantkit-v${failVer}`, 'VERSION'), `${failVer}\n`);
+    fs.writeFileSync(path.join(failStage, `quantkit-v${failVer}`, 'scripts', 'quantkit', 'qk.mjs'), '// fail-test\n');
+    const failTar = path.join(tmp, `quantkit-v${failVer}.tar.gz`);
+    execFileSync('tar', ['-czf', failTar, '-C', failStage, `quantkit-v${failVer}`]);
+    const failBuf = fs.readFileSync(failTar);
+    const failSha = crypto.createHash('sha256').update(failBuf).digest('hex');
+
+    let restartCalls = 0;
+    const rollbackOta = await pollFleetOta({
+      env,
+      nowMs,
+      manifestOverride: {
+        version: failVer,
+        tarballUrl: `https://github.com/minhlongs/algo-trader/releases/download/qk-v${failVer}/quantkit-v${failVer}.tar.gz`,
+        sha256: failSha,
+        canaryPct: 100,
+      },
+      fetchImpl: async () => ({ ok: true, status: 200, arrayBuffer: async () => failBuf }),
+      restartDaemonFn: () => { restartCalls += 1; return true; },
+      verifyDaemonHealthyFn: async () => false,
+    });
+    assert.equal(rollbackOta.ok, false);
+    assert.equal(rollbackOta.action, 'ota_failed');
+    assert.equal(rollbackOta.otaRes.status, 'ROLLED_BACK');
+    assert.equal(restartCalls, 2, 'must kickstart after swap AND again after rollback');
+    assert.equal(fs.realpathSync(path.join(qkDir, 'current')), prevTarget, 'current symlink must roll back to previousTarget');
+
+    // readInstalledVersion reads current/VERSION
+    fs.writeFileSync(path.join(prevTarget, 'VERSION'), '1.4.100-abc1234\n');
+    assert.equal(readInstalledVersion({ stateDir: qkDir, env }), '1.4.100-abc1234');
+
+    // pruneOldReleases keeps 3 newest + activeTarget
+    for (const oldVer of ['1.4.1-aaa', '1.4.2-bbb', '1.4.3-ccc', '1.4.4-ddd']) {
+      fs.mkdirSync(path.join(qkDir, 'releases', oldVer), { recursive: true });
+    }
+    const pruned = pruneOldReleases(qkDir, 3, prevTarget);
+    assert.ok(pruned.length >= 2, 'pruneOldReleases must delete releases beyond keepCount=3');
+    assert.equal(fs.existsSync(prevTarget), true, 'activeTarget must never be pruned');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

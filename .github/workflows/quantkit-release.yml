@@ -2,6 +2,12 @@ name: QuantKit Release ($0 Tarball + Homebrew Formula)
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - 'scripts/quantkit/**'
+      - 'scripts/polykit-metal/**'
+      - 'src/desk/**'
     tags:
       - 'qk-v*'
   workflow_dispatch:
@@ -50,11 +56,16 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
           REF_NAME: ${{ github.ref_name }}
+          RUN_NUM: ${{ github.run_number }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             VER="$INPUT_VERSION"
-          else
+          elif [[ "$REF_NAME" == qk-v* ]]; then
             VER="${REF_NAME#qk-v}"
+          else
+            SHORT_SHA="${COMMIT_SHA:0:7}"
+            VER="1.4.${RUN_NUM}-${SHORT_SHA}"
           fi
           if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid version: $VER" >&2
@@ -99,9 +110,9 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish GitHub Release
+    name: Publish GitHub Release & Fleet OTA Manifest
     needs: build-and-verify
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/qk-v')
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/qk-v') || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -116,14 +127,53 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
           VER: ${{ needs.build-and-verify.outputs.version }}
         run: |
-          gh release create "$TAG" \
-            --repo "$REPO" \
-            "/tmp/qk-release/quantkit-v${VER}.tar.gz" \
-            "/tmp/qk-release/SHA256SUMS" \
-            "/tmp/qk-release/Formula/qk.rb" \
-            "/tmp/qk-release/install.sh" \
-            --title "QuantKit ${TAG}" \
-            --notes "Pure Node.js ESM QuantKit CLI & Binh Phap TUI release (${TAG}). Zero native binaries; install via Homebrew Tap or curl + SHA-256 install.sh."
+          TAG="qk-v${VER}"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$REPO" --clobber \
+              "/tmp/qk-release/quantkit-v${VER}.tar.gz" \
+              "/tmp/qk-release/SHA256SUMS" \
+              "/tmp/qk-release/Formula/qk.rb" \
+              "/tmp/qk-release/install.sh"
+          else
+            gh release create "$TAG" \
+              --repo "$REPO" \
+              --target "$COMMIT_SHA" \
+              "/tmp/qk-release/quantkit-v${VER}.tar.gz" \
+              "/tmp/qk-release/SHA256SUMS" \
+              "/tmp/qk-release/Formula/qk.rb" \
+              "/tmp/qk-release/install.sh" \
+              --title "QuantKit ${TAG}" \
+              --notes "Pure Node.js ESM QuantKit CLI & Binh Phap TUI release (${TAG}). Zero native binaries; install via curl + SHA-256 install.sh or Pull-OTA."
+          fi
+
+      - name: Publish Pull-OTA manifest to QuantKit Fleet Control Plane
+        env:
+          FLEET_ADMIN_TOKEN: ${{ secrets.FLEET_ADMIN_TOKEN }}
+          REPO: ${{ github.repository }}
+          VER: ${{ needs.build-and-verify.outputs.version }}
+        run: |
+          if [ -z "$FLEET_ADMIN_TOKEN" ]; then
+            echo "FLEET_ADMIN_TOKEN not configured; skipping CF Worker manifest publish" >&2
+            exit 0
+          fi
+          TAG="qk-v${VER}"
+          TARBALL_NAME="quantkit-v${VER}.tar.gz"
+          SHA256=$(awk -v f="$TARBALL_NAME" '$2 == f || $2 == ("*" f) { print $1; exit }' /tmp/qk-release/SHA256SUMS)
+          if [ -z "$SHA256" ]; then
+            echo "Failed to extract SHA256 for $TARBALL_NAME" >&2
+            exit 1
+          fi
+          TARBALL_URL="https://github.com/${REPO}/releases/download/${TAG}/${TARBALL_NAME}"
+          PAYLOAD=$(jq -n \
+            --arg version "$VER" \
+            --arg tarballUrl "$TARBALL_URL" \
+            --arg sha256 "$SHA256" \
+            '{version: $version, tarballUrl: $tarballUrl, sha256: $sha256, canaryPct: 100, killSwitch: false}')
+          curl -fsS -X PUT "https://quantkit-fleet.minhlong-rice.workers.dev/v1/fleet/manifest" \
+            -H "Authorization: Bearer ${FLEET_ADMIN_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$PAYLOAD" >/dev/null
+          echo "Published Pull-OTA manifest version=${VER}"
