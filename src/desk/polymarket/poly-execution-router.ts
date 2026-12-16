@@ -19,6 +19,7 @@ import type {
   LivePostOnlySubmitResult,
 } from './poly-live-clob-post-only-adapter';
 import type { PolyLiveOrdersStore } from './poly-live-orders-store';
+import type { PolyOwnOrderBook } from './poly-own-orderbook';
 
 export type PolyExecutionMode = 'paper' | 'live';
 
@@ -28,6 +29,7 @@ export interface PolyExecutionRouterOptions {
   readonly licenseCheck?: () => { allowEntries: boolean; reason: string };
   readonly liveAdapter?: LiveClobPostOnlyAdapter;
   readonly liveOrdersStore?: PolyLiveOrdersStore;
+  readonly ownOrderBook?: PolyOwnOrderBook;
   readonly paperSubmit: (req: LivePostOnlyOrderRequest) => Promise<LivePostOnlySubmitResult>;
   readonly nowMs?: () => number;
 }
@@ -46,6 +48,7 @@ export class PolyExecutionRouter {
   private readonly licenseCheck?: () => { allowEntries: boolean; reason: string };
   private readonly liveAdapter?: LiveClobPostOnlyAdapter;
   private readonly liveOrdersStore?: PolyLiveOrdersStore;
+  private readonly ownOrderBook?: PolyOwnOrderBook;
   private readonly paperSubmit: (req: LivePostOnlyOrderRequest) => Promise<LivePostOnlySubmitResult>;
   private readonly clock: () => number;
   private startupReconciled = false;
@@ -57,6 +60,7 @@ export class PolyExecutionRouter {
     this.licenseCheck = opts.licenseCheck;
     this.liveAdapter = opts.liveAdapter;
     this.liveOrdersStore = opts.liveOrdersStore;
+    this.ownOrderBook = opts.ownOrderBook;
     this.paperSubmit = opts.paperSubmit;
     this.clock = opts.nowMs ?? (() => Date.now());
   }
@@ -84,6 +88,20 @@ export class PolyExecutionRouter {
       return {
         accepted: false,
         reason: `GLOBAL_KILL_SWITCH_ACTIVE: ${this.globalKillFlagPath}`,
+        routedMode: this.mode,
+      };
+    }
+
+    if (
+      this.ownOrderBook &&
+      Number.isFinite(req.limitPrice) &&
+      req.limitPrice > 0 &&
+      req.limitPrice < 1 &&
+      this.ownOrderBook.wouldSelfCross(req.tokenId, req.side, req.limitPrice)
+    ) {
+      return {
+        accepted: false,
+        reason: `SELF_CROSS_BLOCKED: ${req.side} @ ${req.limitPrice} crosses own resting/in-flight order on ${req.tokenId}`,
         routedMode: this.mode,
       };
     }

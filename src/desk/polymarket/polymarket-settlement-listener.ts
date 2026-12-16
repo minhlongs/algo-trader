@@ -9,6 +9,11 @@ import { logger } from '../../shared/utils/logger';
 import type { PortfolioTelemetryHub } from '../telemetry/portfolio-telemetry-hub';
 import type { EngineId } from '../portfolio/types';
 import type { PolymarketOrderReconciler } from '../execution/polymarket-order-reconciler';
+import type {
+  PolyResolveWatchlist,
+  PollDueResult,
+  ResolutionFetcher,
+} from './poly-resolve-watchlist';
 import {
   buildMarketResolutionSettlement,
   buildCtfPayoutSettlement,
@@ -36,12 +41,14 @@ export class PolymarketSettlementListener extends EventEmitter {
   private readonly portfolioHub?: PortfolioTelemetryHub;
   private readonly defaultEngineId: EngineId;
   private readonly reconciler?: PolymarketOrderReconciler;
+  private readonly resolveWatchlist?: PolyResolveWatchlist;
 
   constructor(config: SettlementListenerConfig = {}) {
     super();
     this.portfolioHub = config.portfolioHub;
     this.defaultEngineId = config.defaultEngineId ?? 'arbitrage';
     this.reconciler = config.reconciler;
+    this.resolveWatchlist = config.resolveWatchlist;
   }
 
   public trackPosition(pos: TrackedPosition): void {
@@ -72,6 +79,11 @@ export class PolymarketSettlementListener extends EventEmitter {
   }
 
   public handleMarketResolved(event: MarketResolutionEvent): RealizedSettlement[] {
+    if (this.resolvedConditions.has(event.conditionId)) {
+      this.resolveWatchlist?.markResolved(event.conditionId);
+      return [];
+    }
+    this.resolveWatchlist?.markResolved(event.conditionId);
     this.resolvedConditions.set(event.conditionId, event);
     this.emit('market_resolved', event);
 
@@ -87,6 +99,26 @@ export class PolymarketSettlementListener extends EventEmitter {
       }
     }
     return settlements;
+  }
+
+  public async pollDueResolutions(
+    nowMs: number,
+    fetcher: ResolutionFetcher,
+  ): Promise<PollDueResult> {
+    if (!this.resolveWatchlist) {
+      return { polled: 0, resolved: [], failed: [], pending: [] };
+    }
+    return this.resolveWatchlist.pollDue(nowMs, fetcher, (payload) => {
+      const outcomeIdx = payload.winningOutcome.trim().toUpperCase() === 'NO' ? 1 : 0;
+      this.handleMarketResolved({
+        conditionId: payload.conditionId,
+        winningOutcomeIndex: outcomeIdx,
+        winningTokenId: payload.winningTokenId,
+        payoutNumerators: outcomeIdx === 0 ? [payload.payout, 0] : [0, payload.payout],
+        payoutDenominator: payload.payout > 0 ? payload.payout : 1,
+        timestamp: payload.resolvedAtMs ?? nowMs,
+      });
+    });
   }
 
   public handleCtfPayout(event: CtfPayoutEvent): RealizedSettlement[] {

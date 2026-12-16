@@ -5,6 +5,7 @@
 import type { PortfolioTelemetryHub } from '../telemetry/portfolio-telemetry-hub';
 import type { EngineId } from '../portfolio/types';
 import type { PolymarketOrderReconciler } from '../execution/polymarket-order-reconciler';
+import type { PolyResolveWatchlist } from './poly-resolve-watchlist';
 
 export interface MarketResolutionEvent {
   conditionId: string;
@@ -52,6 +53,7 @@ export interface SettlementListenerConfig {
   portfolioHub?: PortfolioTelemetryHub;
   defaultEngineId?: EngineId;
   reconciler?: PolymarketOrderReconciler;
+  resolveWatchlist?: PolyResolveWatchlist;
 }
 
 export function buildMarketResolutionSettlement(
