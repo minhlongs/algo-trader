@@ -117,6 +117,7 @@ function normalizePolyKit(nodeDir, meta, events) {
             estProb,
             entryPrice: r.entry_price !== null ? Number(r.entry_price) : null,
             resolvedOutcome: outcome,
+            side,
           },
           rootCauseTag: clvBps !== null && clvBps < -50 ? 'CALIBRATION_DRIFT' : pnl < 0 ? 'UNCLASSIFIED' : 'WIN',
           dedupKey: `polykit:${marketId}:${strategyArm}:${side}`,
@@ -202,6 +203,7 @@ function normalizePolyKit(nodeDir, meta, events) {
     wins: summary.wins,
     realizedPnlUsd: Number(summary.realizedPnlUsd.toFixed(2)),
     brier: summary.brierN > 0 ? Number((summary.brierSum / summary.brierN).toFixed(4)) : null,
+    brierN: summary.brierN,
     avgClvBps: summary.clvN > 0 ? Number((summary.clvSum / summary.clvN).toFixed(2)) : null,
   };
 }

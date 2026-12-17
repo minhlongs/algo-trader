@@ -97,6 +97,64 @@ function computeArmStats(events) {
   };
 }
 
+function computeFleetPolySummary(events = []) {
+  const activeClosed = events.filter(
+    (ev) =>
+      ev &&
+      ev.kit === 'polykit' &&
+      ev.eventType === 'TRADE_CLOSED' &&
+      String(ev.mode || 'active').toLowerCase() === 'active',
+  );
+  const deduped = new Map();
+  for (const ev of activeClosed) {
+    const marketId = String(ev.instrument || ev.market_id || 'unknown');
+    const side = String(
+      ev.metrics?.side || ev.side || (typeof ev.dedupKey === 'string' ? ev.dedupKey.split(':').pop() : 'YES') || 'YES',
+    ).toUpperCase();
+    const key = `${marketId}|${side}`;
+    const prev = deduped.get(key);
+    const evTs = Number(ev.tsMs ?? Infinity);
+    const prevTs = prev ? Number(prev.tsMs ?? Infinity) : Infinity;
+    if (!prev || evTs < prevTs) {
+      deduped.set(key, ev);
+    }
+  }
+
+  let wins = 0;
+  let realizedPnlUsd = 0;
+  let brierSum = 0;
+  let brierN = 0;
+  let clvSum = 0;
+  let clvN = 0;
+
+  for (const ev of deduped.values()) {
+    const pnl = Number(ev.metrics?.pnlUsd ?? 0);
+    realizedPnlUsd += pnl;
+    if (pnl > 0) wins += 1;
+    const estProb = ev.metrics?.estProb;
+    const outcome = ev.metrics?.resolvedOutcome;
+    if (estProb !== null && estProb !== undefined && Number.isFinite(Number(estProb)) && (outcome === 0 || outcome === 1)) {
+      brierSum += (Number(estProb) - outcome) ** 2;
+      brierN += 1;
+    }
+    const clvBps = ev.metrics?.clvBps;
+    if (clvBps !== null && clvBps !== undefined && Number.isFinite(Number(clvBps))) {
+      clvSum += Number(clvBps);
+      clvN += 1;
+    }
+  }
+
+  return {
+    uniqueResolvedN: deduped.size,
+    rawResolvedN: activeClosed.length,
+    wins,
+    realizedPnlUsd: Number(realizedPnlUsd.toFixed(2)),
+    brier: brierN > 0 ? Number((brierSum / brierN).toFixed(4)) : null,
+    brierN,
+    avgClvBps: clvN > 0 ? Number((clvSum / clvN).toFixed(2)) : null,
+  };
+}
+
 export function buildResearchDossier({
   events = [],
   nodeSummaries = [],
@@ -203,16 +261,26 @@ export function buildResearchDossier({
   for (const [key, groupEvents] of nearMissGroups.entries()) {
     const [kit, strategyArm, regimeBucket, eventType] = key.split('|');
     const stats = computeArmStats(groupEvents);
+    let bestEv = groupEvents[0] || null;
+    for (const ev of groupEvents) {
+      if (Number(ev?.metrics?.observedEdgeBps ?? -Infinity) > Number(bestEv?.metrics?.observedEdgeBps ?? -Infinity)) {
+        bestEv = ev;
+      }
+    }
+    const sym = String(bestEv?.instrument || bestEv?.symbol || '').trim() || undefined;
     nearMissClusters.push({
       kit,
       strategyArm,
       regimeBucket,
       eventType,
+      ...(sym ? { symbol: sym, instrument: sym } : {}),
       uniqueN: stats.uniqueN,
       maxObservedEdgeBps: stats.maxObservedEdgeBps,
     });
   }
   nearMissClusters.sort((a, b) => b.maxObservedEdgeBps - a.maxObservedEdgeBps);
+
+  const fleetPolySummary = computeFleetPolySummary(events);
 
   const dossier = {
     schemaVersion: '1.0',
@@ -224,6 +292,7 @@ export function buildResearchDossier({
       frozenOosGuard: FROZEN_BENCHMARK_GUARD,
       singleWriterController: true,
     },
+    fleetPolySummary,
     nodeSummaries: [...nodeSummaries],
     fastTrackBugsP0: p0Bugs.slice(0, 15),
     statDriftClusters: statDriftClusters.slice(0, 3),
@@ -301,6 +370,11 @@ export function renderDigestMarkdown(dossier, canary) {
     `> Anti-Overfit Guardrails: \`N_unique >= ${dossier.guardrails.minStatN}\`, arm cooldown \`${dossier.guardrails.armCooldownHours}h\`, \`${dossier.guardrails.frozenOosGuard}\`.`,
     '',
     '## Fleet Nodes',
+    ...(dossier.fleetPolySummary
+      ? [
+          `- **Fleet PolyKit (deduped)**: uniqueResolvedN=${dossier.fleetPolySummary.uniqueResolvedN} (raw=${dossier.fleetPolySummary.rawResolvedN}), wins=${dossier.fleetPolySummary.wins}, PnL=$${dossier.fleetPolySummary.realizedPnlUsd}, Brier=${dossier.fleetPolySummary.brier !== null && dossier.fleetPolySummary.brier !== undefined ? `${dossier.fleetPolySummary.brier} (n=${dossier.fleetPolySummary.brierN ?? 0})` : 'n/a'}, avgCLV=${dossier.fleetPolySummary.avgClvBps ?? 'n/a'}bps`,
+        ]
+      : []),
     ...dossier.nodeSummaries.map(
       (n) => `- **${n.nodeId}** (\`${n.gitHeadSha}\`): resolvedN=${n.poly?.resolvedN ?? 0}, PnL=$${n.poly?.realizedPnlUsd ?? 0}, Brier=${n.poly?.brier ?? 'n/a'}, avgCLV=${n.poly?.avgClvBps ?? 'n/a'}bps`,
     ),

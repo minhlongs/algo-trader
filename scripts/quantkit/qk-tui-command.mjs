@@ -72,6 +72,7 @@ export function buildGateMatrix(state, liveCtx = {}) {
   const polyN = toFinite(poly.resolvedN, 0);
   const polyP0 = toFinite(poly.p0Count, 0);
   const brier = toFinite(poly.brier, null);
+  const brierN = toFinite(poly.brierN, null);
   const clv = toFinite(poly.avgClvBps, null);
 
   const polyBlockers = [];
@@ -97,7 +98,7 @@ export function buildGateMatrix(state, liveCtx = {}) {
   if (hfP0 > 0) hfBlockers.push(`P0=${hfP0}`);
 
   return {
-    poly: { ready: polyBlockers.length === 0, resolvedN: polyN, brier, clv, p0: polyP0, blockers: polyBlockers },
+    poly: { ready: polyBlockers.length === 0, resolvedN: polyN, brier, brierN, clv, p0: polyP0, blockers: polyBlockers },
     hf: { ready: hfBlockers.length === 0, roundTrips: hfRt, unwindPct: hfUwPct, maxResidual: hfResid, deltaAlerts: hfDelta, p0: hfP0, blockers: hfBlockers },
   };
 }
@@ -232,8 +233,26 @@ export function buildSeverityTape(state, liveCtx = {}, { filterMode = 'exc', ord
 
   const hfTail = (Array.isArray(hfRec.tail) ? hfRec.tail : []).filter((r) => r && typeof r === 'object').slice().reverse();
   const closeRows = [];
+  const polyOpenSorted = (Array.isArray(polyD.blotter?.openTrades) ? polyD.blotter.openTrades : [])
+    .filter((t) => t && typeof t === 'object')
+    .sort((a, b) => {
+      const aShadow = String(a.mode || 'active').toLowerCase() === 'shadow' ? 1 : 0;
+      const bShadow = String(b.mode || 'active').toLowerCase() === 'shadow' ? 1 : 0;
+      return aShadow - bShadow;
+    });
   const liveOpenRows = [
-    ...(Array.isArray(polyD.blotter?.openTrades) ? polyD.blotter.openTrades : []).filter((t) => t && typeof t === 'object').slice(0, 6).map((t) => ({ sev: renderOpenBadge(pulseOn, p), src: 'POLY/open', ev: `${t.side || 'YES'} ${String(t.market || t.id).slice(0, 16)}`, msg: `$${Number(t.sizeUsd || 0).toFixed(1)} @${Number(t.entryPrice || 0).toFixed(2)} mtm=${formatOpenMtm(t.mtmUsd, p, 2)}` })),
+    ...polyOpenSorted.slice(0, 6).map((t) => {
+      const isShadow = String(t.mode || 'active').toLowerCase() === 'shadow';
+      const modeTag = isShadow ? '[SH]' : '[ACT]';
+      const title = String(t.market || t.id || '');
+      const shortTitle = title.length > 14 ? title.slice(0, 14) : title;
+      return {
+        sev: renderOpenBadge(pulseOn, p),
+        src: isShadow ? 'POLY/sh' : 'POLY/act',
+        ev: `${modeTag} ${t.side || 'YES'} ${shortTitle}`,
+        msg: `$${Number(t.sizeUsd || 0).toFixed(1)} @${Number(t.entryPrice || 0).toFixed(2)} mtm=${formatOpenMtm(t.mtmUsd, p, 2)}`,
+      };
+    }),
     ...Object.entries(liveCtx.hfDetail?.openPairs && typeof liveCtx.hfDetail.openPairs === 'object' ? liveCtx.hfDetail.openPairs : {}).map(([k, op]) => ({ sev: renderOpenBadge(pulseOn, p), src: `HF/${op?.symbol || k}`, ev: 'OPEN paired_hedge', msg: `mtm=${formatOpenMtm(op?.mtm_usd ?? op?.unrealized_pnl_usd ?? 0, p, 4)}` })),
     ...(Array.isArray(ccD.positions) ? ccD.positions : []).filter((pos) => pos && typeof pos === 'object').slice(0, 4).map((pos) => ({ sev: renderOpenBadge(pulseOn, p), src: `CC/${pos.symbol || 'POS'}`, ev: `OPEN ${pos.side || 'POS'}`, msg: `qty=${Number(pos.qty || 0).toFixed(3)} avg=${Number(pos.entryPrice || 0).toFixed(3)}` })),
   ];

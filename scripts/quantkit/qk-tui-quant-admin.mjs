@@ -64,10 +64,11 @@ export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = 
         ? `${c.netEdgeBps >= 0 ? pal.green : pal.red}${c.netEdgeBps >= 0 ? '+' : ''}${fmtN(c.netEdgeBps, 1)}bp${pal.reset}`
         : `${pal.muted}n/a${pal.reset}`;
       const isOkWhy = c.vetoShort === 'PASS' || c.vetoShort === 'CARRY_OK';
+      const whyCol = c.vetoShort === 'IN_POS' ? pal.accent : isOkWhy ? pal.green : pal.muted;
       return {
         sym: `${pal.text}${c.symbol || 'SYM'}${pal.reset}`, bn: dot(c.binance), by: dot(c.bybit), hl: dot(c.hyperliquid),
         peak: `${pal.accent}+${fmtN(c.maxEdgeBps ?? 0, 1)}bp${pal.reset}`, net: netStr,
-        why: `${isOkWhy ? pal.green : pal.muted}${c.vetoShort || 'none'}${pal.reset}`,
+        why: `${whyCol}${c.vetoShort || 'none'}${pal.reset}`,
       };
     });
     const vCols = [
@@ -77,9 +78,12 @@ export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = 
     const openSummary = polyD.activeOpenTrades !== null && polyD.activeOpenTrades !== undefined
       ? `${polyD.activeOpenTrades}a/${polyD.shadowOpenTrades ?? 0}s`
       : `${polyD.openTrades ?? 0} open`;
+    const brierStr = gates.poly.brier !== null
+      ? `${fmtN(gates.poly.brier, 3)}${gates.poly.brierN !== null && gates.poly.brierN !== undefined ? `(${gates.poly.brierN})` : ''}`
+      : 'n/a';
     const body = [
       `${pal.text}${pal.bold}[1] POLYKIT${pal.reset} ${pal[trust.poly.colorKey]}[${trust.poly.label} ${trust.poly.age}]${pal.reset} ${pal.muted}[LOCAL] HUD:${pal.reset} ${hudTag}`,
-      `    ${pal.muted}[FLEET]${pal.reset} N=${gates.poly.resolvedN}/30 ${renderBar(gates.poly.resolvedN, 30, 8, pal)} B:${gates.poly.brier !== null ? fmtN(gates.poly.brier, 3) : 'n/a'} CLV:${gates.poly.clv !== null ? `${fmtN(gates.poly.clv, 1)}bp` : 'n/a'} P0:${gates.poly.p0}${chk(gates.poly.p0 === 0)}`,
+      `    ${pal.muted}[FLEET]${pal.reset} N=${gates.poly.resolvedN}/30 ${renderBar(gates.poly.resolvedN, 30, 8, pal)} B:${brierStr} CLV:${gates.poly.clv !== null ? `${fmtN(gates.poly.clv, 1)}bp` : 'n/a'} P0:${gates.poly.p0}${chk(gates.poly.p0 === 0)}`,
       `    ${pal.muted}[LOCAL] WS ${fmtK(polyD.wsMessages)} ${formatRateBadge(live.ws)} │ ${polyD.trackedMarkets ?? 0}m · ${openSummary} │ Block:${pal.reset} ${pal.amber}${gates.poly.blockers.join(', ') || 'READY'}${pal.reset}`,
       `${pal.text}${pal.bold}[2] HYPERFOREST${pal.reset} ${pal[trust.hf.colorKey]}[${trust.hf.label} ${trust.hf.age}]${pal.reset} ${pal.muted}[LOCAL] PnL${pal.reset} ${(hfRec.cumNetPnlUsd ?? 0) >= 0 ? pal.green : pal.red}${fmtSignedUsd(hfRec.cumNetPnlUsd ?? 0, 3)}${pal.reset} ${renderBrailleSparkline(eqSeries, 8, pal, 'accent')}`,
       `    ${pal.muted}[LOCAL]${pal.reset} RT=${gates.hf.roundTrips}/50 ${renderBar(gates.hf.roundTrips, 50, 8, pal)} UW:${gates.hf.unwindPct}%${chk(gates.hf.unwindPct <= 2)} R:${fmtN(gates.hf.maxResidual, 4)}${chk(gates.hf.maxResidual <= 1e-6)} ${pal.muted}[FLEET]${pal.reset}P0:${gates.hf.p0}${chk(gates.hf.p0 === 0)}`,
