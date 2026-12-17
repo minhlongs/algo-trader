@@ -14,6 +14,7 @@ import { buildResearchDossier, renderDigestMarkdown } from '../fleet-dossier-bui
 import { loadCanvasState } from '../qk-tui-data.mjs';
 import { loadHyperForestDetail, loadPolyKitDetail } from '../qk-tui-kit-data.mjs';
 import { buildSeverityTape } from '../qk-tui-command.mjs';
+import { buildDoctrineLessons, buildWarRoomModel } from '../qk-tui-doctrine.mjs';
 import { renderAdminHighQuantCanvas } from '../qk-tui-quant-admin.mjs';
 import { stripAnsi } from '../qk-tui-primitives.mjs';
 
@@ -334,4 +335,62 @@ test('Fleet PolyKit dedup across nodes (3 + 1 -> 3), brierN, nearMissClusters sy
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('War Room doctrine: driftCount > 0 renders NEED_REVIEW (not ACTIVE) and topVeto excludes IN_POS and CARRY_OK', () => {
+  const nowMs = Date.UTC(2026, 11, 17, 10, 33, 45);
+  const state = {
+    nowMs,
+    isLive: false,
+    killAllActive: false,
+    nodes: [{ nodeId: 'node1-local', exportedAtMs: nowMs - 5_000, ageLevel: 'OK', gitHeadSha: 'aaa1111' }],
+    poly: { resolvedN: 35, brier: 0.18, avgClvBps: 25, p0Count: 0 },
+    hyperforest: { roundTrips: 55, unwindPct: 0.5, p0Count: 0 },
+    cashclaw: { frozenPaperLab: true },
+    dossier: {
+      generatedAtMs: nowMs - 5_000,
+      fastTrackBugsP0: [],
+      statDriftClusters: [
+        { kit: 'polykit', strategyArm: 'sniper', resolvedN: 35, ci95Upper: -0.02 },
+      ],
+    },
+  };
+
+  const liveCtxNoVeto = {
+    polyDetail: { trackedMarkets: 10, openTrades: 1 },
+    hfDetail: {
+      coins: [
+        { symbol: 'ARB', vetoShort: 'IN_POS', netEdgeBps: 4.5 },
+        { symbol: 'BTC', vetoShort: 'CARRY_OK', netEdgeBps: 3.2 },
+        { symbol: 'SOL', vetoShort: 'PASS', netEdgeBps: 1.0 },
+      ],
+    },
+    ccDetail: {},
+  };
+
+  const model = buildWarRoomModel(state, liveCtxNoVeto, null, 'en');
+  assert.ok(model.agents.quantEng.includes('NEED_REVIEW'), `expected NEED_REVIEW, got ${model.agents.quantEng}`);
+  assert.ok(!model.agents.quantEng.includes('ACTIVE'), `must not show ACTIVE, got ${model.agents.quantEng}`);
+  assert.equal(model.agents.quantEng, 'NEED_REVIEW (1 drift · manual)');
+
+  const vetoLessonNone = model.lessons.find((l) => l.event.startsWith('HF '));
+  assert.equal(vetoLessonNone, undefined, 'IN_POS, CARRY_OK, and PASS must not be selected as topVeto');
+
+  const lessonsWithRealVeto = buildDoctrineLessons(
+    state,
+    {
+      hfDetail: {
+        coins: [
+          { symbol: 'ARB', vetoShort: 'IN_POS', netEdgeBps: 4.5 },
+          { symbol: 'BTC', vetoShort: 'CARRY_OK', netEdgeBps: 3.2 },
+          { symbol: 'HYPE', vetoShort: 'THIN_BOOK', netEdgeBps: -2.0 },
+        ],
+      },
+    },
+    { poly: { ready: true, resolvedN: 35 }, hf: { ready: true, roundTrips: 55 } },
+    'en',
+  );
+  const vetoLesson = lessonsWithRealVeto.find((l) => l.event.startsWith('HF '));
+  assert.ok(vetoLesson, 'real veto (THIN_BOOK) must still be selected as topVeto');
+  assert.ok(vetoLesson.event.includes('HF HYPE: THIN_BOOK'), `expected HYPE THIN_BOOK, got ${vetoLesson.event}`);
 });

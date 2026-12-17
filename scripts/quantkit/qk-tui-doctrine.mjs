@@ -110,7 +110,7 @@ export function buildDoctrineLessons(state, liveCtx, gates, lang = 'bi') {
   const drift = filterActiveDriftClusters(d.statDriftClusters, state, ctx);
   const staleNodes = (Array.isArray(state?.nodes) ? state.nodes : []).filter((n) => n && n.ageLevel === 'CRITICAL');
   const hfCoins = (Array.isArray(ctx.hfDetail?.coins) ? ctx.hfDetail.coins : []).filter((c) => c && typeof c === 'object');
-  const topVeto = hfCoins.find((c) => c.vetoShort && c.vetoShort !== 'PASS');
+  const topVeto = hfCoins.find((c) => c.vetoShort && !['PASS', 'IN_POS', 'CARRY_OK'].includes(c.vetoShort));
   const suppressedNoise = Number(d.suppressedCounts?.varianceInsufficientN ?? 0);
   const lessons = [];
 
@@ -191,7 +191,7 @@ export function buildWarRoomModel(state, liveCtx = {}, manifests = null, lang = 
   const agents = {
     debugger: p0Count > 0 ? `${activeCount > 0 ? 'DISPATCHED' : 'QUEUED'} (${p0Count} P0 · ${triage.issues24h ?? 0}/2 24h)` : `STANDBY (0 P0 · ${triage.issues24h ?? 0}/2 24h)`,
     sre: maxStaleStreak >= 2 ? `ALERTED (streak=${maxStaleStreak})` : hasCriticalNode ? 'WATCH (node >60m)' : 'STANDBY (all nodes <60m)',
-    quantEng: driftCount > 0 ? `ACTIVE (${driftCount} drift N>=30)` : 'ARMED (0 drift N>=30)',
+    quantEng: driftCount > 0 ? `NEED_REVIEW (${driftCount} drift · manual)` : 'ARMED (0 drift N>=30)',
   };
   return { verdict, gates, trust, armyUnits, lessons, agents };
 }
