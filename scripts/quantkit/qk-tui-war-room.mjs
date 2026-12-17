@@ -78,7 +78,7 @@ export function renderWarRoomCanvas(
     const lintArr = Array.isArray(polyD.linterTail) ? polyD.linterTail : [];
     const lintErr = lintArr.filter((x) => x?.severity === 'ERROR' || x?.severity === 'CRITICAL').length;
     const nodeSync = (state?.nodes || []).map((n) => `${n.ageLevel === 'SAFE' ? pal.green : n.ageLevel === 'WARN' ? pal.amber : pal.red}●${pal.reset}${String(n.nodeId || '').slice(0, 7)} ${formatCompactAge(n.exportedAtMs, nowMs)}`).join(' · ') || 'none';
-    const topVeto = coins.find((c) => c.vetoShort && c.vetoShort !== 'PASS');
+    const topVeto = coins.find((c) => c.vetoShort && !['PASS', 'IN_POS', 'CARRY_OK'].includes(c.vetoShort));
     const vetoLine = topVeto
       ? `${pal.amber}${topVeto.symbol} ${topVeto.netEdgeBps !== null && topVeto.netEdgeBps !== undefined ? `${Number(topVeto.netEdgeBps).toFixed(1)}bp` : ''} [${topVeto.vetoShort}]${pal.reset}`
       : `${pal.green}0 active vetoes${pal.reset}`;
@@ -136,7 +136,7 @@ export function renderWarRoomCanvas(
       `${pal.muted}HF RISK${pal.reset}  UW ${gates.hf.unwindPct}%/2%${chk(gates.hf.unwindPct <= 2)} · Resid ${gates.hf.maxResidual.toFixed(4)}${chk(gates.hf.maxResidual <= 1e-6)}`,
       `${pal.muted}TRIAGE${pal.reset}   debugger: ${p0Count > 0 ? pal.red : pal.green}${agents.debugger}${pal.reset}`,
       `         trading-sre: ${agents.sre.startsWith('ALERT') ? pal.amber : pal.muted}${agents.sre}${pal.reset}`,
-      `         quant-eng: ${agents.quantEng.startsWith('ACTIVE') ? pal.amber : pal.accent}${agents.quantEng}${pal.reset}`,
+      `         quant-eng: ${agents.quantEng.startsWith('NEED_REVIEW') ? pal.amber : pal.accent}${agents.quantEng}${pal.reset}`,
       `${pal.muted}AUDIT${pal.reset}    ${auditTxt}  ${pal.muted}│ BKP:${pal.reset} ${bkp}`,
     ];
     return renderBox(isEn ? '3. LAW & LOGISTICS (QUÂN PHÁP & TRIAGE)' : '3. QUÂN PHÁP & HẬU CẦN (RISK · TRIAGE)', body, boxW, boxH, pal);
