@@ -196,6 +196,11 @@ export function loadHyperForestDetail(baseState, { repoRoot, env = process.env, 
   const lastVeto = hf.last_veto_reason_by_symbol || {};
   const maxEdge = hf.max_observed_edge_bps_by_symbol || {};
   const openPairs = hf.open_pairs && typeof hf.open_pairs === 'object' ? hf.open_pairs : {};
+  const openPairSymbols = new Set();
+  for (const [k, op] of Object.entries(openPairs)) {
+    if (k) openPairSymbols.add(String(k));
+    if (op && typeof op === 'object' && op.symbol) openPairSymbols.add(String(op.symbol));
+  }
   const symbols = Array.from(new Set([...Object.keys(freshQuotes), ...Object.keys(maxEdge), ...Object.keys(lastVeto)])).sort();
 
   const coins = symbols.map((sym) => {
@@ -214,7 +219,7 @@ export function loadHyperForestDetail(baseState, { repoRoot, env = process.env, 
             : upper.includes('SPREAD')
               ? 'SPREAD'
               : rawVeto === 'none'
-                ? 'PASS'
+                ? (openPairSymbols.has(sym) ? 'IN_POS' : 'PASS')
                 : rawVeto.replace(/^[^:]+:/, '').slice(0, 12);
     const rawBn = freshQuotes[sym]?.binance;
     const binance = rawBn === undefined || rawBn === null || (sym === 'HYPE' && !rawBn) ? null : Boolean(rawBn);

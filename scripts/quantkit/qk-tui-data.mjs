@@ -185,10 +185,23 @@ export function loadCanvasState({
     });
   }
 
-  const totalPolyResolvedN = nodes.reduce((acc, n) => acc + (Number(n.poly?.resolvedN) || 0), 0);
-  const totalPolyPnlUsd = Number(nodes.reduce((acc, n) => acc + (Number(n.poly?.realizedPnlUsd) || 0), 0).toFixed(2));
-  const weightedBrier = weightedAverage(nodes, (n) => n.poly?.brier);
-  const weightedClvBps = weightedAverage(nodes, (n) => n.poly?.avgClvBps);
+  const rawTotalPolyResolvedN = nodes.reduce((acc, n) => acc + (Number(n.poly?.resolvedN) || 0), 0);
+  const rawTotalPolyPnlUsd = Number(nodes.reduce((acc, n) => acc + (Number(n.poly?.realizedPnlUsd) || 0), 0).toFixed(2));
+  const rawWeightedBrier = weightedAverage(nodes, (n) => n.poly?.brier);
+  const rawWeightedClvBps = weightedAverage(nodes, (n) => n.poly?.avgClvBps);
+  const fleetPoly = dossier?.fleetPolySummary && typeof dossier.fleetPolySummary === 'object' ? dossier.fleetPolySummary : null;
+  const totalPolyResolvedN = fleetPoly && Number.isFinite(Number(fleetPoly.uniqueResolvedN))
+    ? Number(fleetPoly.uniqueResolvedN)
+    : rawTotalPolyResolvedN;
+  const totalPolyRawResolvedN = fleetPoly && Number.isFinite(Number(fleetPoly.rawResolvedN))
+    ? Number(fleetPoly.rawResolvedN)
+    : rawTotalPolyResolvedN;
+  const totalPolyPnlUsd = fleetPoly && Number.isFinite(Number(fleetPoly.realizedPnlUsd))
+    ? Number(fleetPoly.realizedPnlUsd)
+    : rawTotalPolyPnlUsd;
+  const weightedBrier = fleetPoly && fleetPoly.brier !== undefined ? fleetPoly.brier : rawWeightedBrier;
+  const polyBrierN = fleetPoly && Number.isFinite(Number(fleetPoly.brierN)) ? Number(fleetPoly.brierN) : null;
+  const weightedClvBps = fleetPoly && fleetPoly.avgClvBps !== undefined ? fleetPoly.avgClvBps : rawWeightedClvBps;
   const maxCcDdPct = nodes.reduce((mx, n) => Math.max(mx, n.ccDdPct || 0), 0);
   const totalHfOpen = nodes.reduce((acc, n) => acc + (n.hfOpenPairs || 0), 0);
   const totalHfRoundTrips = nodes.reduce((acc, n) => acc + (n.hfRoundTrips || 0), 0);
@@ -242,8 +255,10 @@ export function loadCanvasState({
     remoteTargets,
     poly: {
       resolvedN: totalPolyResolvedN,
+      rawResolvedN: totalPolyRawResolvedN,
       realizedPnlUsd: totalPolyPnlUsd,
       brier: weightedBrier,
+      brierN: polyBrierN,
       avgClvBps: weightedClvBps,
       p0Count: p0Bugs.filter((b) => b.kit === 'polykit').length,
     },

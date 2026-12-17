@@ -8,8 +8,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { DatabaseSync } from 'node:sqlite';
 import { normalizeFleetTelemetry } from '../fleet-telemetry-normalizer.mjs';
-import { buildResearchDossier } from '../fleet-dossier-builder.mjs';
+import { buildResearchDossier, renderDigestMarkdown } from '../fleet-dossier-builder.mjs';
+import { loadCanvasState } from '../qk-tui-data.mjs';
 import { loadHyperForestDetail, loadPolyKitDetail } from '../qk-tui-kit-data.mjs';
 import { buildSeverityTape } from '../qk-tui-command.mjs';
 import { renderAdminHighQuantCanvas } from '../qk-tui-quant-admin.mjs';
@@ -173,6 +175,162 @@ test('P0-3, P1-5, P2-7: War Room renders CLEAR (ARMED) / TRIPPED (HALTED), CARRY
 
     const haltedRendered = stripAnsi(renderAdminHighQuantCanvas({ ...state, killAllActive: true }, { cols: 120, rows: 36, lang: 'en', liveCtx: { polyDetail, hfDetail, ccDetail: {} }, env }));
     assert.ok(haltedRendered.includes('TRIPPED (HALTED)'), 'active kill switch must show TRIPPED (HALTED)');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function createPolyDb(dbPath, rows) {
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE paper_trades_v3 (
+      id TEXT PRIMARY KEY,
+      market_id TEXT,
+      strategy TEXT,
+      side TEXT,
+      mode TEXT,
+      entry_price REAL,
+      est_prob REAL,
+      size_usd REAL,
+      pnl REAL,
+      resolved_outcome TEXT,
+      clv_bps REAL,
+      closed_at INTEGER,
+      created_at INTEGER,
+      status TEXT
+    );
+  `);
+  const stmt = db.prepare(`
+    INSERT INTO paper_trades_v3
+      (id, market_id, strategy, side, mode, entry_price, est_prob, size_usd, pnl, resolved_outcome, clv_bps, closed_at, created_at, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'closed')
+  `);
+  for (const r of rows) {
+    stmt.run(
+      r.id, r.market_id, r.strategy || 'sniper', r.side || 'NO', r.mode || 'active',
+      r.entry_price ?? 0.5, r.est_prob ?? null, r.size_usd ?? 10, r.pnl ?? 1,
+      r.resolved_outcome ?? null, r.clv_bps ?? null, r.closed_at ?? 1700000000000, r.created_at ?? 1700000000000,
+    );
+  }
+  db.close();
+}
+
+test('Fleet PolyKit dedup across nodes (3 + 1 -> 3), brierN, nearMissClusters symbol, Zone 3 active-first [ACT]/[SH], and HF open_pairs -> IN_POS', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-stream1-'));
+  try {
+    const lakeDir = path.join(tmpDir, 'lake');
+    const node1Dir = path.join(lakeDir, 'nodes', 'node1-local');
+    const node2Dir = path.join(lakeDir, 'nodes', 'thong');
+    fs.mkdirSync(node1Dir, { recursive: true });
+    fs.mkdirSync(node2Dir, { recursive: true });
+
+    const nowMs = Date.now();
+    fs.writeFileSync(path.join(node1Dir, 'manifest.json'), JSON.stringify({ nodeId: 'node1-local', gitHeadSha: 'aaa1111', exportedAtMs: nowMs }));
+    fs.writeFileSync(path.join(node2Dir, 'manifest.json'), JSON.stringify({ nodeId: 'thong', gitHeadSha: 'bbb2222', exportedAtMs: nowMs }));
+
+    // Shared market_id=0x02b671...0900 (side=NO) traded on both node1-local and thong
+    createPolyDb(path.join(node1Dir, 'paper-trades.db'), [
+      { id: 't1', market_id: '0x02b6710000000900', side: 'NO', mode: 'active', pnl: 2.5, est_prob: 0.243, resolved_outcome: 'NO', clv_bps: 30, closed_at: 1700000001000 },
+      { id: 't2', market_id: '0xaaaa000000000001', side: 'YES', mode: 'active', pnl: -1.0, est_prob: null, resolved_outcome: null, clv_bps: 10, closed_at: 1700000002000 },
+      { id: 't3', market_id: '0xbbbb000000000002', side: 'NO', mode: 'active', pnl: 1.5, est_prob: null, resolved_outcome: null, clv_bps: 20, closed_at: 1700000003000 },
+    ]);
+    createPolyDb(path.join(node2Dir, 'paper-trades.db'), [
+      { id: 't4', market_id: '0x02b6710000000900', side: 'NO', mode: 'active', pnl: 2.5, est_prob: 0.243, resolved_outcome: 'NO', clv_bps: 30, closed_at: 1700000005000 },
+    ]);
+
+    // HF near-miss on HYPE
+    fs.writeFileSync(
+      path.join(node1Dir, 'hf-shadow-state.json'),
+      JSON.stringify({
+        heartbeat_ts_ms: nowMs,
+        max_observed_edge_bps_by_symbol: { HYPE: 12.4 },
+        last_veto_reason_by_symbol: { HYPE: 'lead_lag:THIN_BOOK (-2.0bps)' },
+      }),
+    );
+
+    const norm = normalizeFleetTelemetry({ lakeDir });
+    const { dossier } = buildResearchDossier({ events: norm.events, nodeSummaries: norm.nodeSummaries, lakeDir });
+
+    // 1. Fleet PolyKit dedup: 3 + 1 -> 3 unique
+    assert.equal(dossier.fleetPolySummary.uniqueResolvedN, 3);
+    assert.equal(dossier.fleetPolySummary.rawResolvedN, 4);
+    assert.equal(dossier.fleetPolySummary.wins, 2);
+    assert.equal(dossier.fleetPolySummary.realizedPnlUsd, 3);
+    assert.equal(dossier.fleetPolySummary.brierN, 1);
+    assert.equal(dossier.fleetPolySummary.brier, Number((0.243 ** 2).toFixed(4)));
+    assert.equal(dossier.fleetPolySummary.avgClvBps, 20);
+
+    const digestMd = renderDigestMarkdown(dossier, { control: null, canaries: [] });
+    assert.ok(digestMd.includes('uniqueResolvedN=3 (raw=4)'), 'digest markdown must include deduped Fleet PolyKit line');
+
+    const env = { ...process.env, NO_COLOR: '1', QUANTKIT_FLEET_LAKE_DIR: lakeDir, QUANTKIT_STATE_DIR: path.join(tmpDir, 'qk-state') };
+    const canvasState = loadCanvasState({ env, nowMs });
+    assert.equal(canvasState.poly.resolvedN, 3, 'loadCanvasState must prefer fleetPolySummary.uniqueResolvedN');
+    assert.equal(canvasState.poly.rawResolvedN, 4);
+    assert.equal(canvasState.poly.brierN, 1);
+
+    // 2. nearMissClusters preserves symbol/instrument = HYPE
+    const hypeMiss = dossier.nearMissClusters.find((m) => m.eventType === 'HIGH_EDGE_VETO');
+    assert.ok(hypeMiss, 'expected HIGH_EDGE_VETO near-miss cluster');
+    assert.equal(hypeMiss.symbol, 'HYPE');
+    assert.equal(hypeMiss.instrument, 'HYPE');
+
+    // 3. Zone 3 POLY/open: active FIRST + [ACT] / [SH] labels
+    const tape = buildSeverityTape(
+      { ...canvasState, dossier },
+      {
+        polyDetail: {
+          blotter: {
+            openTrades: [
+              { id: 'sh-1', mode: 'shadow', side: 'YES', market: 'Shadow Market A', sizeUsd: 5, entryPrice: 0.4, mtmUsd: 0.1 },
+              { id: 'act-1', mode: 'active', side: 'NO', market: 'Active Market B', sizeUsd: 10, entryPrice: 0.6, mtmUsd: 0.5 },
+              { id: 'sh-2', mode: 'shadow', side: 'NO', market: 'Shadow Market C', sizeUsd: 5, entryPrice: 0.5, mtmUsd: -0.2 },
+            ],
+            recentClosed: [],
+          },
+        },
+        hfDetail: { records: { tail: [] } },
+        ccDetail: {},
+      },
+      { filterMode: 'exc' },
+    );
+
+    const missRow = tape.rows.find((r) => r.sev.includes('[MISS]'));
+    assert.equal(missRow.src, 'HF/HYPE', 'near-miss tape row must render HF/HYPE instead of HF/pair');
+
+    const polyOpenRows = tape.rows.filter((r) => r.src === 'POLY/act' || r.src === 'POLY/sh');
+    assert.equal(polyOpenRows.length, 3);
+    assert.equal(polyOpenRows[0].src, 'POLY/act', 'active trade must sort first before shadow trades');
+    assert.ok(polyOpenRows[0].ev.startsWith('[ACT] NO '), `expected [ACT] prefix, got ${polyOpenRows[0].ev}`);
+    assert.equal(polyOpenRows[1].src, 'POLY/sh');
+    assert.ok(polyOpenRows[1].ev.startsWith('[SH] YES '), `expected [SH] prefix, got ${polyOpenRows[1].ev}`);
+
+    // 4. HF open_pairs -> IN_POS instead of PASS
+    const hfRepo = path.join(tmpDir, 'hf-repo');
+    fs.mkdirSync(path.join(hfRepo, 'data', 'cross_venue_shadow'), { recursive: true });
+    fs.writeFileSync(
+      path.join(hfRepo, 'data', 'cross_venue_shadow', 'shadow_state.json'),
+      JSON.stringify({
+        heartbeat_ts_ms: nowMs,
+        open_pairs: { ARB: { symbol: 'ARB', mtm_usd: 0.02 } },
+        fresh_quotes_by_venue_symbol: {
+          ARB: { binance: true, bybit: true, hyperliquid: true },
+          BTC: { binance: true, bybit: true, hyperliquid: true },
+        },
+        last_veto_reason_by_symbol: {},
+        max_observed_edge_bps_by_symbol: { ARB: 6.1, BTC: 2.0 },
+      }),
+    );
+    const hfDetail = loadHyperForestDetail({}, { env: { ...env, HYPERFOREST_REPO_ROOT: hfRepo }, nowMs });
+    const arbCoin = hfDetail.coins.find((c) => c.symbol === 'ARB');
+    const btcCoin = hfDetail.coins.find((c) => c.symbol === 'BTC');
+    assert.equal(arbCoin.vetoShort, 'IN_POS', 'open_pairs symbol with no veto must map to IN_POS');
+    assert.equal(btcCoin.vetoShort, 'PASS', 'non-open symbol with no veto must remain PASS');
+
+    const rendered = stripAnsi(renderAdminHighQuantCanvas(canvasState, { cols: 120, rows: 36, lang: 'en', liveCtx: { polyDetail: {}, hfDetail, ccDetail: {} }, env }));
+    assert.ok(rendered.includes('N=3/30'), 'Zone 1 must render deduped N=3/30');
+    assert.ok(rendered.includes('B:0.059(1)'), 'Zone 1 must render Brier with brierN');
+    assert.ok(rendered.includes('IN_POS'), 'Zone 1 must render IN_POS for open_pairs symbol');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

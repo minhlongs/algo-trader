@@ -427,6 +427,7 @@ export async function runDaemonAnchorScanners(
       : loadKalshiOpenMarkets({ nowMs: now, maxPages: 3 }));
     if (kalshiMarkets.length > 0) {
       for (const tm of marketsByCondition.values()) {
+        if (shardTotal > 1 && !matchesMarketShard(tm.conditionId, shardIndex, shardTotal)) continue;
         if (!isValidBookPrice(tm.yesBestBid) || !isValidBookPrice(tm.yesBestAsk)) continue;
         const matched = matchKalshiMarket(tm.question, kalshiMarkets, KALSHI_MIN_MATCH_SCORE);
         if (!matched || matched.market.yesBid === null || matched.market.yesAsk === null) continue;

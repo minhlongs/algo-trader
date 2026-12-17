@@ -348,7 +348,12 @@ export class StreamerCore {
           mode: isShadow ? 'shadow' : 'active',
         };
       });
-      openList.sort((a, b) => Math.abs(b.mtmUsd) - Math.abs(a.mtmUsd) || b.createdAtMs - a.createdAtMs);
+      openList.sort(
+        (a, b) =>
+          (a.mode === 'active' ? 0 : 1) - (b.mode === 'active' ? 0 : 1) ||
+          Math.abs(b.mtmUsd) - Math.abs(a.mtmUsd) ||
+          b.createdAtMs - a.createdAtMs,
+      );
 
       const bankrollUsd = Number(this.bankrollUsd.toFixed(2));
       const realizedPnlUsd = Number(this.cachedStoreStats.totalPnl.toFixed(2));
