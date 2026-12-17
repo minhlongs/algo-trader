@@ -14,10 +14,12 @@ import {
   extractBarrierSignature,
   fetchBatchClobBooks,
   hasDuplicateBarrierStrike,
+  isWeatherEnsembleCdfThesis,
   LONG_HORIZON_BARRIER_EDGE_HAIRCUT,
   LONG_HORIZON_BARRIER_HOURS,
   LONG_HORIZON_BARRIER_TOLERANCE_HOURS,
   MAX_PLAUSIBLE_RAW_EDGE,
+  MAX_WEATHER_ENSEMBLE_CDF_RAW_EDGE,
   MID_HORIZON_BARRIER_EDGE_HAIRCUT,
   MID_HORIZON_BARRIER_HOURS,
   normCdf,
@@ -32,6 +34,7 @@ import {
   SHORT_HORIZON_BARRIER_HOURS,
   SHORT_HORIZON_BARRIER_MAX_USD,
   validateThesisSideConsistency,
+  WEATHER_ENSEMBLE_CDF_MAX_STAKE_USD,
   writePolySessionHandoff,
   evaluateLongshotCalibrationGuard as barrelEvaluateLongshotCalibrationGuard,
   formatLongshotCalibrationLine as barrelFormatLongshotCalibrationLine,
@@ -95,6 +98,7 @@ import {
 // explicit "Xh/Xd" marker, inflating the velocity ratio ~7x vs the candidate's
 // real (hoursToExpiry/24) horizon and rotating out a healthy endgame-bond carry.
 import { planPreemptiveThemeSwaps } from '../poly-binh-phap-tactics';
+import { attemptMakerOnlyDaemonEntry } from '../poly-quant-daemon-maker-router';
 import type { PaperTradeRow } from '../sqlite-paper-store-types';
 import type { WesternAlphaSignal } from '../poly-western-alpha-types';
 // PM-LIVE-RF7H4: the endgame-bond scanner that emits the NO-favored "bond" band
@@ -3884,5 +3888,197 @@ describe('PM-LIVE-PQ412 Overreaction-Fade 7% Arm Edge Floor', () => {
 
     expect(outcome.entered).toBe(true);
     expect(store.countOpen()).toBe(1);
+  });
+});
+
+/**
+ * Weather ENSEMBLE_CDF forecast divergence cap & active stake cap regression.
+ *
+ * Replays live trade `paper-1797387931647-wt12s` (weather-metar, side=NO, entry=0.46,
+ * exit=0, pnl=-$40, clv=-500bps, est_prob=0.2586, thesis="METAR/Ensemble RKSI mean=6.8C
+ * (ENSEMBLE_CDF, edge=3393bps)"). Probabilistic 3-model Open-Meteo `ENSEMBLE_CDF`
+ * forecasts diverging >25% from a liquid Polymarket orderbook indicate station microclimate
+ * or grid-cell bias rather than true edge, and valid `ENSEMBLE_CDF` entries cap active
+ * stake at $20 while `DETERMINISTIC_METAR_FLOOR` retains full posture sizing.
+ */
+describe('Weather ENSEMBLE_CDF forecast divergence & stake cap (paper-1797387931647-wt12s)', () => {
+  let tmpDir: string;
+  let store: SqlitePaperStore;
+  const NOW = 1_797_387_931_647;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-wt12s-'));
+    store = new SqlitePaperStore(path.join(tmpDir, 'paper-trades.db'));
+  });
+
+  afterEach(() => {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function makeWeatherBooks(yesBid: number, yesAsk: number, noBid: number, noAsk: number): BatchBooksFetcher {
+    return async () =>
+      new Map([
+        [
+          'tok-wt12s-y',
+          {
+            tokenId: 'tok-wt12s-y',
+            bids: [{ price: String(yesBid), size: '500' }],
+            asks: [{ price: String(yesAsk), size: '500' }],
+          },
+        ],
+        [
+          'tok-wt12s-n',
+          {
+            tokenId: 'tok-wt12s-n',
+            bids: [{ price: String(noBid), size: '500' }],
+            asks: [{ price: String(noAsk), size: '500' }],
+          },
+        ],
+      ]);
+  }
+
+  it('identifies probabilistic weather-metar ENSEMBLE_CDF theses without matching DETERMINISTIC_METAR_FLOOR', () => {
+    expect(
+      isWeatherEnsembleCdfThesis(
+        'weather-metar',
+        'METAR/Ensemble RKSI mean=6.8C (ENSEMBLE_CDF, edge=3393bps)',
+      ),
+    ).toBe(true);
+    expect(
+      isWeatherEnsembleCdfThesis(
+        'weather-metar',
+        'METAR/Ensemble RKSI mean=6.8C (DETERMINISTIC_METAR_FLOOR, edge=2900bps)',
+      ),
+    ).toBe(false);
+    expect(
+      isWeatherEnsembleCdfThesis(
+        'barrier-vol-quant',
+        'ENSEMBLE_CDF should not trigger for non-weather arm',
+      ),
+    ).toBe(false);
+  });
+
+  it('REPLAY paper-1797387931647-wt12s: blocks weather-metar ENSEMBLE_CDF when post-shrink netEdge exceeds 25%', async () => {
+    const outcome = await attemptMakerOnlyDaemonEntry(
+      store,
+      {
+        conditionId: '0x0286280ecd3f3078fc74b621c236eeb78b000b00000000000000000000000500',
+        question: 'Will the highest temperature in Seoul (RKSI) be 7C on Dec 16?',
+        description: 'Seoul (RKSI) 2026-12-16 7C | ENSEMBLE_CDF. Resolves via official aviationweather.gov METAR.',
+        endDateIso: new Date(NOW + 20 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-wt12s-y',
+        noTokenId: 'tok-wt12s-n',
+        pYes: 0.188, // Shrinks with yesMid=0.54 to ~0.2584 -> NO netEdge ~28.1% > 25% cap
+        confidence: 0.74,
+        strategyArm: 'weather-metar',
+        thesis: 'METAR/Ensemble RKSI mean=6.8C (ENSEMBLE_CDF, edge=3393bps)',
+        triggerSource: 'anchor-weather-metar',
+        hasPrimarySourceOracle: true,
+      },
+      {
+        now: NOW,
+        bankrollUsd: 1000,
+        batchBooksFetcher: makeWeatherBooks(0.53, 0.55, 0.45, 0.47),
+      },
+    );
+
+    expect(outcome.entered).toBe(false);
+    if (!outcome.entered) {
+      expect(outcome.reason).toContain('forecast divergence cap');
+    }
+    expect(MAX_WEATHER_ENSEMBLE_CDF_RAW_EDGE).toBe(0.25);
+  });
+
+  it('allows healthy weather-metar ENSEMBLE_CDF (netEdge <= 25%) but caps active stake at $20', async () => {
+    const outcome = await attemptMakerOnlyDaemonEntry(
+      store,
+      {
+        conditionId: '0xwt12s-healthy-saez',
+        question: 'Will the highest temperature in Buenos Aires (SAEZ) be 33C on Dec 16?',
+        description: 'Buenos Aires (SAEZ) 2026-12-16 33C | ENSEMBLE_CDF. Resolves via official aviationweather.gov METAR.',
+        endDateIso: new Date(NOW + 20 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-wt12s-y',
+        noTokenId: 'tok-wt12s-n',
+        pYes: 0.205, // Shrinks with yesMid=0.39 to ~0.242 -> NO @ 0.61 netEdge ~14.8% <= 25%
+        confidence: 0.74,
+        strategyArm: 'weather-metar',
+        thesis: 'METAR/Ensemble SAEZ mean=32.1C (ENSEMBLE_CDF, edge=1842bps)',
+        triggerSource: 'anchor-weather-metar',
+        hasPrimarySourceOracle: true,
+      },
+      {
+        now: NOW,
+        bankrollUsd: 1000,
+        batchBooksFetcher: makeWeatherBooks(0.38, 0.40, 0.60, 0.62),
+      },
+    );
+
+    expect(outcome.entered).toBe(true);
+    if (outcome.entered) {
+      expect(outcome.sizeUsd).toBeLessThanOrEqual(WEATHER_ENSEMBLE_CDF_MAX_STAKE_USD);
+      expect(outcome.sizeUsd).toBe(20);
+    }
+  });
+
+  it('preserves >25% edge and full posture sizing for DETERMINISTIC_METAR_FLOOR', async () => {
+    const outcome = await attemptMakerOnlyDaemonEntry(
+      store,
+      {
+        conditionId: '0xwt12s-deterministic-floor',
+        question: 'Will the highest temperature in Seoul (RKSI) be 6C on Dec 16?',
+        description: 'Seoul (RKSI) 2026-12-16 6C | DETERMINISTIC_METAR_FLOOR. Resolves via official aviationweather.gov METAR.',
+        endDateIso: new Date(NOW + 12 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-wt12s-y',
+        noTokenId: 'tok-wt12s-n',
+        pYes: 0.02, // Shrinks with yesMid=0.34 to 0.084 -> NO @ 0.66 netEdge = 25.6% (>25%, <=35%)
+        confidence: 0.88,
+        strategyArm: 'weather-metar',
+        thesis: 'METAR/Ensemble RKSI mean=7.4C (DETERMINISTIC_METAR_FLOOR, edge=3200bps)',
+        triggerSource: 'anchor-weather-metar',
+        hasPrimarySourceOracle: true,
+      },
+      {
+        now: NOW,
+        bankrollUsd: 1000,
+        batchBooksFetcher: makeWeatherBooks(0.33, 0.35, 0.65, 0.67),
+      },
+    );
+
+    expect(outcome.entered).toBe(true);
+    if (outcome.entered) {
+      expect(outcome.sizeUsd).toBeGreaterThan(WEATHER_ENSEMBLE_CDF_MAX_STAKE_USD);
+    }
+  });
+
+  it('enforces the same ENSEMBLE_CDF divergence cap in attemptLiveOrderbookEntry', async () => {
+    const outcome = await attemptLiveOrderbookEntry(
+      store,
+      {
+        conditionId: '0xwt12s-taker-gate',
+        question: 'Will the highest temperature in Seoul (RKSI) be 7C on Dec 16?',
+        description: 'Seoul (RKSI) 2026-12-16 7C | ENSEMBLE_CDF. Resolves via official aviationweather.gov METAR.',
+        endDateIso: new Date(NOW + 20 * 3_600_000).toISOString(),
+        yesTokenId: 'tok-wt12s-y',
+        noTokenId: 'tok-wt12s-n',
+        pYes: 0.2586, // NO pWin=0.7414 vs ask 0.46 -> netEdge=28.14% > 25% cap
+        confidence: 0.74,
+        strategyArm: 'weather-metar',
+        thesis: 'METAR/Ensemble RKSI mean=6.8C (ENSEMBLE_CDF, edge=3393bps)',
+        triggerSource: 'anchor-weather-metar',
+        hasPrimarySourceOracle: true,
+      },
+      {
+        now: NOW,
+        bankrollUsd: 1000,
+        maxTradeUsd: 40,
+        batchBooksFetcher: makeWeatherBooks(0.53, 0.55, 0.45, 0.46),
+      },
+    );
+
+    expect(outcome.entered).toBe(false);
+    if (!outcome.entered) {
+      expect(outcome.reason).toContain('forecast divergence cap');
+    }
   });
 });

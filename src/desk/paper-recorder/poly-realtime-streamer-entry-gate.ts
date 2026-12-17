@@ -26,9 +26,12 @@ import {
   extractBarrierSignature,
   hasDuplicateBarrierStrike,
   isOpposingObi4c,
+  isWeatherEnsembleCdfThesis,
   MAX_PLAUSIBLE_RAW_EDGE,
+  MAX_WEATHER_ENSEMBLE_CDF_RAW_EDGE,
   OPPOSING_OBI4C_BLOCK_THRESHOLD,
   validateThesisSideConsistency,
+  WEATHER_ENSEMBLE_CDF_MAX_STAKE_USD,
 } from './poly-realtime-streamer-risk-guards';
 import {
   armMinEdgeFloor,
@@ -207,10 +210,12 @@ export async function attemptLiveOrderbookEntry(
       hasSubjective ? 0.09 : baseMinEdge,
       warPosture ? warPosture.minNetEdge : baseMinEdge,
     ) + confidencePremium;
+  const isWeatherEnsembleCdf = isWeatherEnsembleCdfThesis(armName, candidate.thesis);
   const effectiveMaxTradeUsd = Math.min(
     maxTradeUsd,
     warPosture ? warPosture.maxStakeUsd : maxTradeUsd,
     armName === 'calibration-hold' ? 15 : maxTradeUsd,
+    isWeatherEnsembleCdf ? WEATHER_ENSEMBLE_CDF_MAX_STAKE_USD : maxTradeUsd,
   );
 
   // PM-03 guard: short-horizon (<24h) barrier entries carry fat-tail jump risk that the
@@ -332,6 +337,12 @@ export async function attemptLiveOrderbookEntry(
     return {
       entered: false,
       reason: `rawEdge ${(netEdge * 100).toFixed(1)}% > ${(MAX_PLAUSIBLE_RAW_EDGE * 100).toFixed(0)}% plausible cap (prob/side inversion suspected)`,
+    };
+  }
+  if (isWeatherEnsembleCdf && netEdge > MAX_WEATHER_ENSEMBLE_CDF_RAW_EDGE) {
+    return {
+      entered: false,
+      reason: `weather-metar ENSEMBLE_CDF netEdge ${(netEdge * 100).toFixed(1)}% > ${(MAX_WEATHER_ENSEMBLE_CDF_RAW_EDGE * 100).toFixed(0)}% forecast divergence cap`,
     };
   }
 
