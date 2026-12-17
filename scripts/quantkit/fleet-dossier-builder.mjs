@@ -145,6 +145,31 @@ export function buildResearchDossier({
     targetMap.get(key).push(ev);
   }
 
+  for (const node of nodeSummaries) {
+    const unwindRatio = Number(node?.hf?.emergencyUnwindRatio ?? node?.hf?.unwindRatio ?? 0);
+    if (Number.isFinite(unwindRatio) && unwindRatio > 0.02) {
+      const dedupKey = `hyperforestkit:unwind_ratio:${node.nodeId || 'node'}`;
+      if (!bugDedup.has(dedupKey)) {
+        bugDedup.add(dedupKey);
+        p0Bugs.push({
+          eventId: `hf-unwind-${node.nodeId || 'node'}`,
+          kit: 'hyperforestkit',
+          nodeId: node.nodeId || 'node',
+          eventType: 'UNWIND_RATIO_BREACH',
+          instrument: 'PORTFOLIO',
+          strategyArm: 'cross_venue_shadow',
+          regimeBucket: 'GATE_BREACH',
+          rootCauseTag: 'UNWIND_GATE_BREACH',
+          metrics: {
+            unwindRatio,
+            emergencyUnwinds: Number(node.hf?.emergencyUnwinds ?? 0),
+            totalRecords: Number(node.hf?.totalRecords ?? 0),
+          },
+        });
+      }
+    }
+  }
+
   const statDriftClusters = [];
   const suppressedVariance = [];
   const suppressedCooldown = [];

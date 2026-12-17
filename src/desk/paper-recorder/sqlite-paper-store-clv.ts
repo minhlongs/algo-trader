@@ -24,6 +24,22 @@
  */
 
 /**
+ * Settlement convergence bounds for pre-settlement CLV freezing.
+ *
+ * Once a binary leg's mid reaches >= 0.95 or <= 0.05 (e.g. during `auto-tp-95c`
+ * or `ws-take-profit` right before resolution), the market is already pricing
+ * settlement convergence rather than an informative closing line. Freezing CLV
+ * at the last pre-convergence mark prevents survivorship/convergence illusions.
+ */
+export const CLV_CONVERGENCE_LOW = 0.05;
+export const CLV_CONVERGENCE_HIGH = 0.95;
+
+/** Return true when a binary leg price has entered the settlement convergence zone. */
+export function isClvConvergenceZone(price: number): boolean {
+  return !Number.isFinite(price) || price <= CLV_CONVERGENCE_LOW || price >= CLV_CONVERGENCE_HIGH;
+}
+
+/**
  * Derive the realized closing-line move in basis points for an early exit.
  *
  * CLV is measured against the *mid* of the book the exit was priced from, not
@@ -31,21 +47,31 @@
  * better line than the market's fair value at that moment?"), so mixing the
  * taker fee into it would confound execution cost with line quality.
  *
- * Returns `null` when the inputs cannot produce a trustworthy value, in which
- * case callers must leave the stored `clv_bps` alone rather than stamp a
- * fabricated sample into the bandit's promotion denominator.
+ * Returns `null` when the inputs cannot produce a trustworthy value — including
+ * when `mid` is in the settlement convergence zone (`<= 0.05` or `>= 0.95`) — in
+ * which case callers must leave the stored `clv_bps` frozen at its last
+ * pre-convergence mark rather than stamp a fabricated or converged sample.
  */
 export function deriveRealizedClvBps(
   entryPrice: number,
   mid: number | null | undefined,
+  opts?: { priorClvBps?: number | null },
 ): number | null {
   if (!Number.isFinite(entryPrice) || entryPrice <= 0) return null;
   if (mid === null || mid === undefined) return null;
   if (!Number.isFinite(mid)) return null;
-  // The store is the last boundary before this lands in the ledger, and a
-  // probability outside (0, 1) is not a real book line. Reject it rather than
-  // stamping a bogus sample — mirrors the range checks in the sibling
-  // `validateEarlyExit` / `validateResolution` guards.
+  // Reject probabilities outside (0, 1).
   if (mid <= 0 || mid >= 1) return null;
+  // Freeze CLV at the last pre-convergence mark once the leg enters settlement
+  // convergence (<= 0.05 or >= 0.95) so auto-tp-95c / ws-take-profit exits do
+  // not overwrite a real pre-settlement line with post-outcome convergence.
+  if (
+    isClvConvergenceZone(mid) &&
+    opts?.priorClvBps !== null &&
+    opts?.priorClvBps !== undefined &&
+    Number.isFinite(opts.priorClvBps)
+  ) {
+    return null;
+  }
   return Math.round((mid - entryPrice) * 10_000);
 }
