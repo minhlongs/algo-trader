@@ -8,7 +8,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { PaperTradeResolution } from './sqlite-paper-store-types';
 import { validateResolution, validateEarlyExit } from './sqlite-paper-store-validation';
-import { deriveRealizedClvBps } from './sqlite-paper-store-clv';
+import { deriveRealizedClvBps, isClvConvergenceZone } from './sqlite-paper-store-clv';
 
 /**
  * Close an open trade with its real resolution. Returns false when the trade
@@ -57,19 +57,28 @@ export function backfillResolvedOutcome(
   return Number(result.changes) > 0;
 }
 
-/** Update live CLOB mark-to-market price, unrealized P&L, and CLV bps on an open trade. */
+/** Update live CLOB mark-to-market price, unrealized P&L, and pre-convergence CLV bps on an open trade. */
 export function updateTradeMtm(
   db: DatabaseSync,
   id: string,
   mtm: { mtmPrice: number; mtmPnl: number; clvBps: number; updatedAt: number },
 ): boolean {
-  const result = db
-    .prepare(
-      `UPDATE paper_trades_v3
-       SET mtm_price = ?, mtm_pnl = ?, clv_bps = ?, mtm_updated_at = ?
-       WHERE id = ? AND status = 'open'`,
-    )
-    .run(mtm.mtmPrice, mtm.mtmPnl, mtm.clvBps, mtm.updatedAt, id);
+  const freezeClv = isClvConvergenceZone(mtm.mtmPrice);
+  const result = freezeClv
+    ? db
+        .prepare(
+          `UPDATE paper_trades_v3
+           SET mtm_price = ?, mtm_pnl = ?, clv_bps = COALESCE(clv_bps, ?), mtm_updated_at = ?
+           WHERE id = ? AND status = 'open'`,
+        )
+        .run(mtm.mtmPrice, mtm.mtmPnl, mtm.clvBps, mtm.updatedAt, id)
+    : db
+        .prepare(
+          `UPDATE paper_trades_v3
+           SET mtm_price = ?, mtm_pnl = ?, clv_bps = ?, mtm_updated_at = ?
+           WHERE id = ? AND status = 'open'`,
+        )
+        .run(mtm.mtmPrice, mtm.mtmPnl, mtm.clvBps, mtm.updatedAt, id);
   return Number(result.changes) > 0;
 }
 
@@ -96,9 +105,11 @@ export function closeEarly(
   // entry_price is read from the row itself, never from the caller: the caller
   // supplies only the observed mid, so a stale in-memory row can't skew CLV.
   const row = db
-    .prepare(`SELECT entry_price FROM paper_trades_v3 WHERE id = ? AND status = 'open'`)
-    .get(id) as { entry_price: number } | undefined;
-  const realizedClvBps = deriveRealizedClvBps(row?.entry_price ?? Number.NaN, payload.mid);
+    .prepare(`SELECT entry_price, clv_bps FROM paper_trades_v3 WHERE id = ? AND status = 'open'`)
+    .get(id) as { entry_price: number; clv_bps: number | null } | undefined;
+  const realizedClvBps = deriveRealizedClvBps(row?.entry_price ?? Number.NaN, payload.mid, {
+    priorClvBps: row?.clv_bps ?? null,
+  });
   const exitFee =
     typeof payload.exitTakerFee === 'number' && Number.isFinite(payload.exitTakerFee) && payload.exitTakerFee >= 0
       ? Math.round(payload.exitTakerFee * 10_000) / 10_000

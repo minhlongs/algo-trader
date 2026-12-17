@@ -320,11 +320,21 @@ export class StreamerCore {
         }
       }
 
-      // Compute open MTM and top-50 blotter snapshot once for both heartbeat & blotter JSON
-      let openTotalMtmUsd = 0;
+      // Compute open MTM (split by active vs shadow) and top-50 blotter snapshot once for both heartbeat & blotter JSON
+      let activeOpenMtmRaw = 0;
+      let shadowOpenMtmRaw = 0;
+      let activeOpenTrades = 0;
+      let shadowOpenTrades = 0;
       const openList = Array.from(this.openTrades.values()).map((tr) => {
         const mtm = tr.mtm_pnl !== null && tr.mtm_pnl !== undefined && Number.isFinite(Number(tr.mtm_pnl)) ? Number(tr.mtm_pnl) : 0;
-        openTotalMtmUsd += mtm;
+        const isShadow = tr.mode === 'shadow';
+        if (isShadow) {
+          shadowOpenMtmRaw += mtm;
+          shadowOpenTrades += 1;
+        } else {
+          activeOpenMtmRaw += mtm;
+          activeOpenTrades += 1;
+        }
         const tm = this.marketsByCondition.get(tr.market_id);
         return {
           id: tr.id,
@@ -335,15 +345,18 @@ export class StreamerCore {
           markPrice: tr.mtm_price !== null && tr.mtm_price !== undefined && Number.isFinite(Number(tr.mtm_price)) ? Number(tr.mtm_price) : null,
           mtmUsd: Number(mtm.toFixed(4)),
           createdAtMs: Number(tr.created_at ?? now),
-          mode: tr.mode === 'shadow' ? 'shadow' : 'active',
+          mode: isShadow ? 'shadow' : 'active',
         };
       });
       openList.sort((a, b) => Math.abs(b.mtmUsd) - Math.abs(a.mtmUsd) || b.createdAtMs - a.createdAtMs);
 
       const bankrollUsd = Number(this.bankrollUsd.toFixed(2));
       const realizedPnlUsd = Number(this.cachedStoreStats.totalPnl.toFixed(2));
-      const openMtmUsd = Number(openTotalMtmUsd.toFixed(2));
-      const equityUsd = Number((bankrollUsd + realizedPnlUsd + openMtmUsd).toFixed(2));
+      const activeOpenMtmUsd = Number(activeOpenMtmRaw.toFixed(2));
+      const shadowOpenMtmUsd = Number(shadowOpenMtmRaw.toFixed(2));
+      // Keep `openMtmUsd` equal to active-only MTM so HUD readers show true active MTM without shadow inflation
+      const openMtmUsd = activeOpenMtmUsd;
+      const equityUsd = Number((bankrollUsd + realizedPnlUsd + activeOpenMtmUsd).toFixed(2));
 
       const payload = {
         pid: process.pid,
@@ -357,9 +370,13 @@ export class StreamerCore {
         llmModel: this.llmModel,
         trackedMarkets: this.marketsByCondition.size,
         openTrades: this.openTrades.size,
+        activeOpenTrades,
+        shadowOpenTrades,
         bankrollUsd,
         realizedPnlUsd,
         openMtmUsd,
+        activeOpenMtmUsd,
+        shadowOpenMtmUsd,
         equityUsd,
         resolvedN: this.cachedStoreStats.resolvedCount,
         wsMessages: this.wsMessagesCount,
@@ -376,7 +393,11 @@ export class StreamerCore {
       const blotterPayload = {
         updatedAtMs: now,
         openCount: this.openTrades.size,
-        openTotalMtmUsd: Number(openTotalMtmUsd.toFixed(4)),
+        activeOpenTrades,
+        shadowOpenTrades,
+        openTotalMtmUsd: Number(activeOpenMtmRaw.toFixed(4)),
+        activeOpenMtmUsd: Number(activeOpenMtmRaw.toFixed(4)),
+        shadowOpenMtmUsd: Number(shadowOpenMtmRaw.toFixed(4)),
         openTrades: openList.slice(0, 50),
         recentClosed: this.recentClosedTrades.slice(0, 20),
       };

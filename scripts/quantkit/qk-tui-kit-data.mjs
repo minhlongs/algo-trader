@@ -161,6 +161,9 @@ export function loadPolyKitDetail(baseState, { repoRoot, env = process.env, nowM
     bankrollUsd,
     daemonRealizedPnlUsd,
     openMtmUsd: blotterMtmUsd,
+    activeOpenMtmUsd: numOrNull(daemon?.activeOpenMtmUsd),
+    activeOpenTrades: numOrNull(daemon?.activeOpenTrades),
+    shadowOpenTrades: numOrNull(daemon?.shadowOpenTrades),
     daemonResolvedN: numOrNull(daemon?.resolvedN),
     daemonVersion,
     hudUpdatedAtMs: hudState?.updatedAtMs ?? null,
@@ -200,20 +203,24 @@ export function loadHyperForestDetail(baseState, { repoRoot, env = process.env, 
     const netMatch = rawVeto.match(/\(([-+]?\d+(?:\.\d+)?)bps\)/i);
     const netEdgeBps = netMatch ? Number(netMatch[1]) : null;
     const upper = rawVeto.toUpperCase();
-    const vetoShort = upper.includes('UNFILLABLE') || upper.includes('THIN_BOOK')
-      ? 'UNFILLABLE'
-      : upper.includes('STALE')
-        ? 'STALE'
-        : upper.includes('FEE')
-          ? 'FEE'
-          : upper.includes('SPREAD')
-            ? 'SPREAD'
-            : rawVeto === 'none'
-              ? 'PASS'
-              : rawVeto.replace(/^[^:]+:/, '').slice(0, 12);
+    const vetoShort = upper.includes('FUNDING_CARRY')
+      ? 'CARRY_OK'
+      : upper.includes('UNFILLABLE') || upper.includes('THIN_BOOK')
+        ? 'UNFILLABLE'
+        : upper.includes('STALE')
+          ? 'STALE'
+          : upper.includes('FEE')
+            ? 'FEE'
+            : upper.includes('SPREAD')
+              ? 'SPREAD'
+              : rawVeto === 'none'
+                ? 'PASS'
+                : rawVeto.replace(/^[^:]+:/, '').slice(0, 12);
+    const rawBn = freshQuotes[sym]?.binance;
+    const binance = rawBn === undefined || rawBn === null || (sym === 'HYPE' && !rawBn) ? null : Boolean(rawBn);
     return {
       symbol: sym,
-      binance: Boolean(freshQuotes[sym]?.binance),
+      binance,
       bybit: Boolean(freshQuotes[sym]?.bybit),
       hyperliquid: Boolean(freshQuotes[sym]?.hyperliquid),
       maxEdgeBps: Number(maxEdge[sym] ?? 0),

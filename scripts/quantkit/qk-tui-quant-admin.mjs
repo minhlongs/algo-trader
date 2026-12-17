@@ -50,7 +50,7 @@ export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = 
 
   const remH = Math.max(8, targetRows - lines.length - 2);
   const coins = (Array.isArray(hfD.coins) ? hfD.coins : []).filter((c) => c && typeof c === 'object');
-  const dot = (ok) => (ok ? `${pal.green}●${pal.reset}` : `${pal.red}○${pal.reset}`);
+  const dot = (ok) => (ok === null || ok === undefined ? `${pal.muted}-${pal.reset}` : ok ? `${pal.green}●${pal.reset}` : `${pal.red}○${pal.reset}`);
   const chk = (ok) => (ok ? `${pal.green}[✓]${pal.reset}` : `${pal.red}[✗]${pal.reset}`);
 
   // Zone 1: Active Missions & Live Promotion Gates (PolyKit + HyperForest)
@@ -63,22 +63,26 @@ export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = 
       const netStr = c.netEdgeBps !== null && c.netEdgeBps !== undefined
         ? `${c.netEdgeBps >= 0 ? pal.green : pal.red}${c.netEdgeBps >= 0 ? '+' : ''}${fmtN(c.netEdgeBps, 1)}bp${pal.reset}`
         : `${pal.muted}n/a${pal.reset}`;
+      const isOkWhy = c.vetoShort === 'PASS' || c.vetoShort === 'CARRY_OK';
       return {
         sym: `${pal.text}${c.symbol || 'SYM'}${pal.reset}`, bn: dot(c.binance), by: dot(c.bybit), hl: dot(c.hyperliquid),
         peak: `${pal.accent}+${fmtN(c.maxEdgeBps ?? 0, 1)}bp${pal.reset}`, net: netStr,
-        why: `${c.vetoShort === 'PASS' ? pal.green : pal.muted}${c.vetoShort || 'none'}${pal.reset}`,
+        why: `${isOkWhy ? pal.green : pal.muted}${c.vetoShort || 'none'}${pal.reset}`,
       };
     });
     const vCols = [
       { key: 'sym', label: 'SYM', width: 5 }, { key: 'bn', label: 'BN', width: 2 }, { key: 'by', label: 'BY', width: 2 }, { key: 'hl', label: 'HL', width: 2 },
       { key: 'peak', label: 'PEAK', width: 8, align: 'right' }, { key: 'net', label: 'NET_NOW', width: 8, align: 'right' }, { key: 'why', label: 'REASON', width: 12 },
     ];
+    const openSummary = polyD.activeOpenTrades !== null && polyD.activeOpenTrades !== undefined
+      ? `${polyD.activeOpenTrades}a/${polyD.shadowOpenTrades ?? 0}s`
+      : `${polyD.openTrades ?? 0} open`;
     const body = [
-      `${pal.text}${pal.bold}[1] POLYKIT (PRIMARY)${pal.reset} ${pal[trust.poly.colorKey]}[${trust.poly.label} ${trust.poly.age}]${pal.reset}  ${pal.muted}HUD:${pal.reset} ${hudTag}`,
-      `    N=${gates.poly.resolvedN}/30 ${renderBar(gates.poly.resolvedN, 30, 8, pal)} B:${gates.poly.brier !== null ? fmtN(gates.poly.brier, 3) : 'n/a'} CLV:${gates.poly.clv !== null ? `${fmtN(gates.poly.clv, 1)}bp` : 'n/a'} P0:${gates.poly.p0} ${chk(gates.poly.p0 === 0)}`,
-      `    ${pal.muted}WS ${fmtK(polyD.wsMessages)} ${formatRateBadge(live.ws)} │ ${polyD.trackedMarkets ?? 0} mkts · ${polyD.openTrades ?? 0} open │ Block:${pal.reset} ${pal.amber}${gates.poly.blockers.join(', ') || 'READY'}${pal.reset}`,
-      `${pal.text}${pal.bold}[2] HYPERFOREST (PRIMARY)${pal.reset} ${pal[trust.hf.colorKey]}[${trust.hf.label} ${trust.hf.age}]${pal.reset}  ${pal.muted}PnL${pal.reset} ${(hfRec.cumNetPnlUsd ?? 0) >= 0 ? pal.green : pal.red}${fmtSignedUsd(hfRec.cumNetPnlUsd ?? 0, 3)}${pal.reset} ${renderBrailleSparkline(eqSeries, 10, pal, 'accent')}`,
-      `    RT=${gates.hf.roundTrips}/50 ${renderBar(gates.hf.roundTrips, 50, 8, pal)} UW:${gates.hf.unwindPct}%${chk(gates.hf.unwindPct <= 2)} Resid:${fmtN(gates.hf.maxResidual, 4)}${chk(gates.hf.maxResidual <= 1e-6)} P0:${gates.hf.p0}${chk(gates.hf.p0 === 0)}`,
+      `${pal.text}${pal.bold}[1] POLYKIT${pal.reset} ${pal[trust.poly.colorKey]}[${trust.poly.label} ${trust.poly.age}]${pal.reset} ${pal.muted}[LOCAL] HUD:${pal.reset} ${hudTag}`,
+      `    ${pal.muted}[FLEET]${pal.reset} N=${gates.poly.resolvedN}/30 ${renderBar(gates.poly.resolvedN, 30, 8, pal)} B:${gates.poly.brier !== null ? fmtN(gates.poly.brier, 3) : 'n/a'} CLV:${gates.poly.clv !== null ? `${fmtN(gates.poly.clv, 1)}bp` : 'n/a'} P0:${gates.poly.p0}${chk(gates.poly.p0 === 0)}`,
+      `    ${pal.muted}[LOCAL] WS ${fmtK(polyD.wsMessages)} ${formatRateBadge(live.ws)} │ ${polyD.trackedMarkets ?? 0}m · ${openSummary} │ Block:${pal.reset} ${pal.amber}${gates.poly.blockers.join(', ') || 'READY'}${pal.reset}`,
+      `${pal.text}${pal.bold}[2] HYPERFOREST${pal.reset} ${pal[trust.hf.colorKey]}[${trust.hf.label} ${trust.hf.age}]${pal.reset} ${pal.muted}[LOCAL] PnL${pal.reset} ${(hfRec.cumNetPnlUsd ?? 0) >= 0 ? pal.green : pal.red}${fmtSignedUsd(hfRec.cumNetPnlUsd ?? 0, 3)}${pal.reset} ${renderBrailleSparkline(eqSeries, 8, pal, 'accent')}`,
+      `    ${pal.muted}[LOCAL]${pal.reset} RT=${gates.hf.roundTrips}/50 ${renderBar(gates.hf.roundTrips, 50, 8, pal)} UW:${gates.hf.unwindPct}%${chk(gates.hf.unwindPct <= 2)} R:${fmtN(gates.hf.maxResidual, 4)}${chk(gates.hf.maxResidual <= 1e-6)} ${pal.muted}[FLEET]${pal.reset}P0:${gates.hf.p0}${chk(gates.hf.p0 === 0)}`,
       ...renderTable(vCols, venueRows, boxW - 4, Math.max(2, boxH - 7), pal),
     ];
     return renderBox('ZONE 1: ACTIVE MISSIONS & LIVE PROMOTION GATES', body, boxW, boxH, pal);
@@ -89,16 +93,19 @@ export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = 
     const nodeSummary = (Array.isArray(state.nodes) ? state.nodes : []).filter((n) => n && typeof n === 'object')
       .map((n) => `${n.ageLevel === 'CRITICAL' ? pal.red : pal.green}●${pal.reset}${String(n.nodeId || 'n').slice(0, 7)} ${formatCompactAge(n.exportedAtMs, nowMs)}`)
       .join(' · ') || 'none';
+    const shaSource = Array.isArray(d.nodeSummaries) && d.nodeSummaries.length > 0 ? d.nodeSummaries : (Array.isArray(state.nodes) ? state.nodes : []);
+    const distinctShas = [...new Set(shaSource.map((n) => String(n?.gitHeadSha || '').trim()).filter((s) => s && s !== 'unknown'))];
+    const shaDriftTag = distinctShas.length > 1 ? `${pal.amber}${pal.bold}SHA DRIFT${pal.reset} ` : '';
     const mtm = Number(ccD.openMtmUsd ?? 0);
     const body = [
-      `${pal.muted}BREAKER    ${pal.reset} ${state.killAllActive ? `${pal.red}${pal.bold}TRIPPED${pal.reset}` : `${pal.green}OPEN${pal.reset}`} ${pal.muted}(Fleet)${pal.reset}`,
+      `${pal.muted}BREAKER    ${pal.reset} ${state.killAllActive ? `${pal.red}${pal.bold}TRIPPED (HALTED)${pal.reset}` : `${pal.green}CLEAR (ARMED)${pal.reset}`} ${pal.muted}(Fleet)${pal.reset}`,
       `${pal.muted}P0 BUGS    ${pal.reset} ${(d.fastTrackBugsP0 || []).length > 0 ? `${pal.red}${pal.bold}${(d.fastTrackBugsP0 || []).length} ACTIVE [FIX NOW]${pal.reset}` : `${pal.green}0 CLEAN${pal.reset}`}`,
       `${pal.muted}STAT DRIFT ${pal.reset} ${filterActiveDriftClusters(d.statDriftClusters, state, liveCtx).length} active ${pal.muted}(${d.suppressedCounts?.varianceInsufficientN ?? 0} noise sup.)${pal.reset}`,
       `${pal.muted}HF UNWIND  ${pal.reset} ${renderBar(gates.hf.unwindPct, 2, 8, pal, { warnRatio: 0.5, critRatio: 1 })} ${gates.hf.unwindPct}%/2%`,
       `${pal.muted}HF RESIDUAL${pal.reset} ${fmtN(gates.hf.maxResidual, 6)} ${chk(gates.hf.maxResidual <= 1e-6)}`,
-      `${pal.muted}NODE SYNC  ${pal.reset} ${nodeSummary}`,
+      `${pal.muted}NODE SYNC  ${pal.reset} ${shaDriftTag}${nodeSummary}`,
       `${pal.muted}── FROZEN PAPER LAB ($0 · DEPRIORITIZED) ──${pal.reset}`,
-      `${pal.muted}CASHCLAW [FROZEN $0] Eq $${fmtN(ccD.equityUsd ?? 0, 0)} (${fmtSignedUsd(mtm)}) │ DD ${fmtN(ccD.mtmDdPct ?? 0)}% · ${(ccD.positions || []).length} pos · [c]${pal.reset}`,
+      `${pal.muted}CC [FROZEN] $${fmtN(ccD.equityUsd ?? 0, 0)}(${fmtSignedUsd(mtm, 0)}) DD ${fmtN(ccD.mtmDdPct ?? 0, 1)}% · ${(ccD.positions || []).length}p [c]${pal.reset}`,
     ];
     return renderBox('ZONE 2: KILL-CHAIN RISK & DATA TRUST', body, boxW, boxH, pal);
   };
@@ -114,7 +121,7 @@ export function renderAdminHighQuantCanvas(state, { cols = 120, rows, compact = 
   else if (zoom === 2) lines.push(...buildZone2(width, remH));
   else if (zoom === 3) lines.push(...buildZone3(width, remH));
   else {
-    const topH = Math.max(8, Math.min(13, Math.floor(remH * 0.56)));
+    const topH = Math.max(8, Math.min(14, Math.floor(remH * 0.56)));
     const botH = Math.max(4, remH - topH);
     if (isMed) {
       const zCols = splitWidths(width, [62, 38]);

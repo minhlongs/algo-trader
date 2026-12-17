@@ -135,10 +135,10 @@ test('normalizer + dossier builder enforce 5 anti-overfit gates (dedup, BUG_P0 f
     seedPolyDb(path.join(node1Dir, 'paper-trades.db'), node1Rows);
     seedPolyDb(path.join(node2Dir, 'paper-trades.db'), node2Rows);
 
-    // HyperForestKit P0 execution bug + high-edge near-miss
+    // HyperForestKit P0 execution bug (delta_alert/residual) + high-edge near-miss
     fs.writeFileSync(
       path.join(node1Dir, 'hf-shadow-records.jsonl'),
-      `${JSON.stringify({ seq: 1, symbol: 'BTC', signal_type: 'lead_lag_maker', emergency_unwind: true, net_pnl_usd: -4.2 })}\n`,
+      `${JSON.stringify({ seq: 1, symbol: 'BTC', signal_type: 'lead_lag_maker', delta_alert: true, double_entry_residual: 0.01, net_pnl_usd: -4.2 })}\n`,
     );
     fs.writeFileSync(
       path.join(node1Dir, 'hf-shadow-state.json'),

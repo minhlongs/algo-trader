@@ -216,17 +216,19 @@ export function fmtSignedUsd(n, digits = 2) {
 
 export function buildBentoHeader(activeTab, tagText, timeStr, pulse, busyText, width, pal, norm, entitledKits, viewTag = '[v: HIGH-QUANT]') {
   const allowed = new Set(Array.isArray(entitledKits) && entitledKits.length > 0 ? entitledKits : ['poly', 'hyperforest', 'cashclaw']);
+  const compactHdr = width <= 125;
   const allTabs = [
-    ...(allowed.size > 1 || activeTab === 'admin' ? [['admin', '[0] ADMIN']] : []),
-    ...(allowed.has('poly') ? [['poly', '[p] POLYKIT']] : []),
-    ...(allowed.has('hyperforest') ? [['hyperforest', '[h] HYPERFOREST']] : []),
-    ...(allowed.has('cashclaw') ? [['cashclaw', '[c] CASHCLAW']] : []),
+    ...(allowed.size > 1 || activeTab === 'admin' ? [['admin', compactHdr ? '[0] ADM' : '[0] ADMIN']] : []),
+    ...(allowed.has('poly') ? [['poly', compactHdr ? '[p] POLY' : '[p] POLYKIT']] : []),
+    ...(allowed.has('hyperforest') ? [['hyperforest', compactHdr ? '[h] HF' : '[h] HYPERFOREST']] : []),
+    ...(allowed.has('cashclaw') ? [['cashclaw', compactHdr ? '[c] CC' : '[c] CASHCLAW']] : []),
   ];
   const tabs = allTabs.map(([id, lbl]) => (id === activeTab ? `${pal.accent}${pal.bold}* ${lbl} *${pal.reset}` : `${pal.muted}${lbl}${pal.reset}`)).join(` ${pal.border}│${pal.reset} `);
-  const right = `${tagText}${viewTag ? ` ${pal.amber}${pal.bold}${viewTag}${pal.reset}` : ''} ${pulse} ${pal.muted}(${timeStr} · ${norm.toUpperCase()})${pal.reset}${busyText ? ` ${pal.amber}${busyText}${pal.reset}` : ''}`;
+  const effViewTag = compactHdr && viewTag === '[v: HIGH-QUANT]' ? '[v:HQ]' : viewTag;
+  const right = `${tagText}${effViewTag ? ` ${pal.amber}${pal.bold}${effViewTag}${pal.reset}` : ''} ${pulse} ${pal.muted}(${timeStr} · ${norm.toUpperCase()})${pal.reset}${busyText ? ` ${pal.amber}${busyText}${pal.reset}` : ''}`;
   const wm = readRuntimeWatermark(process.env);
   const title = wm ? `QUANTKIT SOLO TERMINAL · ${wm}` : 'QUANTKIT SOLO TERMINAL';
-  return renderBox(title, [`${tabs}   ${right}`], width, 3, pal);
+  return renderBox(title, [`${tabs}${compactHdr ? '  ' : '   '}${right}`], width, 3, pal);
 }
 
 export function finalizeBentoRows(lines, width, rows) {

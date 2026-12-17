@@ -156,6 +156,18 @@ export function buildCommanderVerdict(state, liveCtx = {}, lang = 'bi') {
   };
 }
 
+function shortKitPrefix(kit) {
+  const k = String(kit || 'kit').toLowerCase();
+  if (k.startsWith('hyperforest') || k === 'hf') return 'HF';
+  if (k.startsWith('poly')) return 'POLY';
+  if (k.startsWith('cashclaw') || k === 'cc') return 'CC';
+  return k.slice(0, 4).toUpperCase();
+}
+
+function shortNodeId(nodeId) {
+  return String(nodeId || 'node').replace(/-local$/, '').slice(0, 8);
+}
+
 export function buildSeverityTape(state, liveCtx = {}, { filterMode = 'exc', orderFilter = 'all', pal } = {}) {
   const d = state?.dossier || {};
   const polyD = liveCtx.polyDetail || {};
@@ -179,18 +191,43 @@ export function buildSeverityTape(state, liveCtx = {}, { filterMode = 'exc', ord
 
   const activeDrift = filterActiveDriftClusters(d.statDriftClusters, state, liveCtx);
   const excRows = [
-    ...(Array.isArray(d.fastTrackBugsP0) ? d.fastTrackBugsP0 : []).filter((b) => b && typeof b === 'object').map((b) => ({ sev: `${p.red}[P0]${p.reset}`, src: `${b.kit || 'kit'}/${b.nodeId || 'node'}`, ev: String(b.eventType || 'BUG'), msg: `${b.rootCauseTag || 'EXECUTION_BUG'} · Press [4] R&D Dossier` })),
+    ...(Array.isArray(d.fastTrackBugsP0) ? d.fastTrackBugsP0 : []).filter((b) => b && typeof b === 'object').map((b) => {
+      const pnl = toFinite(b.metrics?.pnlUsd, 0);
+      const resid = toFinite(b.metrics?.residual, 0);
+      const inst = String(b.instrument || b.symbol || '').trim();
+      const arm = String(b.strategyArm || '').trim();
+      const evText = [inst, arm].filter(Boolean).join(' ') || String(b.eventType || 'BUG');
+      const msgText = b.metrics?.unwindRatio !== undefined && b.metrics?.unwindRatio !== null
+        ? `${b.eventType || 'BUG'} ratio=${(Number(b.metrics.unwindRatio) * 100).toFixed(1)}% (${b.metrics.emergencyUnwinds ?? '?'}/${b.metrics.totalRecords ?? '?'})`
+        : `${b.eventType || 'BUG'} pnl=${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} r=${resid.toFixed(4)}`;
+      return {
+        sev: `${p.red}[P0]${p.reset}`,
+        src: `${shortKitPrefix(b.kit)}/${shortNodeId(b.nodeId)}`,
+        ev: evText,
+        msg: msgText,
+      };
+    }),
     ...activeDrift.map((x) => {
       const nVal = toFinite(x.uniqueN, toFinite(x.n, '?'));
       const ci95 = toFinite(x.ci95UpperUsd, null);
       const clv = toFinite(x.avgClvBps, null);
+      const pnl = toFinite(x.totalPnlUsd, 0);
       const reason = ci95 !== null && ci95 < 0
         ? 'CI95<0'
         : (clv !== null ? `CLV ${clv.toFixed(0)}bp` : 'DRIFT');
-      return { sev: `${p.amber}[DRIFT]${p.reset}`, src: `${x.kit || 'kit'}/${x.strategyArm || 'arm'}`, ev: String(x.rootCauseTag || 'STAT_DRIFT'), msg: `N=${nVal} ${reason} · Press [4] R&D` };
+      return {
+        sev: `${p.amber}[DRIFT]${p.reset}`,
+        src: `${shortKitPrefix(x.kit)}/${String(x.strategyArm || 'arm').slice(0, 10)}`,
+        ev: `${x.eventType || x.rootCauseTag || 'STAT_DRIFT'}`,
+        msg: `N=${nVal} ${reason} pnl=${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}`,
+      };
     }),
     ...lintRows,
-    ...(Array.isArray(d.nearMissClusters) ? d.nearMissClusters : []).filter((m) => m && typeof m === 'object').map((m) => ({ sev: `${p.amber}[MISS]${p.reset}`, src: `HF/${m.symbol || m.instrument || 'pair'}`, ev: 'HIGH_EDGE_VETO', msg: `Peak +${Number(m.maxObservedEdgeBps || 0).toFixed(2)}bp (book too thin)` })),
+    ...(Array.isArray(d.nearMissClusters) ? d.nearMissClusters : []).filter((m) => m && typeof m === 'object').map((m) => (
+      m.eventType === 'UNWIND_RECOVERED'
+        ? { sev: `${p.amber}[UNWD]${p.reset}`, src: `HF/${m.strategyArm || m.symbol || m.instrument || 'pair'}`, ev: 'UNWIND_RECOVERED', msg: `Clean unwind r=0 (N=${m.uniqueN ?? 1})` }
+        : { sev: `${p.amber}[MISS]${p.reset}`, src: `HF/${m.symbol || m.instrument || 'pair'}`, ev: 'HIGH_EDGE_VETO', msg: `Peak +${Number(m.maxObservedEdgeBps || 0).toFixed(2)}bp (book too thin)` }
+    )),
   ];
 
   const hfTail = (Array.isArray(hfRec.tail) ? hfRec.tail : []).filter((r) => r && typeof r === 'object').slice().reverse();

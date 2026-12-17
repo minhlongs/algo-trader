@@ -207,16 +207,34 @@ function normalizePolyKit(nodeDir, meta, events) {
 }
 
 function normalizeHyperForest(nodeDir, meta, events) {
+  let totalRecords = 0;
+  let emergencyUnwinds = 0;
   for (const r of readJsonlSafe(path.join(nodeDir, 'hf-shadow-records.jsonl'), 500)) {
+    totalRecords += 1;
     const pnl = Number(r.net_pnl_usd ?? r.pnl_usd ?? 0);
     const residual = Number(r.double_entry_residual ?? 0);
-    const isBug = Boolean(r.emergency_unwind) || Boolean(r.delta_alert) || Math.abs(residual) > 1e-6;
-    const isClosedTrade = r.action === 'CLOSE' || r.net_pnl_usd !== undefined || r.pnl_usd !== undefined;
-    if (!isBug && !isClosedTrade) continue;
+    const residualDelta = Number(r.residual_delta ?? 0);
+    const isEmergencyUnwind = Boolean(r.emergency_unwind);
+    if (isEmergencyUnwind) emergencyUnwinds += 1;
+    const isDeltaAlert = Boolean(r.delta_alert);
+    const isBug = isDeltaAlert || Math.abs(residual) > 1e-6 || (isEmergencyUnwind && Math.abs(residualDelta) > 1e-6);
+    const isCleanUnwind = isEmergencyUnwind && !isBug;
+    const status = String(r.status || '').toUpperCase();
+    const isRejectedStatus = status === 'REJECTED' || status === 'NO_FILL' || status === 'LICENSE_CLOSE_ONLY';
+    const isClosedTrade = !isRejectedStatus && (r.action === 'CLOSE' || r.is_round_trip === true);
+    if (!isBug && !isCleanUnwind && !isClosedTrade) continue;
 
     const sym = String(r.symbol || 'UNKNOWN');
     const arm = String(r.signal_type || r.strategy || 'lead_lag_maker');
-    const eventType = isBug ? 'EXECUTION_FAULT' : 'TRADE_CLOSED';
+    const eventType = isBug ? 'EXECUTION_FAULT' : isCleanUnwind ? 'UNWIND_RECOVERED' : 'TRADE_CLOSED';
+    const severity = isBug ? 'BUG_P0' : isCleanUnwind ? 'NEAR_MISS' : 'STAT_DRIFT';
+    const rootCauseTag = isBug
+      ? 'EXECUTION_BUG'
+      : isCleanUnwind
+        ? 'CLEAN_UNWIND'
+        : pnl < 0
+          ? 'UNCLASSIFIED'
+          : 'WIN';
     events.push({
       schemaVersion: '1.0',
       eventId: hashEventId([meta.nodeId, 'hyperforestkit', String(r.seq || r.ts_ms || ''), sym, eventType]),
@@ -226,12 +244,12 @@ function normalizeHyperForest(nodeDir, meta, events) {
       kit: 'hyperforestkit',
       mode: 'shadow',
       eventType,
-      severity: isBug ? 'BUG_P0' : 'STAT_DRIFT',
+      severity,
       instrument: sym,
       strategyArm: arm,
       regimeBucket: String(r.regime || 'CROSS_VENUE'),
-      metrics: { pnlUsd: Number(pnl.toFixed(4)), residual },
-      rootCauseTag: isBug ? 'EXECUTION_BUG' : pnl < 0 ? 'UNCLASSIFIED' : 'WIN',
+      metrics: { pnlUsd: Number(pnl.toFixed(4)), residual, residualDelta },
+      rootCauseTag,
       dedupKey: `hyperforestkit:${meta.nodeId}:${sym}:${arm}:${String(r.ts_ms || r.seq || '')}`,
       rawRef: { file: 'hf-shadow-records.jsonl', seq: r.seq ?? null },
     });
@@ -264,6 +282,12 @@ function normalizeHyperForest(nodeDir, meta, events) {
       }
     }
   }
+
+  return {
+    totalRecords,
+    emergencyUnwinds,
+    emergencyUnwindRatio: totalRecords > 0 ? Number((emergencyUnwinds / totalRecords).toFixed(4)) : 0,
+  };
 }
 
 function normalizeCashClaw(nodeDir, meta, events) {
@@ -371,9 +395,9 @@ export function normalizeFleetTelemetry({ lakeDir, now = new Date() } = {}) {
         exportedAtMs: manifest.exportedAtMs || now.getTime(),
       };
       const poly = normalizePolyKit(nodeDir, meta, events);
-      normalizeHyperForest(nodeDir, meta, events);
+      const hf = normalizeHyperForest(nodeDir, meta, events);
       normalizeCashClaw(nodeDir, meta, events);
-      nodeSummaries.push({ ...meta, poly });
+      nodeSummaries.push({ ...meta, poly, hf });
     }
   }
 
