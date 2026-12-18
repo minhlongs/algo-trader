@@ -16,6 +16,31 @@ import type { EntryCandidate, EntryOutcome, TrackedMarket } from './poly-realtim
 import type { PaperTradeRow } from './sqlite-paper-store';
 import { StreamerUniverse } from './poly-realtime-streamer-engine-universe';
 
+/** Price band below bestBid ($0.02) used to measure real L2 bid depth before executing ws-take-profit. */
+export const WS_TAKE_PROFIT_BID_DEPTH_BAND = 0.02;
+
+/**
+ * Sum displayed L2 bid notional (USD) within `band` of `bestBid`.
+ * Guards `ws-take-profit` against phantom thin-book top-of-book prints.
+ */
+export function computeBidDepthWithinBandUsd(
+  bids: ReadonlyArray<{ price: string | number; size: string | number }>,
+  bestBid: number,
+  band: number = WS_TAKE_PROFIT_BID_DEPTH_BAND,
+): number {
+  if (!Number.isFinite(bestBid) || bestBid <= 0) return 0;
+  const floor = Math.max(0, bestBid - Math.max(0, band));
+  let totalUsd = 0;
+  for (const lv of bids) {
+    const p = typeof lv.price === 'number' ? lv.price : parseFloat(lv.price);
+    const s = typeof lv.size === 'number' ? lv.size : parseFloat(lv.size);
+    if (Number.isFinite(p) && p >= floor - 1e-9 && p <= bestBid + 1e-9 && Number.isFinite(s) && s > 0) {
+      totalUsd += p * s;
+    }
+  }
+  return totalUsd;
+}
+
 export class StreamerExecution extends StreamerUniverse {
   /** Serialized per-conditionId fill dispatcher so rapid WS ticks never race. */
   async fireEntryFromBot(candidate: EntryCandidate, now = Date.now()): Promise<EntryOutcome> {
@@ -113,10 +138,21 @@ export class StreamerExecution extends StreamerUniverse {
       const bestBid = computeBestBid(book?.bids ?? []);
       if (bestBid === null || bestBid <= 0) return;
 
+      const shares = trade.size_usd / trade.entry_price;
+      if (reason === 'ws-take-profit' && Number.isFinite(shares) && shares > 0) {
+        const bidDepthUsd = computeBidDepthWithinBandUsd(book?.bids ?? [], bestBid, WS_TAKE_PROFIT_BID_DEPTH_BAND);
+        const requiredBidDepthUsd = Math.max(trade.size_usd, shares * bestBid);
+        if (bidDepthUsd < requiredBidDepthUsd) {
+          this.logInfo(
+            `[BOT:EXIT_SKIP] ${trade.id} (${reason}) thin L2 bid depth $${bidDepthUsd.toFixed(2)} < required $${requiredBidDepthUsd.toFixed(2)} | ${tm.question.slice(0, 50)}`,
+          );
+          return;
+        }
+      }
+
       const cat = classifyMarketCategory(`${tm.question} ${tm.theme}`);
       const feeRate = calcTakerFee(cat, bestBid);
       const exitPrice = round4(Math.max(0.001, bestBid * (1 - feeRate)));
-      const shares = trade.size_usd / trade.entry_price;
       const pnl = round2(shares * exitPrice - trade.size_usd);
       // PM-LIVE-V5TIE: this path closes the row directly, bypassing
       // closeTradeEarlyLive, so it must stamp the realized closing line itself.

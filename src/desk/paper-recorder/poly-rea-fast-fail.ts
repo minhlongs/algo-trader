@@ -38,6 +38,38 @@ export const UNCAPPED_REA_SHADOW_ARMS: ReadonlySet<string> = new Set([
   'sports-flb-taker-benchmark',
 ]);
 
+/** Negative-CLV high-N maker arms paused by default; require explicit opt-in to dispatch. */
+export const PAUSED_NEGATIVE_CLV_MAKER_ARMS: ReadonlySet<string> = new Set([
+  'sports-flb-passive-maker',
+  'crypto-candle-favorite-maker',
+]);
+
+/**
+ * Check whether a strategy arm is enabled for dispatch.
+ * Arms in `PAUSED_NEGATIVE_CLV_MAKER_ARMS` default to OFF unless explicitly opted in via
+ * `enableResearchMakers: true` or `POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS=1` (or arm-specific env flag).
+ */
+export function isNegativeClvMakerArmEnabled(
+  armName: string,
+  opts?: { readonly enableResearchMakers?: boolean; readonly env?: NodeJS.ProcessEnv },
+): boolean {
+  const norm = String(armName || '').trim().toLowerCase();
+  if (!PAUSED_NEGATIVE_CLV_MAKER_ARMS.has(norm)) return true;
+  if (opts?.enableResearchMakers === true) return true;
+  if (opts?.enableResearchMakers === false) return false;
+  const env = opts?.env ?? process.env;
+  if (env.POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS === '1' || env.POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS === 'true') {
+    return true;
+  }
+  if (norm === 'crypto-candle-favorite-maker' && env.POLYKIT_ENABLE_CRYPTO_CANDLE_BOT === 'true') {
+    return true;
+  }
+  if (norm === 'sports-flb-passive-maker' && env.POLYKIT_ENABLE_SPORTS_FLB_BOT === 'true') {
+    return true;
+  }
+  return false;
+}
+
 export const SPORTS_FLB_MIN_PRICE = 0.60;
 export const SPORTS_FLB_MAX_PRICE = 0.80;
 export const SPORTS_FLB_MIN_HOURS_PRE_MATCH = 0.5;

@@ -20,6 +20,7 @@ import {
   evaluateCryptoCandleFavoriteSignal,
   evaluateSportsFlbSignal,
   isCryptoCandleMarketQuestion,
+  isNegativeClvMakerArmEnabled,
   isQwenGpuExcludedMarketQuestion,
   isSportsFlbMarketQuestion,
   parseCryptoCandleDurationSec,
@@ -177,10 +178,10 @@ export class StreamerTick extends StreamerExecution {
       this.trackAsync(this.evaluateBarrierBot(tm, now));
     }
 
-    // 3b. Bot 4: mo-money REA Crypto Candle Favorite Maker — disabled by default until backed by
-    // real Binance kline.open vs live spot oracle (enable explicitly via POLYKIT_ENABLE_CRYPTO_CANDLE_BOT=true).
+    // 3b. Bot 4: mo-money REA Crypto Candle Favorite Maker — paused by default
+    // (enable explicitly via POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS=1 or POLYKIT_ENABLE_CRYPTO_CANDLE_BOT=true).
     if (
-      process.env.POLYKIT_ENABLE_CRYPTO_CANDLE_BOT === 'true' &&
+      isNegativeClvMakerArmEnabled('crypto-candle-favorite-maker') &&
       tm.endDateIso &&
       isCryptoCandleMarketQuestion(tm.question)
     ) {
@@ -213,8 +214,13 @@ export class StreamerTick extends StreamerExecution {
       this.trackAsync(this.evaluateCryptoCandleBot(tm, now));
     }
 
-    // 3c. Bot 5: RN1 REA Sports FLB Passive Maker (0ms, pre-match $0.60-$0.80, $1 uncapped shadow)
-    if (tm.endDateIso && isSportsFlbMarketQuestion(tm.question)) {
+    // 3c. Bot 5: RN1 REA Sports FLB Passive Maker — paused by default
+    // (enable explicitly via POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS=1 or POLYKIT_ENABLE_SPORTS_FLB_BOT=true).
+    if (
+      isNegativeClvMakerArmEnabled('sports-flb-passive-maker') &&
+      tm.endDateIso &&
+      isSportsFlbMarketQuestion(tm.question)
+    ) {
       this.trackAsync(this.evaluateSportsFlbBot(tm, now));
     }
 
@@ -370,7 +376,7 @@ export class StreamerTick extends StreamerExecution {
   }
 
   protected async evaluateCryptoCandleBot(tm: TrackedMarket, now: number): Promise<void> {
-    if (process.env.POLYKIT_ENABLE_CRYPTO_CANDLE_BOT !== 'true') return;
+    if (!isNegativeClvMakerArmEnabled('crypto-candle-favorite-maker')) return;
     if (!tm.endDateIso) return;
     const endMs = Date.parse(tm.endDateIso);
     if (!Number.isFinite(endMs)) return;
@@ -422,12 +428,14 @@ export class StreamerTick extends StreamerExecution {
   }
 
   protected override onUniverseSynced(now: number): void {
-    // Run an immediate 0ms sweep on tracked Sports FLB (and opt-in Crypto Candle) markets with a live Gamma book
+    // Run an immediate 0ms sweep on opt-in Sports FLB and Crypto Candle markets with a live Gamma book
     // so Stage-2 shadow ambushes are placed without waiting passively for a WS price tick.
-    const candleEnabled = process.env.POLYKIT_ENABLE_CRYPTO_CANDLE_BOT === 'true';
+    const sportsEnabled = isNegativeClvMakerArmEnabled('sports-flb-passive-maker');
+    const candleEnabled = isNegativeClvMakerArmEnabled('crypto-candle-favorite-maker');
+    if (!sportsEnabled && !candleEnabled) return;
     for (const tm of this.marketsByCondition.values()) {
       if (!tm.endDateIso) continue;
-      if (isSportsFlbMarketQuestion(tm.question)) {
+      if (sportsEnabled && isSportsFlbMarketQuestion(tm.question)) {
         this.trackAsync(this.evaluateSportsFlbBot(tm, now));
       } else if (candleEnabled && isCryptoCandleMarketQuestion(tm.question)) {
         this.trackAsync(this.evaluateCryptoCandleBot(tm, now));
@@ -436,6 +444,7 @@ export class StreamerTick extends StreamerExecution {
   }
 
   protected async evaluateSportsFlbBot(tm: TrackedMarket, now: number): Promise<void> {
+    if (!isNegativeClvMakerArmEnabled('sports-flb-passive-maker')) return;
     if (!tm.endDateIso) return;
     const endMs = Date.parse(tm.endDateIso);
     if (!Number.isFinite(endMs)) return;
