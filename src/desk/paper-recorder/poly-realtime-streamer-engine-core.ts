@@ -26,6 +26,48 @@ import type {
   WatchTriggerEvent,
 } from './poly-realtime-streamer-watch-types';
 
+export function resolveStreamerRuntimeVersion(
+  opts: {
+    explicitVersion?: string;
+    env?: NodeJS.ProcessEnv;
+    entryScriptPath?: string;
+    cwd?: string;
+  } = {},
+): string {
+  const env = opts.env ?? process.env;
+  const explicit = opts.explicitVersion?.trim();
+  if (explicit) return explicit;
+  const envVer = env.QUANTKIT_VERSION?.trim();
+  if (envVer) return envVer;
+  const cwd = opts.cwd ?? process.cwd();
+  const entryScript = opts.entryScriptPath ?? process.argv[1];
+  const versionCandidates: string[] = [path.resolve(cwd, 'VERSION')];
+  if (entryScript) {
+    const entryDir = path.dirname(path.resolve(entryScript));
+    versionCandidates.push(
+      path.resolve(entryDir, '..', '..', 'VERSION'),
+      path.resolve(entryDir, '..', 'VERSION'),
+      path.resolve(entryDir, 'VERSION'),
+    );
+  }
+  try {
+    for (const verPath of versionCandidates) {
+      if (fs.existsSync(verPath)) {
+        const v = fs.readFileSync(verPath, 'utf8').trim();
+        if (v) return v;
+      }
+    }
+    const pkgPath = path.resolve(cwd, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+      if (typeof parsed.version === 'string' && parsed.version.trim()) return parsed.version.trim();
+    }
+  } catch {
+    // Non-fatal version lookup
+  }
+  return 'dev';
+}
+
 export class StreamerCore {
   protected readonly store: SqlitePaperStore;
   protected readonly llmUrl: string;
@@ -126,30 +168,11 @@ export class StreamerCore {
     resolvedCount: 0,
     fetchedAtMs: 0,
   };
-  private readonly runtimeVersion: string = this.resolveRuntimeVersion();
-
-  private resolveRuntimeVersion(): string {
-    const envVer = process.env.QUANTKIT_VERSION?.trim();
-    if (envVer) return envVer;
-    try {
-      const verPath = path.resolve(process.cwd(), 'VERSION');
-      if (fs.existsSync(verPath)) {
-        const v = fs.readFileSync(verPath, 'utf8').trim();
-        if (v) return v;
-      }
-      const pkgPath = path.resolve(process.cwd(), 'package.json');
-      if (fs.existsSync(pkgPath)) {
-        const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-        if (typeof parsed.version === 'string' && parsed.version.trim()) return parsed.version.trim();
-      }
-    } catch {
-      // Non-fatal version lookup
-    }
-    return 'dev';
-  }
+  private readonly runtimeVersion: string;
 
   constructor(store: SqlitePaperStore, opts: PolyStreamerOptions = {}) {
     this.store = store;
+    this.runtimeVersion = resolveStreamerRuntimeVersion({ explicitVersion: opts.runtimeVersion });
     this.llmUrl = (opts.llmUrl ?? 'http://127.0.0.1:8089/v1').replace(/\/+$/, '');
     this.llmModel = opts.llmModel ?? 'Qwen4-35B-A3B';
     this.maxMarkets = opts.maxMarkets ?? 60;

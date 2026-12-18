@@ -68,6 +68,28 @@ function readByokProviderConfig(env = process.env) {
   }
 }
 
+export function resolveInstalledRuntimeVersion(env = process.env, scriptDir = __dirname) {
+  const envVer = String(env.QUANTKIT_VERSION || '').trim();
+  if (envVer) return envVer;
+  const home = env.HOME || os.homedir();
+  const stateDir = env.QUANTKIT_STATE_DIR || path.join(home, '.local', 'share', 'quantkit');
+  const candidates = [
+    path.resolve(scriptDir, '..', '..', 'VERSION'),
+    path.join(stateDir, 'current', 'VERSION'),
+  ];
+  for (const vf of candidates) {
+    try {
+      if (fs.existsSync(vf)) {
+        const v = fs.readFileSync(vf, 'utf8').trim();
+        if (v) return v;
+      }
+    } catch {
+      // Non-fatal version lookup
+    }
+  }
+  return undefined;
+}
+
 export function resolveQuantDaemonConfig(env = process.env) {
   const repoRoot = path.resolve(env.POLYKIT_REPO_ROOT || path.resolve(__dirname, '..', '..'));
   const dataHome = path.resolve(
@@ -144,6 +166,7 @@ export function resolveQuantDaemonConfig(env = process.env) {
     minConfidence: Math.max(0.5, parseFiniteNum(env.POLYKIT_DAEMON_MIN_CONF, 0.62)),
     bankrollUsd: Math.max(100, parseFiniteNum(env.POLYKIT_DAEMON_BANKROLL_USD, 1000)),
     activeAnchorArms,
+    runtimeVersion: resolveInstalledRuntimeVersion(env, __dirname),
   };
 }
 
@@ -332,7 +355,7 @@ export async function cmdRun(cfg) {
   licenseTimer.unref?.();
 
   console.log(
-    `[poly-quant-daemon] starting pid=${process.pid} mode=${executionMode === 'live' ? 'live-2lock-maker-only' : '100%-paper-maker-only'} router=${execRuntime ? execRuntime.mode : 'unwired'} llm=${cfg.llmUrl} model=${cfg.llmModel} anchors=${cfg.activeAnchorArms.join(',')}`,
+    `[poly-quant-daemon] starting pid=${process.pid} ver=${cfg.runtimeVersion || 'dev'} mode=${executionMode === 'live' ? 'live-2lock-maker-only' : '100%-paper-maker-only'} router=${execRuntime ? execRuntime.mode : 'unwired'} llm=${cfg.llmUrl} model=${cfg.llmModel} anchors=${cfg.activeAnchorArms.join(',')}`,
   );
   const streamer = new PolyRealtimeStreamer(store, {
     llmUrl: cfg.llmUrl,
@@ -348,6 +371,7 @@ export async function cmdRun(cfg) {
     minEdge: cfg.minEdge,
     minConfidence: cfg.minConfidence,
     bankrollUsd: cfg.bankrollUsd,
+    runtimeVersion: cfg.runtimeVersion,
   });
 
   const onUsr1 = () => {

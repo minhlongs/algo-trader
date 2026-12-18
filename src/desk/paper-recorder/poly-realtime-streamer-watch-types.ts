@@ -53,6 +53,8 @@ export interface PolyStreamerOptions {
   shardTotal?: number;
   /** Max silence window (ms) before Binance WS watchdog forces terminate/reconnect (default 30_000). */
   binanceWatchdogMs?: number;
+  /** Optional explicit runtime release version (e.g. QuantKit `VERSION`) stamped into daemon heartbeat. */
+  runtimeVersion?: string;
 }
 
 export type WatchTriggerEvent =
