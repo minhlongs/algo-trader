@@ -50,6 +50,7 @@ import {
   evaluateDualShadowFill,
   FAVORITE_ONLY_MIN_ENTRY_PRICE,
   FAVORITE_ONLY_QUANT_ARMS,
+  isNegativeClvMakerArmEnabled,
   QUANT_MATH_DEVIL_EXEMPT_ARMS,
   SPORTS_FLB_MAX_PRICE,
   SPORTS_FLB_MIN_PRICE,
@@ -75,6 +76,7 @@ export interface MakerDaemonRouterOptions {
   readonly minConfidence?: number;
   readonly bankrollUsd?: number;
   readonly activeAnchorArms?: readonly string[];
+  readonly enableResearchMakers?: boolean;
   readonly cooldownMap?: Map<string, { at: number; pYes: number }>;
   readonly batchBooksFetcher?: BatchBooksFetcher;
   readonly devilReviewer?: DaemonDevilReviewer;
@@ -205,6 +207,13 @@ export async function attemptMakerOnlyDaemonEntry(
   const minEdge = opts.minEdge ?? 0.05;
   const minConfidence = opts.minConfidence ?? 0.62;
   const armName = String(candidate.strategyArm || 'unknown').trim().toLowerCase();
+
+  if (!isNegativeClvMakerArmEnabled(armName, { enableResearchMakers: opts.enableResearchMakers })) {
+    return {
+      entered: false,
+      reason: `paused_negative_clv_maker_arm (${armName}; set POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS=1 to opt in)`,
+    };
+  }
 
   if (!Number.isFinite(candidate.pYes) || candidate.pYes <= 0.01 || candidate.pYes >= 0.99) {
     return { entered: false, reason: `invalid pYes=${candidate.pYes}` };
