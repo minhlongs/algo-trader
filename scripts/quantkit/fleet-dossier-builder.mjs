@@ -16,6 +16,15 @@ export const MIN_STAT_N = 30;
 export const ARM_COOLDOWN_MS = 72 * 60 * 60 * 1000;
 export const MAX_DOSSIER_BYTES = 30 * 1024;
 export const FROZEN_BENCHMARK_GUARD = 'scripts/core-auto/safe-main-merge-gates.mjs (FROZEN_BENCHMARK_FILES immutable)';
+/**
+ * Strategy arms paused/disabled by default in production code so historical
+ * pre-pause closed trades do not emit perpetual stale OODA `[DRIFT]` alerts.
+ */
+export const DEFAULT_PAUSED_STRATEGY_ARMS = Object.freeze([
+  'hyperforestkit:funding_carry',
+  'polykit:sports-flb-passive-maker',
+  'polykit:crypto-candle-favorite-maker',
+]);
 
 export function readExperimentLedger(ledgerPath, limit = 50) {
   if (!ledgerPath || !fs.existsSync(ledgerPath)) return [];
@@ -162,16 +171,31 @@ export function buildResearchDossier({
   ledgerPath,
   minStatN = MIN_STAT_N,
   cooldownMs = ARM_COOLDOWN_MS,
+  pausedArms = DEFAULT_PAUSED_STRATEGY_ARMS,
   now = new Date(),
 } = {}) {
   const ledger = readExperimentLedger(ledgerPath, 30);
   const nowMs = now.getTime();
   const activeCooldownArms = new Set();
+  const mitigatedArmCutoff = new Map();
   for (const exp of ledger) {
-    if (nowMs - Number(exp.recordedAtMs || 0) < cooldownMs) {
-      activeCooldownArms.add(`${exp.kit}:${exp.strategyArm}`);
+    const recMs = Number(exp.recordedAtMs || 0);
+    const armKey = `${exp.kit}:${exp.strategyArm}`;
+    const armKeyLower = armKey.toLowerCase();
+    const st = String(exp.status || '').trim().toUpperCase();
+    if (st === 'MITIGATED' || st === 'PAUSED') {
+      const prev = mitigatedArmCutoff.get(armKeyLower) ?? 0;
+      if (recMs > prev) mitigatedArmCutoff.set(armKeyLower, recMs);
+    }
+    if (nowMs - recMs < cooldownMs) {
+      activeCooldownArms.add(armKey);
     }
   }
+  const pausedArmSet = new Set(
+    (Array.isArray(pausedArms) ? pausedArms : [])
+      .map((s) => String(s || '').trim().toLowerCase())
+      .filter(Boolean),
+  );
 
   const p0Bugs = [];
   const bugDedup = new Set();
@@ -231,11 +255,29 @@ export function buildResearchDossier({
   const statDriftClusters = [];
   const suppressedVariance = [];
   const suppressedCooldown = [];
+  const suppressedPausedArms = [];
 
   for (const [key, groupEvents] of statGroups.entries()) {
     const [kit, strategyArm, regimeBucket, eventType] = key.split('|');
-    const stats = computeArmStats(groupEvents);
     const armKey = `${kit}:${strategyArm}`;
+    const armKeyLower = armKey.toLowerCase();
+    if (pausedArmSet.has(armKeyLower)) {
+      suppressedPausedArms.push({ kit, strategyArm, uniqueN: groupEvents.length, reason: 'ARM_PAUSED_BY_DEFAULT' });
+      continue;
+    }
+    let effectiveEvents = groupEvents;
+    if (mitigatedArmCutoff.has(armKeyLower)) {
+      const cutoffMs = mitigatedArmCutoff.get(armKeyLower);
+      effectiveEvents = groupEvents.filter((ev) => {
+        const tsMs = Number(ev.tsMs ?? (typeof ev.ts === 'string' ? Date.parse(ev.ts) : 0));
+        return Number.isFinite(tsMs) && tsMs > cutoffMs;
+      });
+      if (effectiveEvents.length === 0) {
+        suppressedPausedArms.push({ kit, strategyArm, uniqueN: 0, reason: 'ARM_MITIGATED_IN_LEDGER' });
+        continue;
+      }
+    }
+    const stats = computeArmStats(effectiveEvents);
     if (activeCooldownArms.has(armKey)) {
       suppressedCooldown.push({ kit, strategyArm, uniqueN: stats.uniqueN, reason: 'ARM_COOLDOWN_72H' });
       continue;
@@ -300,6 +342,7 @@ export function buildResearchDossier({
     suppressedCounts: {
       varianceInsufficientN: suppressedVariance.length,
       armCooldown: suppressedCooldown.length,
+      pausedArms: suppressedPausedArms.length,
     },
     recentExperiments: ledger.slice(-10),
   };

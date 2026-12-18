@@ -1262,7 +1262,9 @@ export async function measureCore(cwd, opts = {}) {
 
   let fleetDossier = null;
   let fleetP0Score = 0;
+  let fleetDriftScore = 0;
   const fleetP0Findings = [];
+  const fleetDriftFindings = [];
   try {
     const fleetDossierPath =
       opts.fleetDossierPath ||
@@ -1292,10 +1294,40 @@ export async function measureCore(cwd, opts = {}) {
           evidence: `latest-research-dossier.json fastTrackBugsP0 dedupKey=${dKey} rootCause=${b.rootCauseTag || 'EXECUTION_BUG'}.`,
         });
       }
-      if (fleetP0Findings.length > 0 && Array.isArray(postmortem?.findings)) {
+      const rawDrift = Array.isArray(parsed.statDriftClusters) ? parsed.statDriftClusters : [];
+      const seenDrift = new Set();
+      for (const c of rawDrift) {
+        if (!c || typeof c !== 'object') continue;
+        const kit = String(c.kit || 'unknown').trim();
+        const arm = String(c.strategyArm || 'unknown').trim();
+        const dKey = `${kit}:${arm}`.toLowerCase();
+        if (seenDrift.has(dKey)) continue;
+        seenDrift.add(dKey);
+        const slug = `${kit}-${arm}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 32);
+        const n = Number(c.uniqueN ?? c.rawN ?? 0);
+        const pnl = Number(c.totalPnlUsd ?? 0);
+        const clv = c.avgClvBps !== null && c.avgClvBps !== undefined && Number.isFinite(Number(c.avgClvBps))
+          ? `${Number(c.avgClvBps).toFixed(1)}bp`
+          : 'n/a';
+        fleetDriftFindings.push({
+          id: `PM-LIVE-OODA-DRIFT-${slug}`,
+          weight: 60,
+          severity: 'STAT_DRIFT',
+          agent: 'quant-engineer',
+          dedupKey: dKey,
+          kit,
+          strategyArm: arm,
+          eventType: String(c.eventType || 'TRADE_CLOSED'),
+          rootCauseTag: String(c.rootCauseTag || 'STAT_DRIFT'),
+          title: `OODA Stat Drift: ${kit}/${arm} (N=${n}, pnl=${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}, CLV=${clv})`,
+          evidence: `latest-research-dossier.json statDriftClusters kit=${kit} arm=${arm} N=${n} ci95Upper=${c.ci95UpperUsd ?? 'n/a'} clv=${clv}.`,
+        });
+      }
+      if ((fleetP0Findings.length > 0 || fleetDriftFindings.length > 0) && Array.isArray(postmortem?.findings)) {
         fleetP0Score = fleetP0Findings.length * 100;
-        postmortem.findings = [...fleetP0Findings, ...postmortem.findings];
-        postmortem.postmortemScore = (postmortem.postmortemScore || 0) + fleetP0Score;
+        fleetDriftScore = fleetDriftFindings.length * 60;
+        postmortem.findings = [...fleetP0Findings, ...fleetDriftFindings, ...postmortem.findings];
+        postmortem.postmortemScore = (postmortem.postmortemScore || 0) + fleetP0Score + fleetDriftScore;
       }
       fleetDossier = {
         available: true,
@@ -1303,7 +1335,7 @@ export async function measureCore(cwd, opts = {}) {
         generatedAt: parsed.generatedAt ?? null,
         nodes: Array.isArray(parsed.nodeSummaries) ? parsed.nodeSummaries.length : 0,
         fastTrackBugsP0: rawP0.length,
-        statDriftClusters: Array.isArray(parsed.statDriftClusters) ? parsed.statDriftClusters.length : 0,
+        statDriftClusters: rawDrift.length,
         nearMissClusters: Array.isArray(parsed.nearMissClusters) ? parsed.nearMissClusters.length : 0,
       };
     }
@@ -1311,7 +1343,7 @@ export async function measureCore(cwd, opts = {}) {
     fleetDossier = null;
   }
 
-  // Scope debtScore strictly to Fleet P0 + PolyKit Post-Mortem + Alpha R&D + PolyKit ESLint errors/warnings
+  // Scope debtScore strictly to Fleet P0 + Fleet OODA Drift + PolyKit Post-Mortem + Alpha R&D + PolyKit ESLint errors/warnings
   const eslintDebtScore = eslintErrors * 1000 + eslintWarnings;
   const debtScore = postmortem.postmortemScore + alpha.alphaScore + eslintDebtScore;
 
@@ -1321,6 +1353,7 @@ export async function measureCore(cwd, opts = {}) {
     filesScanned: results.length,
     debtScore,
     fleetP0Score,
+    fleetDriftScore,
     postmortemScore: postmortem.postmortemScore,
     alphaScore: alpha.alphaScore,
     eslintDebtScore,
