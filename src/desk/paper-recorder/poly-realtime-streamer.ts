@@ -91,8 +91,11 @@ export {
   EARLY_WARNING_CLV_BPS,
   extractBarrierSignature,
   hasDuplicateBarrierStrike,
+  isWeatherEnsembleCdfThesis,
   MAX_PLAUSIBLE_RAW_EDGE,
+  MAX_WEATHER_ENSEMBLE_CDF_RAW_EDGE,
   validateThesisSideConsistency,
+  WEATHER_ENSEMBLE_CDF_MAX_STAKE_USD,
 } from './poly-realtime-streamer-risk-guards';
 
 // ── Atomic L2-verified entry gate ────────────────────────────────────────────

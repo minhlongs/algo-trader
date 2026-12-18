@@ -34,8 +34,11 @@ import { checkMakerCalibrationFloor, computeReferenceMid, evaluateLongshotCalibr
 import { shrinkProbabilityToMid } from './poly-quant-daemon-calibration';
 import { round4 } from './poly-realtime-streamer-quant';
 import {
+  isWeatherEnsembleCdfThesis,
   MAX_PLAUSIBLE_RAW_EDGE,
+  MAX_WEATHER_ENSEMBLE_CDF_RAW_EDGE,
   validateThesisSideConsistency,
+  WEATHER_ENSEMBLE_CDF_MAX_STAKE_USD,
 } from './poly-realtime-streamer-risk-guards';
 import type {
   BatchBooksFetcher,
@@ -333,8 +336,15 @@ export async function attemptMakerOnlyDaemonEntry(
   if (netEdge < requiredEdge - 1e-6) {
     return { entered: false, reason: `maker netEdge ${(netEdge * 100).toFixed(2)}% < ${(requiredEdge * 100).toFixed(1)}%` };
   }
+  const isWeatherEnsembleCdf = isWeatherEnsembleCdfThesis(armName, candidate.thesis);
   if (netEdge > MAX_PLAUSIBLE_RAW_EDGE) {
     return { entered: false, reason: `rawEdge ${(netEdge * 100).toFixed(1)}% > ${(MAX_PLAUSIBLE_RAW_EDGE * 100).toFixed(0)}% plausible cap` };
+  }
+  if (isWeatherEnsembleCdf && netEdge > MAX_WEATHER_ENSEMBLE_CDF_RAW_EDGE) {
+    return {
+      entered: false,
+      reason: `weather-metar ENSEMBLE_CDF netEdge ${(netEdge * 100).toFixed(1)}% > ${(MAX_WEATHER_ENSEMBLE_CDF_RAW_EDGE * 100).toFixed(0)}% forecast divergence cap`,
+    };
   }
 
   const refMid = computeReferenceMid(bestBid, bestAsk);
@@ -367,9 +377,12 @@ export async function attemptMakerOnlyDaemonEntry(
   const sideDisplayedDepthUsd = computeDisplayedDepthUsd(sideBook?.asks ?? [], 0.05);
   const bookSpread = bestBid !== null && bestAsk > bestBid ? bestAsk - bestBid : null;
   const pExec = estimateExecutionFillProb(bookSpread, sideDisplayedDepthUsd, Math.max(10, kellyRaw));
+  const effectiveMaxStakeUsd = isWeatherEnsembleCdf
+    ? Math.min(posture.maxStakeUsd, WEATHER_ENSEMBLE_CDF_MAX_STAKE_USD)
+    : posture.maxStakeUsd;
   const execKelly = applyExecutionRiskKellySizing({
     kellyRawUsd: kellyRaw,
-    maxStakeUsd: posture.maxStakeUsd,
+    maxStakeUsd: effectiveMaxStakeUsd,
     minStakeUsd: 10,
     pExec,
     displayedDepthUsd: sideDisplayedDepthUsd,

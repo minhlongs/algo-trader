@@ -79,6 +79,36 @@ export function hasDuplicateBarrierStrike(
 export const MAX_PLAUSIBLE_RAW_EDGE = 0.35;
 
 /**
+ * Maximum plausible post-shrink net edge for probabilistic Open-Meteo `ENSEMBLE_CDF`
+ * weather forecasts. Unlike `DETERMINISTIC_METAR_FLOOR` (an already-observed station
+ * high that physically eliminates lower buckets), a 3-model NWP forecast diverging by
+ * >25% from a liquid Polymarket orderbook indicates airport microclimate / grid-cell
+ * bias or a stale forecast rather than true edge.
+ */
+export const MAX_WEATHER_ENSEMBLE_CDF_RAW_EDGE = 0.25;
+
+/**
+ * Single-trade active stake cap (USD) for probabilistic `ENSEMBLE_CDF` weather forecasts,
+ * keeping one NWP forecast miss from consuming most of the daily drawdown budget while
+ * `DETERMINISTIC_METAR_FLOOR` keeps full posture sizing.
+ */
+export const WEATHER_ENSEMBLE_CDF_MAX_STAKE_USD = 20;
+
+/**
+ * Returns true when the candidate is a probabilistic `weather-metar` `ENSEMBLE_CDF`
+ * signal (as opposed to a deterministic observed-high `DETERMINISTIC_METAR_FLOOR`).
+ */
+export function isWeatherEnsembleCdfThesis(
+  strategyArm: string | null | undefined,
+  thesis: string | null | undefined,
+): boolean {
+  if (String(strategyArm ?? '').trim().toLowerCase() !== 'weather-metar') return false;
+  const text = String(thesis ?? '');
+  if (/\bDETERMINISTIC_METAR_FLOOR\b/i.test(text)) return false;
+  return /\bENSEMBLE_CDF\b/i.test(text);
+}
+
+/**
  * PM-LIVE-X2UWS guard: 4-cent order-book imbalance (obi4c) at or below which the live tape
  * is considered STRONGLY OPPOSED to the entry side. Aligned with the devil gate's
  * calibrated opposing-OB threshold (`obi4c <= -0.35`, poly-devil-deterministic-gate.ts)
