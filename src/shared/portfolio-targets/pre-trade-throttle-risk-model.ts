@@ -6,9 +6,25 @@
  * existing held quantity (no-op delta) and receive a structured risk tag.
  */
 
-import type { PreTradeRiskThrottler } from '../../desk/risk/pre-trade-risk-throttler';
 import type { PortfolioTarget } from './portfolio-target';
 import type { RiskContext, RiskManagementModel } from './risk-mutation-pipeline';
+
+export interface PreTradeOrderCheckInput {
+  readonly price: number;
+  readonly size: number;
+  readonly nowMs: number;
+  readonly currentExposureUsdc: number;
+  readonly isReducing?: boolean;
+}
+
+export interface PreTradeOrderCheckResult {
+  readonly allowed: boolean;
+  readonly reason?: string;
+}
+
+export interface PreTradeOrderChecker {
+  checkOrder(req: PreTradeOrderCheckInput): PreTradeOrderCheckResult;
+}
 
 export interface PreTradeThrottleRiskModelOptions {
   readonly defaultPrice?: number;
@@ -17,12 +33,12 @@ export interface PreTradeThrottleRiskModelOptions {
 
 export class PreTradeThrottleRiskModel implements RiskManagementModel {
   readonly name = 'PreTradeThrottleRiskModel';
-  private readonly throttler: PreTradeRiskThrottler;
+  private readonly throttler: PreTradeOrderChecker;
   private readonly defaultPrice: number;
   private readonly priceBySymbol: Readonly<Record<string, number>>;
 
   constructor(
-    throttler: PreTradeRiskThrottler,
+    throttler: PreTradeOrderChecker,
     options: PreTradeThrottleRiskModelOptions = {},
   ) {
     this.throttler = throttler;

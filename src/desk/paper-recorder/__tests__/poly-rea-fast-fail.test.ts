@@ -275,7 +275,7 @@ describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe
           triggerSource: 'qwen-news',
           hasPrimarySourceOracle: true,
         },
-        { now, batchBooksFetcher: makeBooks(0.58, 0.60), devilReviewer: throwingDevil },
+        { now, batchBooksFetcher: makeBooks(0.58, 0.60), devilReviewer: throwingDevil, enableResearchMakers: true },
       );
       expect(shadowDollar.entered).toBe(true);
       if (shadowDollar.entered) {
@@ -300,7 +300,7 @@ describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe
           triggerSource: 'qwen-news',
           hasPrimarySourceOracle: true,
         },
-        { now, batchBooksFetcher: makeBooks(0.24, 0.26), devilReviewer: throwingDevil },
+        { now, batchBooksFetcher: makeBooks(0.24, 0.26), devilReviewer: throwingDevil, enableResearchMakers: true },
       );
       expect(sportsSub50.entered).toBe(false);
       if (!sportsSub50.entered) expect(sportsSub50.reason).toContain('favorite-only floor');
@@ -383,7 +383,7 @@ describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe
           triggerSource: 'ws-sports-flb-maker',
           hasPrimarySourceOracle: true,
         },
-        { now, batchBooksFetcher: makeBooks(0.60, 0.62), devilReviewer: throwingDevil },
+        { now, batchBooksFetcher: makeBooks(0.60, 0.62), devilReviewer: throwingDevil, enableResearchMakers: true },
       );
       expect(sportsShadow.entered).toBe(true);
       if (sportsShadow.entered) {
@@ -444,6 +444,106 @@ describe('PolyKit REA Fast-Fail Factory (mo-money + Dual Shadow + NegRisk Dedupe
         { now, batchBooksFetcher: makeBooks(0.56, 0.58) },
       );
       expect(stdShadow.entered).toBe(true);
+    } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('pauses negative-CLV maker arms by default and requires explicit opt-in', async () => {
+    const { isNegativeClvMakerArmEnabled } = await import('../poly-rea-fast-fail');
+
+    expect(isNegativeClvMakerArmEnabled('sports-flb-passive-maker', { env: {} })).toBe(false);
+    expect(isNegativeClvMakerArmEnabled('crypto-candle-favorite-maker', { env: {} })).toBe(false);
+    expect(
+      isNegativeClvMakerArmEnabled('sports-flb-passive-maker', {
+        env: { POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS: '1' },
+      }),
+    ).toBe(true);
+    expect(
+      isNegativeClvMakerArmEnabled('crypto-candle-favorite-maker', {
+        env: { POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS: '1' },
+      }),
+    ).toBe(true);
+    expect(isNegativeClvMakerArmEnabled('sports-flb-passive-maker', { enableResearchMakers: true, env: {} })).toBe(true);
+
+    // Core non-paused arms remain enabled by default
+    expect(isNegativeClvMakerArmEnabled('barrier-vol-quant', { env: {} })).toBe(true);
+    expect(isNegativeClvMakerArmEnabled('weather-metar', { env: {} })).toBe(true);
+    expect(isNegativeClvMakerArmEnabled('overreaction-fade', { env: {} })).toBe(true);
+    expect(isNegativeClvMakerArmEnabled('macro-consensus-arb', { env: {} })).toBe(true);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'poly-paused-makers-'));
+    const store = new SqlitePaperStore(path.join(tmpDir, 'paper.db'));
+    const now = Date.parse('2026-12-16T00:00:00Z');
+    const makeBooks = async () =>
+      new Map([
+        ['tok-y', { bids: [{ price: '0.66', size: '500' }], asks: [{ price: '0.68', size: '500' }] }],
+        ['tok-n', { bids: [{ price: '0.32', size: '500' }], asks: [{ price: '0.34', size: '500' }] }],
+      ]);
+
+    try {
+      const blockedSports = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xpaused-sports-1',
+          question: 'Will Arsenal win Premier League vs Chelsea?',
+          description: 'Resolves YES if official Premier League full-time match result is an Arsenal victory.',
+          endDateIso: '2026-12-16T02:00:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.74,
+          confidence: 0.80,
+          strategyArm: 'sports-flb-passive-maker',
+          thesis: 'FLB favorite',
+          triggerSource: 'ws-sports-flb-maker',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: makeBooks },
+      );
+      expect(blockedSports.entered).toBe(false);
+      if (!blockedSports.entered) expect(blockedSports.reason).toContain('paused_negative_clv_maker_arm');
+
+      const blockedCandle = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xpaused-candle-1',
+          question: 'Bitcoin Up or Down - 5m candle',
+          description: 'Resolves YES if official Binance BTC/USDT 5m candle close >= open.',
+          endDateIso: '2026-12-16T00:05:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.78,
+          confidence: 0.80,
+          strategyArm: 'crypto-candle-favorite-maker',
+          thesis: 'Candle favorite',
+          triggerSource: 'ws-crypto-candle-maker',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: makeBooks },
+      );
+      expect(blockedCandle.entered).toBe(false);
+      if (!blockedCandle.entered) expect(blockedCandle.reason).toContain('paused_negative_clv_maker_arm');
+
+      const optedInSports = await attemptMakerOnlyDaemonEntry(
+        store,
+        {
+          conditionId: '0xpaused-sports-1',
+          question: 'Will Arsenal win Premier League vs Chelsea?',
+          description: 'Resolves YES if official Premier League full-time match result is an Arsenal victory.',
+          endDateIso: '2026-12-16T02:00:00Z',
+          yesTokenId: 'tok-y',
+          noTokenId: 'tok-n',
+          pYes: 0.74,
+          confidence: 0.80,
+          strategyArm: 'sports-flb-passive-maker',
+          thesis: 'FLB favorite',
+          triggerSource: 'ws-sports-flb-maker',
+          hasPrimarySourceOracle: true,
+        },
+        { now, batchBooksFetcher: makeBooks, enableResearchMakers: true },
+      );
+      expect(optedInSports.entered).toBe(true);
     } finally {
       store.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

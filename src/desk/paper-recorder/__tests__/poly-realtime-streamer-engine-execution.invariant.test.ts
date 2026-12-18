@@ -434,5 +434,40 @@ describe('StreamerExecution invariants (EVERGREEN-INVARIANT-POLY-REALTIME-STREAM
       // ...and the lock was released (finally), so a repaired row can retry.
       expect(s.inFlightExits.size).toBe(0);
     });
+
+    it('skips ws-take-profit on overreaction-fade when L2 bid depth within 2c is thinner than exit notional, and executes when deep', async () => {
+      const trade = recordTrade('trade-fade-tp', {
+        strategy: 'overreaction-fade',
+        entryPrice: 0.4,
+        sizeUsd: 20, // 50 shares -> exit notional at 0.80 bid = $40
+      });
+      const tm = mkMarket('cond-1');
+
+      // Thin book: $0.80 x 5 = $4 (plus a deep stale bid at $0.50 outside the 2c band) -> must skip
+      const thinFetcher = mkBooksFetcher({
+        bids: [
+          { price: 0.8, size: 5 },
+          { price: 0.5, size: 500 },
+        ],
+        asks: [{ price: 0.82, size: 100 }],
+      });
+      const { exec: thinExec, s: thinState } = mkExec(thinFetcher);
+      await thinExec['executeVerifiedEarlyExit'](trade, tm, 'ws-take-profit', t0);
+      expect(store.get('trade-fade-tp')?.status).toBe('open');
+      expect(thinState.earlyExitsCount).toBe(0);
+
+      // Sufficient L2 depth within 2c of bestBid ($0.80 x 30 + $0.78 x 30 = $47.40 >= $40) -> executes
+      const deepFetcher = mkBooksFetcher({
+        bids: [
+          { price: 0.8, size: 30 },
+          { price: 0.78, size: 30 },
+        ],
+        asks: [{ price: 0.82, size: 100 }],
+      });
+      const { exec: deepExec, s: deepState } = mkExec(deepFetcher);
+      await deepExec['executeVerifiedEarlyExit'](trade, tm, 'ws-take-profit', t0);
+      expect(store.get('trade-fade-tp')?.status).toBe('closed');
+      expect(deepState.earlyExitsCount).toBe(1);
+    });
   });
 });

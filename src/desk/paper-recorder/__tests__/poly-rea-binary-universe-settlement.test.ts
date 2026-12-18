@@ -263,9 +263,16 @@ describe('REA Binary Universe & Positional Settlement', () => {
         ],
       });
 
-      const refresh = (engine as unknown as { refreshMarketUniverse: (t: number) => Promise<void> }).refreshMarketUniverse.bind(engine);
-      await refresh(now);
-      await engine.flushPendingOps();
+      const prevNegClv = process.env.POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS;
+      process.env.POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS = '1';
+      try {
+        const refresh = (engine as unknown as { refreshMarketUniverse: (t: number) => Promise<void> }).refreshMarketUniverse.bind(engine);
+        await refresh(now);
+        await engine.flushPendingOps();
+      } finally {
+        if (prevNegClv === undefined) delete process.env.POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS;
+        else process.env.POLYKIT_ENABLE_NEGATIVE_CLV_MAKERS = prevNegClv;
+      }
 
       const tracked = (engine as unknown as { marketsByCondition: Map<string, { midHistory: Array<{ ts: number; mid: number }>; lastMid: number | null }> }).marketsByCondition;
       const brainQueue = (engine as unknown as { brainQueue: Array<{ conditionId: string }> }).brainQueue;
@@ -674,9 +681,9 @@ describe('REA Binary Universe & Positional Settlement', () => {
         thesis: 'FLB favorite',
         triggerSource: 'ws-sports-flb',
       };
-      const first = await attemptMakerOnlyDaemonEntry(store, cand, { now, batchBooksFetcher: booksFetcher });
+      const first = await attemptMakerOnlyDaemonEntry(store, cand, { now, batchBooksFetcher: booksFetcher, enableResearchMakers: true });
       expect(first).toMatchObject({ entered: true });
-      const second = await attemptMakerOnlyDaemonEntry(store, cand, { now: now + 20 * 60_000, batchBooksFetcher: booksFetcher });
+      const second = await attemptMakerOnlyDaemonEntry(store, cand, { now: now + 20 * 60_000, batchBooksFetcher: booksFetcher, enableResearchMakers: true });
       expect(second.entered).toBe(false);
       if (!second.entered) expect(second.reason).toBe('existing_ambush_unchanged');
 
@@ -716,7 +723,7 @@ describe('REA Binary Universe & Positional Settlement', () => {
           triggerSource: 'ws-crypto-candle-maker',
           hasPrimarySourceOracle: true,
         },
-        { now, batchBooksFetcher: candleBooks },
+        { now, batchBooksFetcher: candleBooks, enableResearchMakers: true },
       );
       expect(candleOut.entered).toBe(true);
       const restingCandles = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' }).filter(
@@ -758,7 +765,7 @@ describe('REA Binary Universe & Positional Settlement', () => {
           triggerSource: 'ws-sports-flb-maker',
           hasPrimarySourceOracle: true,
         },
-        { now, batchBooksFetcher: sportsBooks },
+        { now, batchBooksFetcher: sportsBooks, enableResearchMakers: true },
       );
       expect(sportsOut.entered).toBe(true);
       const sportsAmb = listMakerAmbushes(store, { restingOnly: true, nowMs: now, mode: 'shadow' }).find(
@@ -948,7 +955,7 @@ describe('REA Binary Universe & Positional Settlement', () => {
           triggerSource: 'ws-sports-flb-maker',
           hasPrimarySourceOracle: false,
         },
-        { now, batchBooksFetcher: sportsBooks },
+        { now, batchBooksFetcher: sportsBooks, enableResearchMakers: true },
       );
       expect(unchanged.entered).toBe(false);
       if (!unchanged.entered) expect(unchanged.reason).toBe('existing_ambush_unchanged');
@@ -1051,7 +1058,7 @@ describe('REA Binary Universe & Positional Settlement', () => {
           triggerSource: 'ws-sports-flb-maker',
           hasPrimarySourceOracle: false,
         },
-        { now, batchBooksFetcher: books },
+        { now, batchBooksFetcher: books, enableResearchMakers: true },
       );
       expect(okSports.entered).toBe(true);
       expect(
@@ -1078,7 +1085,7 @@ describe('REA Binary Universe & Positional Settlement', () => {
           triggerSource: 'ws-sports-flb-maker',
           hasPrimarySourceOracle: false,
         },
-        { now, batchBooksFetcher: books },
+        { now, batchBooksFetcher: books, enableResearchMakers: true },
       );
       expect(hardSubj.entered).toBe(false);
       if (!hardSubj.entered) expect(hardSubj.reason).toContain('UMA HIGH veto');
@@ -1100,7 +1107,7 @@ describe('REA Binary Universe & Positional Settlement', () => {
           triggerSource: 'anchor-weather-metar',
           hasPrimarySourceOracle: true,
         },
-        { now, batchBooksFetcher: books },
+        { now, batchBooksFetcher: books, enableResearchMakers: true },
       );
       expect(activeBoilerplate.entered).toBe(false);
       if (!activeBoilerplate.entered) expect(activeBoilerplate.reason).toContain('UMA HIGH veto');
