@@ -146,7 +146,7 @@ export function buildRelease({
       const repoRoot = path.resolve(quantkitDir, '..', '..');
       const polyDir = path.join(repoRoot, 'scripts', 'polykit-metal');
       const stagePolyDir = path.join(stageParent, pkgRootName, 'scripts', 'polykit-metal');
-      for (const fname of ['poly-quant-daemon.mjs', 'fleet-ota-updater.mjs']) {
+      for (const fname of ['poly-quant-daemon.mjs', 'fleet-ota-updater.mjs', 'metal-gateway.mjs', 'metal-gateway-qos.mjs']) {
         const fp = path.join(polyDir, fname);
         if (fs.existsSync(fp)) {
           fs.mkdirSync(stagePolyDir, { recursive: true });

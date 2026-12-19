@@ -285,10 +285,12 @@ function normalizeHyperForest(nodeDir, meta, events) {
     }
   }
 
+  const rawRatio = totalRecords > 0 ? emergencyUnwinds / totalRecords : 0;
   return {
     totalRecords,
     emergencyUnwinds,
-    emergencyUnwindRatio: totalRecords > 0 ? Number((emergencyUnwinds / totalRecords).toFixed(4)) : 0,
+    emergencyUnwindRatio: rawRatio, // RAW ratio for threshold comparison (not rounded)
+    emergencyUnwindRatioRounded: totalRecords > 0 ? Number(rawRatio.toFixed(4)) : 0, // rounded for display only
   };
 }
 
