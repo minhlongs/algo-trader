@@ -78,6 +78,41 @@ test('P0-1: unwind ratio > 2% or non-zero residual_delta still emits BUG_P0', ()
   }
 });
 
+test('P0-1: unwind ratio raw 2.005% (8/399) breaches 2% gate; raw ratio used for threshold, rounded kept for display', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-p01c-'));
+  try {
+    const nodeDir = path.join(tmpDir, 'nodes', 'node3');
+    fs.mkdirSync(nodeDir, { recursive: true });
+    fs.writeFileSync(path.join(nodeDir, 'manifest.json'), JSON.stringify({ nodeId: 'node3', gitHeadSha: 'abc1234', exportedAtMs: Date.now() }));
+
+    // 8 emergency unwinds out of 399 records -> raw 2.0050...% breaches 2%, but toFixed(4) == 2.00%
+    const records = [];
+    for (let i = 1; i <= 8; i++) {
+      records.push({ seq: i, ts_ms: 1700000000000 + i * 1000, symbol: 'ETH', signal_type: 'lead_lag_maker', emergency_unwind: true, delta_alert: false, double_entry_residual: 0, residual_delta: 0, net_pnl_usd: -0.5 });
+    }
+    for (let i = 9; i <= 399; i++) {
+      records.push({ seq: i, ts_ms: 1700000000000 + i * 1000, symbol: 'BTC', signal_type: 'funding_carry', action: 'CLOSE', is_round_trip: true, status: 'FILLED', net_pnl_usd: -0.05 });
+    }
+    fs.writeFileSync(path.join(nodeDir, 'hf-shadow-records.jsonl'), `${records.map((r) => JSON.stringify(r)).join('\n')}\n`);
+
+    const norm = normalizeFleetTelemetry({ lakeDir: tmpDir });
+    const hf = norm.nodeSummaries[0]?.hf ?? {};
+    const rawRatio = hf.emergencyUnwinds / hf.totalRecords;
+    assert.equal(hf.emergencyUnwinds, 8);
+    assert.equal(hf.totalRecords, 399);
+    assert.ok(rawRatio > 0.02, `raw ratio ${rawRatio.toFixed(6)} must exceed 2%`);
+    assert.equal(Number(rawRatio.toFixed(4)), 0.0201, 'rounded to 4dp is 0.0201 (display only)');
+    assert.ok(hf.emergencyUnwindRatio > 0.02, `raw ratio field ${hf.emergencyUnwindRatio} must exceed 2% for threshold comparison`);
+    assert.equal(hf.emergencyUnwindRatioRounded, 0.0201, 'rounded field preserved for display');
+
+    const { dossier } = buildResearchDossier({ events: norm.events, nodeSummaries: norm.nodeSummaries });
+    const types = dossier.fastTrackBugsP0.map((b) => b.eventType);
+    assert.ok(types.includes('UNWIND_RATIO_BREACH'), 'raw 2.01% unwind ratio must emit UNWIND_RATIO_BREACH BUG_P0');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('P0-3, P1-5, P2-7: War Room renders CLEAR (ARMED) / TRIPPED (HALTED), CARRY_OK, HYPE dim -, 5 symbols unclipped, [FLEET]/[LOCAL], SHA DRIFT, and 120-col header timestamp', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qk-tui-int-'));
   try {

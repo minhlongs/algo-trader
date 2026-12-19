@@ -12,6 +12,29 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { sendAlert } from './qk-alert.mjs';
 
+export const DEFAULT_TRIAGE_REPO = 'minhlongs/algo-trader';
+
+// launchd plists do not inherit the login shell PATH (/opt/homebrew/bin is absent);
+// resolve the gh binary by absolute path so `gh issue list` does not fail with ENOENT.
+let cachedGhBin = null;
+function resolveGhBin() {
+  if (cachedGhBin) return cachedGhBin;
+  const candidates = [
+    process.env.GH_BIN,
+    '/opt/homebrew/bin/gh',
+    '/usr/local/bin/gh',
+    'gh',
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    try {
+      execFileSync(bin, ['--version'], { stdio: 'ignore', timeout: 3000 });
+      cachedGhBin = bin;
+      return bin;
+    } catch { /* try next */ }
+  }
+  return 'gh';
+}
+
 const DAY_MS = 24 * 3600 * 1000;
 const COOLDOWN_6H_SEC = 6 * 3600;
 const STALE_THRESHOLD_MS = 60 * 60 * 1000;
@@ -62,10 +85,11 @@ function isPositiveFiniteMs(v) {
 
 function defaultCreateIssue({ title, body, labels, dedupKey, repo, execFileSyncImpl = execFileSync }) {
   const safeKey = sanitizeKey(dedupKey);
+  const ghBin = resolveGhBin();
   const repoArgs = repo ? ['--repo', repo] : [];
   try {
     const existingRaw = execFileSyncImpl(
-      'gh',
+      ghBin,
       ['issue', 'list', ...repoArgs, '--state', 'open', '--search', `"${safeKey}" in:body`, '--json', 'number,url', '--limit', '1'],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 },
     );
@@ -79,7 +103,7 @@ function defaultCreateIssue({ title, body, labels, dedupKey, repo, execFileSyncI
   try {
     const args = ['issue', 'create', ...repoArgs, '--title', title, '--body', body];
     for (const label of labels) args.push('--label', label);
-    const out = execFileSyncImpl('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 });
+    const out = execFileSyncImpl(ghBin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 });
     return { ok: true, created: true, url: String(out || '').trim() || null };
   } catch {
     return { ok: false, created: false, reason: 'gh_create_failed' };
@@ -95,7 +119,7 @@ export async function dispatchFleetTriage({
   cooldownSec = COOLDOWN_6H_SEC,
   staleTicksRequired = 2,
   env = process.env,
-  repo = env.QUANTKIT_TRIAGE_REPO || '',
+  repo = env.QUANTKIT_TRIAGE_REPO || DEFAULT_TRIAGE_REPO,
   sendAlertImpl = sendAlert,
   createIssueImpl = null,
   execFileSyncImpl = execFileSync,

@@ -89,7 +89,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function probeBackendHealth(backendHost, backendPort, token, timeoutMs = 1200) {
+export function probeBackendHealth(backendHost, backendPort, token, timeoutMs = 1200) {
   return new Promise((resolve) => {
     const headers = {};
     if (token) {
@@ -263,17 +263,46 @@ export function createMetalGatewayServer(opts = {}) {
       return;
     }
 
-    // Unauthenticated lightweight gateway + backend status probe (passive; does NOT auto-wake backend)
+    // Unauthenticated lightweight gateway + backend status probe.
+    // Requires backend UP AND a successful inference probe through the gateway —
+    // not just port open. Returns 503 when backend is down or inference fails.
     if (clientReq.method === 'GET' && (reqUrl === '/gateway/health' || reqUrl === '/health')) {
       const tok = readExpectedToken(apiKeyFile, explicitToken);
       const backendUp = await probeBackendHealth(backendHost, backendPort, tok);
-      const isGatewayOnlyProbe = reqUrl === '/gateway/health';
-      const statusCode = isGatewayOnlyProbe || backendUp ? 200 : 503;
+      let inferenceOk = false;
+      if (backendUp) {
+        try {
+          const infRes = await new Promise((resolve, reject) => {
+            const req = http.request({
+              host: backendHost,
+              port: backendPort,
+              path: '/v1/chat/completions',
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(tok ? { Authorization: `Bearer ${tok}`, 'x-api-key': tok } : {}),
+              },
+              timeout: 5000,
+            }, (res) => {
+              let data = '';
+              res.on('data', (c) => { data += c; });
+              res.on('end', () => resolve({ ok: res.statusCode === 200, body: data }));
+            });
+            req.on('error', reject);
+            req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
+            req.end(JSON.stringify({ model: 'llama', messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }));
+          });
+          inferenceOk = infRes.ok;
+        } catch { inferenceOk = false; }
+      }
+      const backendReady = backendUp && inferenceOk;
+      const statusCode = backendReady ? 200 : 503;
       const body = JSON.stringify({
-        status: backendUp ? 'ok' : isGatewayOnlyProbe ? 'ok' : 'loading',
+        status: backendReady ? 'ok' : 'degraded',
         gateway: 'up',
         gatewayVersion,
         backend: backendUp ? 'up' : 'down',
+        inference: inferenceOk ? 'ok' : 'down',
       });
       clientRes.writeHead(statusCode, {
         'Content-Type': 'application/json',
