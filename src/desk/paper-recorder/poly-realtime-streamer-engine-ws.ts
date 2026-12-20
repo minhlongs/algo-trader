@@ -141,11 +141,12 @@ export class StreamerWs extends StreamerTick {
       let ask: number | null = null;
       if (u.kind === 'book') {
         bid = computeBestBid(u.bids);
-        const sortedAsks = u.asks
-          .map((a) => Number(a.price))
-          .filter((p) => Number.isFinite(p) && p > 0 && p < 1)
-          .sort((a, b) => a - b);
-        ask = sortedAsks.length > 0 ? round4(sortedAsks[0]) : null;
+        let bestAsk = Infinity;
+        for (const a of u.asks) {
+          const p = Number(a.price);
+          if (Number.isFinite(p) && p > 0 && p < 1 && p < bestAsk) bestAsk = p;
+        }
+        ask = bestAsk < Infinity ? round4(bestAsk) : null;
       } else {
         bid = u.bestBid;
         ask = u.bestAsk;
@@ -154,6 +155,12 @@ export class StreamerWs extends StreamerTick {
           ask = round4(Math.min(0.99, u.lastPrice + 0.01));
         }
       }
+
+      const prevYesBid = tm.yesBestBid;
+      const prevYesAsk = tm.yesBestAsk;
+      const prevNoBid = tm.noBestBid;
+      const prevNoAsk = tm.noBestAsk;
+      const prevUpdateAt = tm.lastUpdateAt;
 
       if (ref.side === 'YES') {
         if (bid !== null) tm.yesBestBid = bid;
@@ -175,20 +182,35 @@ export class StreamerWs extends StreamerTick {
         }
       }
 
+      const quoteChanged =
+        prevUpdateAt === 0 ||
+        tm.yesBestBid !== prevYesBid ||
+        tm.yesBestAsk !== prevYesAsk ||
+        tm.noBestBid !== prevNoBid ||
+        tm.noBestAsk !== prevNoAsk;
+      const shouldTick = quoteChanged || now - prevUpdateAt >= 1_000;
+
       const mid =
         tm.yesBestBid !== null && tm.yesBestAsk !== null
           ? round4((tm.yesBestBid + tm.yesBestAsk) / 2)
           : tm.yesBestAsk ?? tm.yesBestBid;
       if (mid !== null) {
         tm.lastMid = mid;
-        tm.lastUpdateAt = now;
-        tm.midHistory.push({ ts: now, mid });
-        const cutoff = now - 5 * 60_000;
-        while (tm.midHistory.length > 1 && tm.midHistory[0].ts < cutoff) {
-          tm.midHistory.shift();
+        if (shouldTick) tm.lastUpdateAt = now;
+        const lastHist = tm.midHistory[tm.midHistory.length - 1];
+        if (lastHist && now - lastHist.ts < 1_000) {
+          lastHist.mid = mid;
+        } else {
+          tm.midHistory.push({ ts: now, mid });
+          const cutoff = now - 5 * 60_000;
+          while (tm.midHistory.length > 1 && tm.midHistory[0].ts < cutoff) {
+            tm.midHistory.shift();
+          }
         }
       }
-      touchedConditions.add(tm.conditionId);
+      if (shouldTick) {
+        touchedConditions.add(tm.conditionId);
+      }
     }
 
     for (const cid of touchedConditions) {
