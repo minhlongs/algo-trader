@@ -264,53 +264,85 @@ export function createMetalGatewayServer(opts = {}) {
     }
 
     // Unauthenticated lightweight gateway + backend status probe.
-    // Requires backend UP AND a successful inference probe through the gateway —
-    // not just port open. Returns 503 when backend is down or inference fails.
-    if (clientReq.method === 'GET' && (reqUrl === '/gateway/health' || reqUrl === '/health')) {
-      const tok = readExpectedToken(apiKeyFile, explicitToken);
-      const backendUp = await probeBackendHealth(backendHost, backendPort, tok);
-      let inferenceOk = false;
-      if (backendUp) {
-        try {
-          const infRes = await new Promise((resolve, reject) => {
-            const req = http.request({
-              host: backendHost,
-              port: backendPort,
-              path: '/v1/chat/completions',
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(tok ? { Authorization: `Bearer ${tok}`, 'x-api-key': tok } : {}),
-              },
-              timeout: 5000,
-            }, (res) => {
-              let data = '';
-              res.on('data', (c) => { data += c; });
-              res.on('end', () => resolve({ ok: res.statusCode === 200, body: data }));
-            });
-            req.on('error', reject);
-            req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
-            req.end(JSON.stringify({ model: 'llama', messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }));
-          });
-          inferenceOk = infRes.ok;
-        } catch { inferenceOk = false; }
+    // Passive by default on `/gateway/health` (always 200) and `/health` (200 if backend up, 503 if down).
+    // Opt-in active inference probe only on `/gateway/health?probe=inference`.
+    if (clientReq.method === 'GET' && (reqUrl === '/health' || reqUrl === '/gateway/health' || reqUrl.startsWith('/gateway/health?'))) {
+      let pathname = reqUrl;
+      let probeMode = null;
+      try {
+        const parsed = new URL(reqUrl, 'http://127.0.0.1');
+        pathname = parsed.pathname;
+        probeMode = parsed.searchParams.get('probe');
+      } catch {
+        pathname = reqUrl;
       }
-      const backendReady = backendUp && inferenceOk;
-      const statusCode = backendReady ? 200 : 503;
-      const body = JSON.stringify({
-        status: backendReady ? 'ok' : 'degraded',
-        gateway: 'up',
-        gatewayVersion,
-        backend: backendUp ? 'up' : 'down',
-        inference: inferenceOk ? 'ok' : 'down',
-      });
-      clientRes.writeHead(statusCode, {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      clientRes.end(body);
-      return;
+
+      if (pathname === '/health' || pathname === '/gateway/health') {
+        const tok = readExpectedToken(apiKeyFile, explicitToken);
+        const backendUp = await probeBackendHealth(backendHost, backendPort, tok);
+
+        if (pathname === '/gateway/health' && probeMode === 'inference') {
+          let inferenceOk = false;
+          if (backendUp) {
+            try {
+              const infRes = await new Promise((resolve, reject) => {
+                const req = http.request({
+                  host: backendHost,
+                  port: backendPort,
+                  path: '/v1/chat/completions',
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    ...(tok ? { Authorization: `Bearer ${tok}`, 'x-api-key': tok } : {}),
+                  },
+                  timeout: 5000,
+                }, (res) => {
+                  res.resume();
+                  resolve({ ok: res.statusCode === 200 });
+                });
+                req.on('error', reject);
+                req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
+                req.end(JSON.stringify({ model: 'llama', messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }));
+              });
+              inferenceOk = infRes.ok;
+            } catch {
+              inferenceOk = false;
+            }
+          }
+          const backendReady = backendUp && inferenceOk;
+          const statusCode = backendReady ? 200 : 503;
+          const body = JSON.stringify({
+            status: backendReady ? 'ok' : 'degraded',
+            gateway: 'up',
+            gatewayVersion,
+            backend: backendUp ? 'up' : 'down',
+            inference: inferenceOk ? 'ok' : 'down',
+          });
+          clientRes.writeHead(statusCode, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          clientRes.end(body);
+          return;
+        }
+
+        const isGatewayOnly = pathname === '/gateway/health';
+        const statusCode = isGatewayOnly ? 200 : backendUp ? 200 : 503;
+        const body = JSON.stringify({
+          status: isGatewayOnly ? 'ok' : backendUp ? 'ok' : 'loading',
+          gateway: 'up',
+          gatewayVersion,
+          backend: backendUp ? 'up' : 'down',
+        });
+        clientRes.writeHead(statusCode, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        clientRes.end(body);
+        return;
+      }
     }
 
     const expectedToken = readExpectedToken(apiKeyFile, explicitToken);

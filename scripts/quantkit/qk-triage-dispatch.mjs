@@ -27,6 +27,9 @@ function resolveGhBin() {
   ].filter(Boolean);
   for (const bin of candidates) {
     try {
+      if (path.isAbsolute(bin)) {
+        fs.accessSync(bin, fs.constants.X_OK);
+      }
       execFileSync(bin, ['--version'], { stdio: 'ignore', timeout: 3000 });
       cachedGhBin = bin;
       return bin;
