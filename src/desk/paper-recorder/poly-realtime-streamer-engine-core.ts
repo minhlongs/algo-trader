@@ -411,6 +411,8 @@ export class StreamerCore {
         binanceTicks: this.binanceTicksCount,
         qwenCalibrations: this.qwenCalibrationsCount,
         sniperEntries: this.sniperEntriesCount,
+        subscribedTokensCount: this.subscribedTokens.size,
+        rssMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
       };
       const tmp = `${this.heartbeatFile}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
@@ -518,6 +520,19 @@ export class StreamerCore {
       for (let i = 0; i < clean.length; i += 50) {
         const chunk = clean.slice(i, i + 50);
         this.polyWs.send(JSON.stringify({ assets_ids: chunk, type: 'market', operation: 'subscribe' }));
+      }
+    }
+  }
+
+  protected unsubscribeTokens(tokenIds: string[]): void {
+    const clean = tokenIds.filter((t) => this.subscribedTokens.has(t));
+    if (clean.length === 0) return;
+    for (const t of clean) this.subscribedTokens.delete(t);
+
+    if (this.polyWs?.readyState === WebSocket.OPEN) {
+      for (let i = 0; i < clean.length; i += 50) {
+        const chunk = clean.slice(i, i + 50);
+        this.polyWs.send(JSON.stringify({ assets_ids: chunk, type: 'market', operation: 'unsubscribe' }));
       }
     }
   }

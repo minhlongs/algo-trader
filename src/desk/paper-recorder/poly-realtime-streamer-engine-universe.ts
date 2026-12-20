@@ -258,6 +258,7 @@ export class StreamerUniverse extends StreamerCore {
       // Non-fatal: fall back to openTrades protection only
     }
     const hasFreshSelection = selectedIds.size > 0;
+    const evictedTokens: string[] = [];
     for (const [cid, tm] of this.marketsByCondition.entries()) {
       if (protectedMarkets.has(cid)) continue;
       let shouldEvict = hasFreshSelection && !selectedIds.has(cid);
@@ -271,11 +272,13 @@ export class StreamerUniverse extends StreamerCore {
         this.marketsByCondition.delete(cid);
         this.tokenToMarket.delete(tm.yesTokenId);
         this.tokenToMarket.delete(tm.noTokenId);
-        this.subscribedTokens.delete(tm.yesTokenId);
-        this.subscribedTokens.delete(tm.noTokenId);
+        evictedTokens.push(tm.yesTokenId, tm.noTokenId);
       }
     }
 
+    if (evictedTokens.length > 0) {
+      this.unsubscribeTokens(evictedTokens);
+    }
     if (newTokens.length > 0) {
       this.subscribeTokens(newTokens);
     }
