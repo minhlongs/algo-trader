@@ -899,10 +899,40 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
     const kits = loadKitManifests();
     const manifestsOk = kits.every(({ data }) => validateKitManifest(data).length === 0);
     const providerCfg = readProviderConfig(env);
-    const [metalOk, gwOk] = await Promise.all([
-      fetch('http://127.0.0.1:8090/health', { signal: AbortSignal.timeout(800) }).then((r) => r.ok).catch(() => false),
-      fetch('http://127.0.0.1:8091/gateway/health', { signal: AbortSignal.timeout(800) }).then((r) => r.ok).catch(() => false),
-    ]);
+    // Backend :8090 must be UP and pass a real inference probe (not just .ok on /health).
+    // The gateway :8091 returns HTTP 200 even when its backend is down, so gateway health
+    // also requires backend up + a successful inference probe through the gateway.
+    async function probeInference(baseUrl, token) {
+      try {
+        const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}`, 'x-api-key': token } : {}),
+          },
+          body: JSON.stringify({ model: 'llama', messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }),
+          signal: AbortSignal.timeout(5000),
+        });
+        return res.ok;
+      } catch { return false; }
+    }
+    const homeDir = env.HOME || os.homedir();
+    const sharedKeyFile = env.QUANTKIT_API_KEY_FILE || path.join(homeDir, '.local', 'share', 'polykit-metal', 'api-key.secret');
+    const sharedToken = fs.existsSync(sharedKeyFile) ? fs.readFileSync(sharedKeyFile, 'utf8').trim() : '';
+    const metalHealth = await fetch('http://127.0.0.1:8090/health', { signal: AbortSignal.timeout(1200) })
+      .then((r) => r.ok)
+      .catch(() => false);
+    const metalInference = metalHealth ? await probeInference('http://127.0.0.1:8090', sharedToken) : false;
+    const gwHealth = await fetch('http://127.0.0.1:8091/gateway/health', { signal: AbortSignal.timeout(1200) })
+      .then(async (r) => {
+        if (!r.ok) return false;
+        const data = await r.json().catch(() => null);
+        return data?.gateway === 'up' && data?.backend === 'up';
+      })
+      .catch(() => false);
+    const gwInference = gwHealth ? await probeInference('http://127.0.0.1:8091', sharedToken) : false;
+    const metalOk = metalHealth && metalInference;
+    const gwOk = gwHealth && gwInference;
     const brain = providerCfg?.mode ?? providerCfg?.brain ?? (metalOk ? 'local-metal' : 'unconfigured');
     const brainReady = brain === 'observer' || brain === 'cloud-byok' ? true : metalOk;
     const bundledDaemon = fs.existsSync(path.join(REPO_ROOT, 'scripts', 'polykit-metal', 'poly-daemon-bundle.mjs'));
@@ -921,6 +951,9 @@ export async function runQkCli(argv = process.argv.slice(2), env = process.env) 
       manifestsOk,
       metal8090: metalOk,
       qosGateway8091: gwOk,
+      metalInference,
+      gwInference,
+      inferenceProbe: metalInference && gwInference,
     };
     const humanLines = [
       `[qk doctor] brain=${brain} | runtime=${runtimeMode} | license=${lic.status} (tier=${lic.claims?.tier ?? 'none'}) | manifests=${manifestsOk ? 'OK' : 'ERR'} | :8090=${metalOk ? 'UP' : 'DOWN'} | :8091=${gwOk ? 'UP' : 'OPT'}`,
