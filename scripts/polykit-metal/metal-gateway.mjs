@@ -636,7 +636,16 @@ function parseCliFlags(argv) {
   return out;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+const isDirectCli = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === __filename;
+  }
+})();
+
+if (isDirectCli) {
   process.on('SIGPIPE', () => {});
   const flags = parseCliFlags(process.argv.slice(2));
   const listenHost = flags['host'] || '127.0.0.1';
