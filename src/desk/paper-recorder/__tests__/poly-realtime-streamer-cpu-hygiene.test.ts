@@ -21,6 +21,10 @@ vi.mock('ws', () => ({ default: MockWs }));
 
 class TestStreamer extends StreamerWs {
   ticks: Array<{ cid: string; now: number }> = [];
+  infoLogs: string[] = [];
+  protected override logInfo(msg: string): void {
+    this.infoLogs.push(msg);
+  }
   protected override onMarketTick(tm: TrackedMarket, now: number): void {
     this.ticks.push({ cid: tm.conditionId, now });
   }
@@ -101,6 +105,7 @@ describe('PolyRealtimeStreamer CPU & WS subscription hygiene', () => {
       type: 'market',
       operation: 'unsubscribe',
     });
+    expect(streamer.infoLogs.some((m) => m.includes('[WS:POLY] Unsubscribed 2 evicted tokens (remaining=1)'))).toBe(true);
   });
 
   it('buckets midHistory at 1-second resolution so high-frequency frames stay bounded', () => {
