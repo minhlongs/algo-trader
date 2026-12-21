@@ -528,12 +528,12 @@ export class StreamerCore {
     const clean = tokenIds.filter((t) => this.subscribedTokens.has(t));
     if (clean.length === 0) return;
     for (const t of clean) this.subscribedTokens.delete(t);
-
     if (this.polyWs?.readyState === WebSocket.OPEN) {
       for (let i = 0; i < clean.length; i += 50) {
         const chunk = clean.slice(i, i + 50);
         this.polyWs.send(JSON.stringify({ assets_ids: chunk, type: 'market', operation: 'unsubscribe' }));
       }
+      this.logInfo(`[WS:POLY] Unsubscribed ${clean.length} evicted tokens (remaining=${this.subscribedTokens.size})`);
     }
   }
 
