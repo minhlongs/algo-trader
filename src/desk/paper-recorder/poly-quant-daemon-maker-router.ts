@@ -14,6 +14,7 @@
  */
 
 import type { BrierObservation } from './poly-brier-calibration';
+import { logger } from '../../shared/utils/logger';
 import { resolveEffectiveBankrollUsd } from './poly-binh-phap-engine';
 import {
   computeCompetitiveAmbushLimitPrice,
@@ -510,10 +511,7 @@ export async function attemptMakerOnlyDaemonEntry(
             });
           }
         } catch (bookAErr) {
-          // Non-fatal: Book A benchmark failure must never block Book B maker ambush, but log for visibility
-          console.warn(
-            `[BOOK_A:ERR] ${candidate.conditionId.slice(0, 12)} ${bookAErr instanceof Error ? bookAErr.message : String(bookAErr)}`,
-          );
+          logger.warn('[BOOK_A:ERR]', { marketId: candidate.conditionId.slice(0, 12), error: bookAErr instanceof Error ? bookAErr.message : String(bookAErr) });
         }
       }
       if (prevExistingId && ambush.id === prevExistingId) {

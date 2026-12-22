@@ -120,7 +120,7 @@ describe('arbitrageRoutes', () => {
 
       expect(res.status).toBe(500);
       expect(res.body.success).toBe(false);
-      expect(res.body.error).toBe('init failed');
+      expect(res.body.error).toMatchObject({ code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 });
     });
   });
 
@@ -146,7 +146,7 @@ describe('arbitrageRoutes', () => {
 
       expect(res.status).toBe(500);
       expect(res.body.success).toBe(false);
-      expect(res.body.error).toBe('metrics failed');
+      expect(res.body.error).toMatchObject({ code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 });
     });
   });
 
@@ -172,7 +172,7 @@ describe('arbitrageRoutes', () => {
 
       expect(res.status).toBe(500);
       expect(res.body.success).toBe(false);
-      expect(res.body.error).toBe('status failed');
+      expect(res.body.error).toMatchObject({ code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 });
     });
   });
 
@@ -205,7 +205,7 @@ describe('arbitrageRoutes', () => {
 
       expect(res.status).toBe(500);
       expect(res.body.success).toBe(false);
-      expect(res.body.error).toBe('start failed');
+      expect(res.body.error).toMatchObject({ code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 });
       orchestratorInstance.start.mockReset();
     });
   });
@@ -218,7 +218,7 @@ describe('arbitrageRoutes', () => {
 
       expect(res.status).toBe(500);
       expect(res.body.success).toBe(false);
-      expect(res.body.error).toBe('stop failed');
+      expect(res.body.error).toMatchObject({ code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 });
       orchestratorInstance.stop.mockReset();
     });
 

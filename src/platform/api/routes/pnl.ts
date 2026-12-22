@@ -7,6 +7,7 @@
 import { Router, Request, Response } from 'express';
 import { PnLService } from '../../../db/pnl-service';
 import { requireTier } from '../../middleware/feature-gate';
+import { sanitizeHttpError } from '../../../shared/utils/error-sanitize';
 
 export const pnlRouter: Router = Router();
 const pnlService = new PnLService();
@@ -20,9 +21,7 @@ pnlRouter.get('/', requireTier('FREE'), async (req: Request, res: Response) => {
     const metrics = await pnlService.getPerformanceMetrics();
     res.json(metrics);
   } catch (error) {
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'Failed to fetch P&L metrics',
-    });
+    res.status(500).json(sanitizeHttpError(error));
   }
 });
 
@@ -38,8 +37,6 @@ pnlRouter.get('/daily', requireTier('FREE'), async (req: Request, res: Response)
     const summary = await pnlService.getDailySummary(date);
     res.json(summary);
   } catch (error) {
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'Failed to fetch daily P&L',
-    });
+    res.status(500).json(sanitizeHttpError(error));
   }
 });

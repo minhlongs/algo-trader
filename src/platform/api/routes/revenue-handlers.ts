@@ -3,6 +3,7 @@ import { usageMetering } from '../../signals-api/usage-metering-service';
 import { requireTier } from '../../middleware/feature-gate';
 import { getCurrentPeriod, calculateMRR, calculateChurn } from './revenue-analytics';
 import type { RevenueSummary, CustomerUsage } from './revenue-types';
+import { sanitizeHttpError } from '../../../shared/utils/error-sanitize';
 
 export function registerRevenueRoutes(router: Router): void {
 
@@ -25,9 +26,7 @@ export function registerRevenueRoutes(router: Router): void {
 
       res.json(response);
     } catch (error) {
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to fetch revenue summary',
-      });
+      res.status(500).json(sanitizeHttpError(error));
     }
   });
 
@@ -36,9 +35,7 @@ export function registerRevenueRoutes(router: Router): void {
       const mrrData = await calculateMRR();
       res.json(mrrData);
     } catch (error) {
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to fetch MRR data',
-      });
+      res.status(500).json(sanitizeHttpError(error));
     }
   });
 
@@ -66,9 +63,7 @@ export function registerRevenueRoutes(router: Router): void {
         total: usageData.length,
       });
     } catch (error) {
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to fetch usage data',
-      });
+      res.status(500).json(sanitizeHttpError(error));
     }
   });
 
@@ -93,9 +88,7 @@ export function registerRevenueRoutes(router: Router): void {
         details: overageCustomers,
       });
     } catch (error) {
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to fetch overage data',
-      });
+      res.status(500).json(sanitizeHttpError(error));
     }
   });
 
@@ -105,9 +98,7 @@ export function registerRevenueRoutes(router: Router): void {
       const churnData = await calculateChurn(period);
       res.json(churnData);
     } catch (error) {
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Failed to fetch churn data',
-      });
+      res.status(500).json(sanitizeHttpError(error));
     }
   });
 }

@@ -106,20 +106,24 @@ describe('revenueRouter', () => {
       expect(res.body.period).toMatch(/^\d{4}-\d{2}$/);
     });
 
-    it('returns 500 with the thrown message when the service fails', async () => {
+    it('returns sanitized 500 when the service fails', async () => {
       mocks.getRevenueSummary.mockRejectedValueOnce(new Error('summary down'));
 
       const res = await request(buildApp()).get('/api/v1/revenue/summary');
       expect(res.status).toBe(500);
-      expect(res.body).toEqual({ error: 'summary down' });
+      expect(res.body).toEqual({
+        error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 },
+      });
     });
 
-    it('returns 500 with the fallback message for non-Error throws', async () => {
+    it('returns sanitized 500 for non-Error throws', async () => {
       mocks.getRevenueSummary.mockRejectedValueOnce('boom-string' as never);
 
       const res = await request(buildApp()).get('/api/v1/revenue/summary');
       expect(res.status).toBe(500);
-      expect(res.body).toEqual({ error: 'Failed to fetch revenue summary' });
+      expect(res.body).toEqual({
+        error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 },
+      });
     });
   });
 
@@ -159,7 +163,9 @@ describe('revenueRouter', () => {
 
       const res = await request(buildApp()).get('/api/v1/revenue/mrr');
       expect(res.status).toBe(500);
-      expect(res.body).toEqual({ error: 'db down' });
+      expect(res.body).toEqual({
+        error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 },
+      });
     });
   });
 
@@ -206,7 +212,9 @@ describe('revenueRouter', () => {
 
       const res = await request(buildApp()).get('/api/v1/revenue/usage');
       expect(res.status).toBe(500);
-      expect(res.body).toEqual({ error: 'usage down' });
+      expect(res.body).toEqual({
+        error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 },
+      });
     });
   });
 
@@ -236,7 +244,9 @@ describe('revenueRouter', () => {
 
       const res = await request(buildApp()).get('/api/v1/revenue/overage');
       expect(res.status).toBe(500);
-      expect(res.body).toEqual({ error: 'overage down' });
+      expect(res.body).toEqual({
+        error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 },
+      });
     });
   });
 
@@ -290,7 +300,9 @@ describe('revenueRouter', () => {
 
       const res = await request(buildApp()).get('/api/v1/revenue/churn');
       expect(res.status).toBe(500);
-      expect(res.body).toEqual({ error: 'churn db down' });
+      expect(res.body).toEqual({
+        error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred', statusCode: 500 },
+      });
     });
   });
 

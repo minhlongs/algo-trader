@@ -7,6 +7,7 @@ import { Router, Request, Response } from 'express';
 import { StrategyOrchestrator, createStrategyOrchestrator } from '../../../desk/arbitrage/orchestrator';
 import { ArbitrageOpportunity } from '../../../desk/arbitrage/types';
 import { logger } from '../../../shared/utils/logger';
+import { sanitizeHttpError } from '../../../shared/utils/error-sanitize';
 
 const router: Router = Router();
 
@@ -58,7 +59,7 @@ router.post('/execute', async (req: Request, res: Response) => {
     logger.error('[ArbitrageAPI] Execute error:', { error });
     return res.status(500).json({
       success: false,
-      error: error instanceof Error ? error.message : 'Unknown error',
+      ...sanitizeHttpError(error),
     });
   }
 });
@@ -75,7 +76,7 @@ router.get('/metrics', async (_req: Request, res: Response) => {
     logger.error('[ArbitrageAPI] Metrics error:', { error });
     return res.status(500).json({
       success: false,
-      error: error instanceof Error ? error.message : 'Unknown error',
+      ...sanitizeHttpError(error),
     });
   }
 });
@@ -99,7 +100,7 @@ router.get('/status', async (_req: Request, res: Response) => {
     logger.error('[ArbitrageAPI] Status error:', { error });
     return res.status(500).json({
       success: false,
-      error: error instanceof Error ? error.message : 'Unknown error',
+      ...sanitizeHttpError(error),
     });
   }
 });
@@ -116,7 +117,7 @@ router.post('/start', async (_req: Request, res: Response) => {
     logger.error('[ArbitrageAPI] Start error:', { error });
     return res.status(500).json({
       success: false,
-      error: error instanceof Error ? error.message : 'Unknown error',
+      ...sanitizeHttpError(error),
     });
   }
 });
@@ -136,7 +137,7 @@ router.post('/stop', async (_req: Request, res: Response) => {
     logger.error('[ArbitrageAPI] Stop error:', { error });
     return res.status(500).json({
       success: false,
-      error: error instanceof Error ? error.message : 'Unknown error',
+      ...sanitizeHttpError(error),
     });
   }
 });

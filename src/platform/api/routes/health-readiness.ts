@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { getRedisClient } from '../../../redis';
 import { getDbClient } from '../../../shared/db/postgres-client';
+import { sanitizeError } from '../../../shared/utils/error-sanitize';
 
 /**
  * GET /ready
@@ -22,7 +23,7 @@ export async function handleReadinessCheck(_req: Request, res: Response): Promis
 
     return res.json({ ready: true });
   } catch (err) {
-    const reason = err instanceof Error ? err.message : 'readiness_check_failed';
-    return res.status(503).json({ ready: false, reason });
+    const sanitized = sanitizeError(err, 'health-readiness');
+    return res.status(503).json({ ready: false, reason: sanitized.message });
   }
 }

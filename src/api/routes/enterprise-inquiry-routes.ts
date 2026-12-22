@@ -11,6 +11,7 @@
 import { Router, Request, Response } from 'express';
 import { EnterpriseOnboardingService } from '@platform/billing/enterprise-onboarding-service';
 import { enterpriseInquiryStore, type EnterpriseInquiryStatus } from '@platform/billing/enterprise-inquiry-store';
+import { sanitizeHttpError } from '../../shared/utils/error-sanitize';
 
 export const enterpriseInquiryRouter: Router = Router();
 
@@ -48,11 +49,16 @@ enterpriseInquiryRouter.post('/inquiries', async (req: Request, res: Response): 
 
     res.status(201).json(result);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Submission failed';
-    const status = message.includes('already exists') ? 409
-      : message.includes('Invalid') || message.includes('required') ? 400
-      : 500;
-    res.status(status).json({ error: message });
+    const message = err instanceof Error ? err.message : '';
+    if (message.includes('already exists')) {
+      res.status(409).json({ error: message });
+      return;
+    }
+    if (message.includes('Invalid') || message.includes('required')) {
+      res.status(400).json({ error: message });
+      return;
+    }
+    res.status(500).json(sanitizeHttpError(err));
   }
 });
 

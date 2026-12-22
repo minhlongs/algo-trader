@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { PositionManager } from '../../../desk/risk/position-manager';
 import { requireTier } from '../../middleware/feature-gate';
 import { logger } from '../../../shared/utils/logger';
+import { sanitizeHttpError } from '../../../shared/utils/error-sanitize';
 
 export const positionsRouter: Router = Router();
 
@@ -46,8 +47,6 @@ positionsRouter.post('/:id/close', requireTier('FREE'), async (req: Request, res
     res.json({ success: true, id, pnl });
   } catch (error) {
     logger.error('[Positions] Close failed', { error: String(error) });
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'Failed to close position',
-    });
+    res.status(500).json(sanitizeHttpError(error));
   }
 });

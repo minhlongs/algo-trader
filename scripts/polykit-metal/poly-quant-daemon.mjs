@@ -96,8 +96,7 @@ export function resolveQuantDaemonConfig(env = process.env) {
     env.POLYKIT_DATA_HOME || path.join(env.HOME || os.homedir(), '.local', 'share', 'polykit-metal'),
   );
   const stateDir = path.resolve(env.POLYKIT_STATE_DIR || path.join(dataHome, 'state'));
-  const isStandaloneBundle = fs.existsSync(path.join(__dirname, 'poly-daemon-bundle.mjs'));
-  const defaultPort = isStandaloneBundle ? 8090 : 8091;
+  const defaultPort = 8091;
   const gatewayPort = Math.trunc(parseFiniteNum(env.POLYKIT_GATEWAY_PORT, defaultPort));
   const explicitPort = env.POLYKIT_PORT !== undefined && String(env.POLYKIT_PORT).trim() !== ''
     ? Math.trunc(parseFiniteNum(env.POLYKIT_PORT, gatewayPort))
