@@ -14,6 +14,7 @@ import { SubscriberPnLAggregator } from '../../raas/subscriber-pnl-aggregator';
 import { SubscriberEquityCurveBuilder } from '../../raas/subscriber-equity-curve-builder';
 import { SubscriberActivityMetricsService } from '../../raas/subscriber-activity-metrics';
 import { assertTenantAccess } from '../../raas/subscriber-tenant-isolator';
+import { sanitizeHttpError } from '../../shared/utils/error-sanitize';
 
 export const subscriberPnlRouter: Router = Router();
 
@@ -59,7 +60,7 @@ subscriberPnlRouter.get('/:id/pnl', async (req: Request, res: Response): Promise
       res.status(403).json({ error: message });
       return;
     }
-    res.status(500).json({ error: message });
+    res.status(500).json(sanitizeHttpError(err));
   }
 });
 
@@ -81,7 +82,7 @@ subscriberPnlRouter.get('/:id/equity', async (req: Request, res: Response): Prom
       res.status(403).json({ error: message });
       return;
     }
-    res.status(500).json({ error: message });
+    res.status(500).json(sanitizeHttpError(err));
   }
 });
 
@@ -100,7 +101,7 @@ subscriberPnlRouter.get('/:id/activity', async (req: Request, res: Response): Pr
       res.status(403).json({ error: message });
       return;
     }
-    res.status(500).json({ error: message });
+    res.status(500).json(sanitizeHttpError(err));
   }
 });
 
@@ -120,6 +121,6 @@ subscriberPnlRouter.get('/:id/trades', async (req: Request, res: Response): Prom
       res.status(403).json({ error: message });
       return;
     }
-    res.status(500).json({ error: message });
+    res.status(500).json(sanitizeHttpError(err));
   }
 });

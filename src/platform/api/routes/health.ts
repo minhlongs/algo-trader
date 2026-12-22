@@ -12,6 +12,7 @@ import { TradingEngine } from '../../../desk/engine';
 import { isQwenEnabled, isKillSwitchActive } from '../../../desk/wiring/qwen-drawdown-monitor';
 import { handleReadinessCheck } from './health-readiness';
 import { collectRedisMetrics, getDiskUsageSnapshot } from './health-metrics-collector';
+import { sanitizeError } from '../../../shared/utils/error-sanitize';
 
 // Resolve package version at module load time — avoids repeated disk reads
 const APP_VERSION: string = pkg.version;
@@ -31,7 +32,7 @@ healthRouter.get('/', async (req: Request, res: Response) => {
     await redis.ping();
   } catch (err) {
     redisStatus = 'error';
-    redisError = err instanceof Error ? err.message : 'Redis ping failed';
+    redisError = sanitizeError(err, 'health-redis').message;
   }
 
   // --- PostgreSQL (optional — may not be provisioned in all envs) ---

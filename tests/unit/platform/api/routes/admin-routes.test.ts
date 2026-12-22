@@ -151,7 +151,7 @@ describe('Admin Routes', () => {
       expect(mockHalt).not.toHaveBeenCalled();
     });
 
-    it('returns 500 when halt throws', async () => {
+    it('returns sanitized 500 when halt throws', async () => {
       mockHalt.mockRejectedValue(new Error('Halt failed'));
 
       const res = await request(buildApp())
@@ -160,10 +160,10 @@ describe('Admin Routes', () => {
         .send({ reason: 'Emergency stop' });
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe('Halt failed');
+      expect(res.body.error).toBe('An unexpected error occurred');
     });
 
-    it('returns 500 with default message for non-Error throw', async () => {
+    it('returns sanitized 500 for non-Error throw', async () => {
       mockHalt.mockRejectedValue('string error');
 
       const res = await request(buildApp())
@@ -172,7 +172,7 @@ describe('Admin Routes', () => {
         .send({ reason: 'Emergency stop' });
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe('Failed to halt trading');
+      expect(res.body.error).toBe('An unexpected error occurred');
     });
 
     it('returns 403 without admin key', async () => {
@@ -201,7 +201,7 @@ describe('Admin Routes', () => {
       expect(mockLogAudit).toHaveBeenCalled();
     });
 
-    it('returns 500 when resume throws', async () => {
+    it('returns sanitized 500 when resume throws', async () => {
       mockResume.mockRejectedValue(new Error('Resume failed'));
 
       const res = await request(buildApp())
@@ -209,10 +209,10 @@ describe('Admin Routes', () => {
         .set('x-admin-key', ADMIN_KEY);
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe('Resume failed');
+      expect(res.body.error).toBe('An unexpected error occurred');
     });
 
-    it('returns 500 with default message for non-Error throw', async () => {
+    it('returns sanitized 500 for non-Error throw', async () => {
       mockResume.mockRejectedValue('string error');
 
       const res = await request(buildApp())
@@ -220,7 +220,7 @@ describe('Admin Routes', () => {
         .set('x-admin-key', ADMIN_KEY);
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe('Failed to resume trading');
+      expect(res.body.error).toBe('An unexpected error occurred');
     });
 
     it('returns 403 without admin key', async () => {
@@ -274,7 +274,7 @@ describe('Admin Routes', () => {
       expect(res.body.trading).toBe(false);
     });
 
-    it('returns 500 on error', async () => {
+    it('returns sanitized 500 on error', async () => {
       mockGetStatus.mockRejectedValue(new Error('Status fetch failed'));
 
       const res = await request(buildApp())
@@ -282,10 +282,10 @@ describe('Admin Routes', () => {
         .set('x-admin-key', ADMIN_KEY);
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe('Status fetch failed');
+      expect(res.body.error).toBe('An unexpected error occurred');
     });
 
-    it('returns 500 with default message for non-Error throw', async () => {
+    it('returns sanitized 500 for non-Error throw', async () => {
       mockGetStatus.mockRejectedValue('string error');
 
       const res = await request(buildApp())
@@ -293,7 +293,7 @@ describe('Admin Routes', () => {
         .set('x-admin-key', ADMIN_KEY);
 
       expect(res.status).toBe(500);
-      expect(res.body.error).toBe('Failed to fetch status');
+      expect(res.body.error).toBe('An unexpected error occurred');
     });
 
     it('returns 403 without admin key', async () => {

@@ -359,12 +359,17 @@ describe('GET /api/v1/audit/logs', () => {
     expect(res.body.nextCursor).toBeNull();
   });
 
-  it('returns 500 when DB query throws', async () => {
+  it('returns sanitized 500 when DB query throws', async () => {
     mockQuery.mockRejectedValueOnce(new Error('DB connection lost'));
     const res = await request(buildApp(ADMIN_CLAIMS)).get('/api/v1/audit/logs');
 
     expect(res.status).toBe(500);
-    expect(res.body.error).toBe('DB connection lost');
+    expect(res.body.error).toMatchObject({
+      code: 'INTERNAL_ERROR',
+      message: 'An unexpected error occurred',
+      statusCode: 500,
+    });
+    expect(JSON.stringify(res.body)).not.toContain('DB connection lost');
   });
 });
 

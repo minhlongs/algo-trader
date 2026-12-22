@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import type { CircuitStatus } from '../../../desk/risk/circuit-breaker';
 import { logAudit, hashIpAddress, type IAuditEntry } from '../../../seed/security/audit-log';
+import { sanitizeError } from '../../../shared/utils/error-sanitize';
 
 export const haltSchema = z.object({
   reason: z.string().min(1, 'Reason is required').max(500, 'Reason too long'),
@@ -45,5 +46,6 @@ export function formatAdminStatusPayload<T extends { isHalted: boolean }>(
 }
 
 export function extractAdminErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
+  const sanitized = sanitizeError(error, 'admin');
+  return sanitized.code === 'UNKNOWN_ERROR' ? fallback : sanitized.message;
 }

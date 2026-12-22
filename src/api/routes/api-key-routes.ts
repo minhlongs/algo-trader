@@ -8,6 +8,7 @@ import { ApiKeyManager } from '@platform/billing/api-key-manager';
 import { LicenseService } from '@platform/billing/license-service';
 import { LicenseTier } from '@platform/types/license';
 import { z } from 'zod';
+import { sanitizeHttpError } from '../../shared/utils/error-sanitize';
 
 const generateBodySchema = z.object({
   licenseId: z.string().min(1, 'License ID is required'),
@@ -85,8 +86,7 @@ apiKeyRouter.post('/rotate', async (req: Request, res: Response) => {
       key,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to rotate key';
-    return res.status(500).json({ error: 'Internal Server Error', message });
+    return res.status(500).json(sanitizeHttpError(err));
   }
 });
 

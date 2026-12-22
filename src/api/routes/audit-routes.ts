@@ -5,6 +5,7 @@ import { AuditLogService } from '@platform/audit/audit-log-service';
 import { logger } from '@platform/utils/logger';
 import { auditLogQuerySchema, extractTokenClaims } from './audit-routes-schemas';
 import { handleAuditExport } from './audit-routes-export';
+import { sanitizeHttpError } from '../../shared/utils/error-sanitize';
 
 export * from './audit-routes-schemas';
 export * from './audit-routes-export';
@@ -95,7 +96,7 @@ auditRouter.get('/logs', async (req: Request, res: Response) => {
     return res.json({ logs, total: logs.length, nextCursor });
   } catch (error) {
     logger.error('[AuditRouter] Error querying logs:', error);
-    return res.status(500).json({ error: error instanceof Error ? error.message : 'Internal Server Error' });
+    return res.status(500).json(sanitizeHttpError(error));
   }
 });
 

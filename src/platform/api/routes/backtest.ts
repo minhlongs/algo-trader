@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { Backtester } from '../../../desk/arbitrage/backtester';
 import { PricePoint } from '../../../desk/arbitrage/types';
+import { sanitizeHttpError } from '../../../shared/utils/error-sanitize';
 import {
   type StoredBacktestResult,
   backtestConfigSchema,
@@ -69,9 +70,7 @@ backtestRouter.post('/submit', async (req: Request, res: Response) => {
       result,
     });
   } catch (error) {
-    return res.status(500).json({
-      error: error instanceof Error ? error.message : 'Failed to execute backtest',
-    });
+    return res.status(500).json(sanitizeHttpError(error));
   }
 });
 

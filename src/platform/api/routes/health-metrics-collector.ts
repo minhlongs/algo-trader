@@ -2,6 +2,8 @@
  * Health and system metrics collectors
  */
 
+import { sanitizeError } from '../../../shared/utils/error-sanitize';
+
 export interface RedisMetrics {
   connected: boolean;
   used_memory: number;
@@ -59,7 +61,7 @@ export async function collectRedisMetrics(redis: {
       connected: false,
       used_memory: 0,
       keys_count: 0,
-      error: error instanceof Error ? error.message : 'Redis info failed',
+      error: sanitizeError(error, 'health-metrics-redis').message,
     };
   }
 }

@@ -7,6 +7,7 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { getRedisClient } from '../../../redis';
 import { requireTier } from '../../middleware/feature-gate';
+import { sanitizeHttpError } from '../../../shared/utils/error-sanitize';
 
 // Zod schema for query validation
 const signalsQuerySchema = z.object({
@@ -73,8 +74,6 @@ signalsRouter.get('/', requireTier('FREE'), async (req: Request, res: Response) 
       limit,
     });
   } catch (error) {
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'Failed to fetch signals',
-    });
+    res.status(500).json(sanitizeHttpError(error));
   }
 });

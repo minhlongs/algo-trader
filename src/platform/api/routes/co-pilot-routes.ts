@@ -17,6 +17,7 @@ import { handleReportQuery } from '../../../desk/intelligence/co-pilot/handlers/
 import { handleFallback } from '../../../desk/intelligence/co-pilot/handlers/fallback-handler';
 import type { CopilotResponse } from '../../../desk/intelligence/co-pilot/response-formatter';
 import type { Intent } from '../../../desk/intelligence/co-pilot/intent-classifier';
+import { sanitizeError } from '../../../shared/utils/error-sanitize';
 
 // Per-user in-memory request tracking for co-pilot rate limiting
 export const userRequestCounts = new Map<string, { count: number; resetAt: number }>();
@@ -131,7 +132,7 @@ coPilotRouter.post(
     } catch (err) {
       res.status(500).json({
         error: 'Co-pilot request failed',
-        detail: err instanceof Error ? err.message : 'Unknown error',
+        detail: sanitizeError(err, 'co-pilot').message,
       });
     }
   },

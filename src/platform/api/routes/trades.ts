@@ -8,6 +8,7 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { TradeRepository } from '../../../db/trade-repository';
 import { requireTier } from '../../middleware/feature-gate';
+import { sanitizeHttpError } from '../../../shared/utils/error-sanitize';
 
 // Zod schemas for query validation
 const listQuerySchema = z.object({
@@ -42,9 +43,7 @@ tradesRouter.get('/', requireTier('FREE'), async (req: Request, res: Response) =
       offset,
     });
   } catch (error) {
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'Failed to fetch trades',
-    });
+    res.status(500).json(sanitizeHttpError(error));
   }
 });
 
@@ -65,8 +64,6 @@ tradesRouter.get('/:id', requireTier('FREE'), async (req: Request, res: Response
 
     res.json(trade);
   } catch (error) {
-    res.status(500).json({
-      error: error instanceof Error ? error.message : 'Failed to fetch trade',
-    });
+    res.status(500).json(sanitizeHttpError(error));
   }
 });
